@@ -2,7 +2,6 @@ package com.example.core.playback
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,11 +92,9 @@ class AbAudioPlayer {
     private fun applyGainAndSpeed(mp: MediaPlayer, gainDb: Float, speed: Float) {
         val linear = 10.0.pow(gainDb.coerceIn(-24f, 0f) / 20.0).toFloat().coerceIn(0.05f, 1f)
         mp.setVolume(linear, linear)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
-            } catch (_: Exception) {
-            }
+        try {
+            mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
+        } catch (_: Exception) {
         }
     }
 

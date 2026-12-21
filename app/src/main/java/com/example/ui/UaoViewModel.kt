@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -1029,7 +1030,7 @@ class UaoViewModel(
     }
 
     fun rescanWatchedFolder(folder: WatchedFolderEntity) {
-        val treeUri = Uri.parse(folder.treeUri)
+        val treeUri = folder.treeUri.toUri()
         runManagedJob("Rescan ${folder.displayName}") {
             val existingUris = tracks.value.map { it.sourceUri }.filter { it.isNotBlank() }.toSet()
             val count = repository.importAudioFromTree(
@@ -1182,6 +1183,16 @@ class UaoViewModel(
     fun togglePause() = audioPlayer.togglePause()
     fun seekPlayback(ms: Int) = audioPlayer.seekTo(ms)
     fun stopPlayback() = audioPlayer.stop()
+
+    fun indexOutputFile(file: File, parentTrackId: Long?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.registerOutputFile(file, parentTrackId)
+                refreshStorageUsage()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     override fun onCleared() {
         super.onCleared()

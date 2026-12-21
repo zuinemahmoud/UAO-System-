@@ -254,6 +254,54 @@ fun MasterScreen(
                     }
                 }
             }
+            // 8 Original UAO Mastering Styles + Intensity (All Free)
+            item {
+                var selectedStyle by remember { mutableStateOf(com.example.core.models.UaoMasterStyle.UNIVERSAL) }
+                var selectedIntensity by remember { mutableStateOf(com.example.core.models.MasterIntensity.NORMAL) }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("UAO MASTERING STYLES (FREE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            TextButton(onClick = {
+                                selectedStyle = com.example.core.models.UaoMasterStyle.UNIVERSAL
+                                selectedIntensity = com.example.core.models.MasterIntensity.NORMAL
+                                onParamsChange(selectedStyle.toMasterParams(selectedIntensity.factor, params.outputBitDepth))
+                            }) { Text("Reset") }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(com.example.core.models.UaoMasterStyle.entries) { style ->
+                                FilterChip(
+                                    selected = selectedStyle == style,
+                                    onClick = {
+                                        selectedStyle = style
+                                        onParamsChange(style.toMasterParams(selectedIntensity.factor, params.outputBitDepth))
+                                    },
+                                    label = { Text(style.label) },
+                                    modifier = Modifier.testTag("master_style_${style.id}")
+                                )
+                            }
+                        }
+                        Text(selectedStyle.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            com.example.core.models.MasterIntensity.entries.forEach { level ->
+                                FilterChip(
+                                    selected = selectedIntensity == level,
+                                    onClick = {
+                                        selectedIntensity = level
+                                        onParamsChange(selectedStyle.toMasterParams(level.factor, params.outputBitDepth))
+                                    },
+                                    label = { Text(level.label) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             // AI Mastering Card (placed high for fast workflow)
             item {
                 UaoAiAssistantCard(

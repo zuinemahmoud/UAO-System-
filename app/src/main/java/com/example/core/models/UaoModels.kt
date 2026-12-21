@@ -20,7 +20,15 @@ enum class ModuleType(
     EXPORT("export", "09", "Export / Convert", "Export", "WAV 16/24-bit & AAC M4A with format verification", optionalToolNote = "FLAC/MP3 encoder optional"),
     BATCH("batch", "10", "Batch Queue", "Batch", "Sequential queue with isolated error handling"),
     PRESETS("presets", "11", "Presets", "Presets", "Custom profiles with JSON import & export"),
-    REPORTS("reports", "12", "Reports", "History", "Operation history, before/after metrics & JSON");
+    REPORTS("reports", "12", "Reports", "History", "Operation history, before/after metrics & JSON"),
+    AUDIO_EDITOR("audio_editor", "13", "Audio Editor", "Editor", "Non-destructive waveform, trim, split, fade, reverse & undo"),
+    VOCAL_STUDIO("vocal_studio", "14", "Vocal Studio", "Vocal", "Vocal chain: HPF, de-hum, de-ess, comp, echo & double-track"),
+    SAMPLE_STUDIO("sample_studio", "15", "Sample Studio", "Sample", "Transients, BPM detect, slice, reverse, pitch & loop export"),
+    FX_RACK("fx_rack", "16", "FX Library", "FX", "Modular EQ, filters, comp, saturation, width & echo rack"),
+    AI_CREATIVE("ai_creative", "17", "Scripts & Lyrics", "AI Write", "Safe workflow scripts & original lyrics (opt-in Gemini)"),
+    MODEL_MANAGER("model_manager", "18", "Model Manager", "Models", "LiteRT-LM, Demucs, MIDI catalog, RAM check & SHA-256 verify", optionalToolNote = "External runtimes optional"),
+    SOUNDCLOUD("soundcloud", "19", "SoundCloud", "Cloud", "Official links, playlists & saved references (no bypass)"),
+    HELP_ABOUT("help_about", "20", "Wiki & About", "Help", "User guide, searchable Wiki, licenses & MFTH Studio identity");
 }
 
 enum class LibrarySort(val label: String) {

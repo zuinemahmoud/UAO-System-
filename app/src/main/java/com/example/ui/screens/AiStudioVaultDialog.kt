@@ -64,9 +64,9 @@ fun AiStudioVaultDialog(onDismiss: () -> Unit) {
                         }
                     }
                 }
-                if (!statusNote.isNullOrBlank()) {
+                statusNote?.takeIf { it.isNotBlank() }?.let { note ->
                     item {
-                        Text(statusNote!!, style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                        Text(note, style = MaterialTheme.typography.labelSmall, color = NominalGreen)
                     }
                 }
                 items(AiProviderId.entries, key = { it.id }) { provider ->

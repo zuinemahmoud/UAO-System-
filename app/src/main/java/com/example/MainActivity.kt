@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -26,12 +27,12 @@ import com.example.ui.components.ProcessingPlanDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
 
-private enum class TopTab(val label: String, val icon: ImageVector) {
-    DASHBOARD("Home", Icons.Default.Dashboard),
-    LIBRARY("Library", Icons.Default.LibraryMusic),
-    MODULES("Tools", Icons.Default.GridView),
-    REPORTS("History", Icons.Default.History),
-    SETTINGS("Settings", Icons.Default.Settings)
+private enum class TopTab(val labelRes: Int, val icon: ImageVector) {
+    DASHBOARD(R.string.nav_dashboard, Icons.Default.Dashboard),
+    LIBRARY(R.string.nav_library, Icons.Default.LibraryMusic),
+    MODULES(R.string.nav_tools, Icons.Default.GridView),
+    REPORTS(R.string.nav_reports, Icons.Default.History),
+    SETTINGS(R.string.nav_settings, Icons.Default.Settings)
 }
 
 class MainActivity : ComponentActivity() {
@@ -68,6 +69,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
 
     var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
+    val workspaceMode = when {
+        activeModule != null -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
+        currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY -> com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY
+        else -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -101,6 +107,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     ) {
                         TopTab.entries.forEach { tab ->
                             val selected = activeModule == null && currentTab == tab
+                            val label = stringResource(tab.labelRes)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
@@ -108,8 +115,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     currentTab = tab
                                     if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
                                 },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label, maxLines = 1) },
+                                icon = { Icon(tab.icon, contentDescription = label) },
+                                label = { Text(label, maxLines = 1) },
                                 modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
                             )
                         }
@@ -126,6 +133,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         TopTab.entries.forEach { tab ->
                             val selected = activeModule == null && currentTab == tab
+                            val label = stringResource(tab.labelRes)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
@@ -133,14 +141,51 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     currentTab = tab
                                     if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
                                 },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label, maxLines = 1) }
+                                icon = { Icon(tab.icon, contentDescription = label) },
+                                label = { Text(label, maxLines = 1) }
                             )
                         }
                     }
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    // Two Main Modes switcher (preserves active track, playback & project state)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = workspaceMode == com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY,
+                                onClick = {
+                                    activeModule = null
+                                    if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
+                                        currentTab = TopTab.LIBRARY
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.mode_listen_library), maxLines = 1) },
+                                modifier = Modifier.weight(1f).testTag("workspace_mode_a")
+                            )
+                            FilterChip(
+                                selected = workspaceMode == com.example.core.models.AppWorkspaceMode.STUDIO_EDITING,
+                                onClick = {
+                                    activeModule = null
+                                    if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
+                                        currentTab = TopTab.MODULES
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.mode_studio_editing), maxLines = 1) },
+                                modifier = Modifier.weight(1f).testTag("workspace_mode_b")
+                            )
+                        }
+                    }
+
                     ActiveJobOverlayBanner(
                         job = uiState.activeJob,
                         onCancel = viewModel::cancelActiveJob
@@ -154,8 +199,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                             }
                         }
 
-                        if (activeModule != null) {
-                            when (activeModule!!) {
+                        val currentModule = activeModule
+                        if (currentModule != null) {
+                            when (currentModule) {
                                 ModuleType.ANALYZE -> AnalyzeScreen(
                                     track = activeTrack,
                                     analysis = uiState.latestAnalysis,
@@ -326,6 +372,55 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onLoadSelection = viewModel::buildBatchQueueFromSelection,
                                     onRunBatch = viewModel::runBatchQueue,
                                     onCancel = viewModel::cancelActiveJob,
+                                    onBack = { activeModule = null }
+                                )
+                                ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    onIndexOutputFile = viewModel::indexOutputFile,
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.VOCAL_STUDIO -> VocalStudioScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    onIndexOutputFile = viewModel::indexOutputFile,
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.SAMPLE_STUDIO -> SampleStudioScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    onIndexOutputFile = viewModel::indexOutputFile,
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.FX_RACK -> FxRackScreen(
+                                    onOpenModule = openModule,
+                                    onBack = { activeModule = null }
+                                )
+                                ModuleType.AI_CREATIVE -> CreativeAiStudioScreen(
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.MODEL_MANAGER -> ModelManagerScreen(
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.SOUNDCLOUD -> SoundCloudScreen(
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.HELP_ABOUT -> HelpWikiAboutScreen(
                                     onBack = { activeModule = null }
                                 )
                                 else -> {}

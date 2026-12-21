@@ -1,6 +1,7 @@
 package com.example.core.ai
 
 import android.content.Context
+import androidx.core.content.edit
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -45,7 +46,7 @@ object SecureKeyVault {
         val trimmed = rawSecret.trim()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (trimmed.isEmpty()) {
-            prefs.edit().remove(keyId).apply()
+            prefs.edit { remove(keyId) }
             return true
         }
         return try {
@@ -56,7 +57,7 @@ object SecureKeyVault {
             val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) +
                 IV_PREFIX_SEP +
                 Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            prefs.edit().putString(keyId, encoded).apply()
+            prefs.edit { putString(keyId, encoded) }
             true
         } catch (_: Exception) {
             false
@@ -86,7 +87,7 @@ object SecureKeyVault {
 
     fun clearSecret(context: Context, keyId: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().remove(keyId).apply()
+            .edit { remove(keyId) }
     }
 
     fun maskKey(raw: String?): String {

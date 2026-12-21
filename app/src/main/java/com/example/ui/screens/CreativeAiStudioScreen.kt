@@ -1,0 +1,188 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.core.ai.*
+import com.example.core.storage.UaoStorageManager
+import com.example.ui.components.StudioTopHeader
+import com.example.ui.theme.NominalGreen
+import kotlinx.coroutines.launch
+
+@Composable
+fun CreativeAiStudioScreen(
+    storage: UaoStorageManager,
+    onBack: () -> Unit,
+    onMessage: (String) -> Unit
+) {
+    var tab by remember { mutableIntStateOf(0) } // 0 = Scripts, 1 = Lyrics
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(
+            title = "17 · Scripts & Lyrics",
+            subtitle = "SANDBOXED WORKFLOW RECIPES & ORIGINAL LYRICS (OPT-IN AI)",
+            onBack = onBack
+        )
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Script Generator") }, modifier = Modifier.weight(1f).testTag("creative_tab_scripts"))
+            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Lyrics Generator") }, modifier = Modifier.weight(1f).testTag("creative_tab_lyrics"))
+        }
+        if (tab == 0) ScriptGeneratorTab(storage, onMessage) else LyricsGeneratorTab(storage, onMessage)
+    }
+}
+
+@Composable
+private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -> Unit) {
+    var jsonText by remember { mutableStateOf(ScriptValidator.TEMPLATES.first().second) }
+    var validation by remember { mutableStateOf<ScriptValidationResult?>(ScriptValidator.validate(jsonText)) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Text(
+                "Controlled JSON workflow recipes only — ZERO arbitrary code execution or unauthorized file access.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(ScriptValidator.TEMPLATES) { (label, tmpl) ->
+                    AssistChip(onClick = { jsonText = tmpl; validation = ScriptValidator.validate(tmpl) }, label = { Text(label) })
+                }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = jsonText,
+                onValueChange = { jsonText = it; validation = null },
+                label = { Text("Editable UAO Script JSON") },
+                minLines = 9,
+                maxLines = 16,
+                modifier = Modifier.fillMaxWidth().testTag("script_editor_input")
+            )
+        }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { validation = ScriptValidator.validate(jsonText) }, modifier = Modifier.weight(1f)) { Text("Validate") }
+                OutlinedButton(
+                    onClick = {
+                        val res = ScriptValidator.validate(jsonText)
+                        validation = res
+                        if (res.valid) {
+                            val file = storage.writeJsonReportFile("uao_script", jsonText)
+                            onMessage("Saved validated script: ${file.name}")
+                        } else {
+                            onMessage("Fix validation errors before saving.")
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Save JSON") }
+            }
+        }
+        validation?.let { v ->
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, if (v.valid) NominalGreen else MaterialTheme.colorScheme.error, RoundedCornerShape(10.dp)),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (v.valid) "✓ VALID (${v.recipe?.steps?.size ?: 0} safe step(s))" else "✗ INVALID SCRIPT",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (v.valid) NominalGreen else MaterialTheme.colorScheme.error
+                        )
+                        v.errors.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        v.recipe?.steps?.forEachIndexed { idx, s ->
+                            Text("${idx + 1}. ${s.action} — ${s.note}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var language by remember { mutableStateOf("Français") }
+    var genre by remember { mutableStateOf("Hip-Hop / Urban") }
+    var mood by remember { mutableStateOf("Hopeful") }
+    var theme by remember { mutableStateOf("Perseverance and creativity") }
+    var structure by remember { mutableStateOf("Intro, Verse 1, Chorus, Verse 2, Bridge, Chorus, Outro") }
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Français", "English", "العربية").forEach { lang ->
+                    FilterChip(selected = language == lang, onClick = { language = lang }, label = { Text(lang) })
+                }
+            }
+        }
+        item { OutlinedTextField(value = genre, onValueChange = { genre = it }, label = { Text("Genre / Style") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        item { OutlinedTextField(value = mood, onValueChange = { mood = it }, label = { Text("Mood") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        item { OutlinedTextField(value = theme, onValueChange = { theme = it }, label = { Text("Theme") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        item { OutlinedTextField(value = structure, onValueChange = { structure = it }, label = { Text("Structure") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        item {
+            Button(
+                onClick = {
+                    val prompt = LyricsPromptBuilder.buildPrompt(language, genre, mood, theme, structure, output)
+                    busy = true
+                    scope.launch {
+                        try {
+                            val text = UaoAiService.streamAdvice(prompt) { partial -> output = partial }
+                            output = text
+                            AiUsageTracker.record(storage.appContext, AiProviderId.GEMINI_FIREBASE.id, prompt.length, text.length)
+                        } catch (e: Exception) {
+                            onMessage("AI Lyrics unavailable (check connection / opt-in AI): ${e.message ?: "Error"}")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("generate_lyrics_button")
+            ) { Text(if (busy) "Generating via Gemini…" else "Generate / Rewrite Original Lyrics") }
+        }
+        item {
+            OutlinedTextField(
+                value = output,
+                onValueChange = { output = it },
+                label = { Text("Editable Lyrics Draft") },
+                minLines = 8,
+                maxLines = 18,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            OutlinedButton(
+                onClick = {
+                    if (output.isNotBlank()) {
+                        val file = storage.writeTextReportFile("uao_lyrics", output)
+                        onMessage("Lyrics exported: ${file.name}")
+                    }
+                },
+                enabled = output.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Export Lyrics (.txt)") }
+        }
+    }
+}

@@ -121,6 +121,9 @@ class UaoRepository(
         indexLocalFile(finalFile, finalFile.name, "synthetic://$slug", category = "MUSIC", isProcessed = false, parentId = null)
     }
 
+    suspend fun registerOutputFile(file: File, parentId: Long?): AudioTrackItem =
+        indexLocalFile(file, file.name, "", "OUTPUT", true, parentId)
+
     private suspend fun indexLocalFile(
         file: File,
         displayName: String,

@@ -37,4 +37,6 @@
     <string name="watermark_layer_c">C · Digital</string>
     <string name="master_mode_universal">UAO-V9 Pro (Universal)</string>
     <string name="master_mode_mfth">MFTH Studio Ref (Protected)</string>
+    <string name="mode_listen_library">A · Library</string>
+    <string name="mode_studio_editing">B · Studio</string>
 </resources>

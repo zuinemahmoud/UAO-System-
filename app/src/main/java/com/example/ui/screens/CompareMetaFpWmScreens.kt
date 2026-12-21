@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.BitmapFactory
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -282,7 +282,7 @@ fun MetadataScreen(
         } else {
             artworkBitmap = withContext(Dispatchers.IO) {
                 try {
-                    val uri = Uri.parse(draft.artworkUri)
+                    val uri = draft.artworkUri.toUri()
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                         BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
@@ -302,10 +302,10 @@ fun MetadataScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
-            if (artworkBitmap != null) {
+            artworkBitmap?.let { bmp ->
                 item {
                     Image(
-                        bitmap = artworkBitmap!!,
+                        bitmap = bmp,
                         contentDescription = "Selected cover artwork preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

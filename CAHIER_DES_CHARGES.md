@@ -75,12 +75,13 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 | **Phase 7** | AI Studio (`AiProviderId` multi-fournisseurs, `SecureKeyVault` Android Keystore AES-256-GCM, `AiUsageTracker` requêtes/caractères réels branché sur Gemini, `AiStudioVaultDialog`) *(adaptateurs OpenAI/Anthropic/Remote/AcoustID en attente)* | **Validé** |
 | **Phase 8** | Batch Processing résilient via `BatchExecutionManager` (checkpoint JSON atomique sans dépendance `WorkManager`, sauvegarde par piste, reprise au démarrage, purge sur succès complet) | **Validé** |
 | **Phase 9** | Localisation FR (`res/values-fr/strings.xml` en parité avec `values/strings.xml`), suite `UaoPhases5To9Test`, build APK + ZIP d'intégration vérifiés *(tests UI Compose & essai appareil physique à effectuer par l'utilisateur)* | **Validé (local)** |
+| **Évolution Master** | Mode A/B (`Listen & Library` ↔ `Studio & Editing`), **8 styles Mastering gratuits** (`UNIVERSAL` → `PUNCH` + `LIGHT/NORMAL/HEAVY`), **Audio Editor** non destructif, **Vocal Studio**, **Sample Studio**, **FX Library**, **Scripts JSON sécurisés & Lyrics IA**, **Model Manager** (catalogue LiteRT-LM/Demucs/Basic Pitch/YourMT3 + check SHA-256 SAF), **SoundCloud Hub** séparé (liens officiels + slot Keystore), **Wiki/About MFTH Studio © 2010–2026**, localisation **EN/FR/AR** (`values-ar/`) *(binaires natifs LLM/Demucs/MIDI et OAuth SoundCloud live non embarqués)* | **Validé (local)** |
 
 ---
 
 ## 4. Transparence Dépôt & Tests
 - **Push GitHub** : cet espace AI Studio n'a pas de dépôt `.git` connecté ni d'identifiants d'écriture vers `zuinemahmoud/UAO-System-` ou `zuinemahmoud/UAO-System`. Le workflow corrigé `.github/workflows/android-apk.yml` est écrit localement ici, prêt à être publié via le panneau GitHub d'AI Studio.
 - **Destination finale APK** : `dist/UAO.apk` (+ `.sha256`), et copie `~/storage/shared/Download/UAO/UAO.apk` sous Termux (`--copy-to-downloads`, auto-détecté sous Termux).
-- **Archive d'intégration GitHub** : `dist/UAO-System-Android.zip` générée via `bash scripts/package_android_zip.sh`.
-- **Tests exécutés** (`./gradlew :app:testDebugUnitTest`) : **34 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `UaoPhase3ProfilesTest`, `4` `UaoPhase4DashboardAnalysisTest`, `5` `UaoPhases5To9Test`, `4` `ExampleRobolectricTest`).
-- **FFmpeg / FFprobe / fpcalc / audiowmark** : non embarqués dans l'APK Android (`ffmpegBundled = false`) ; le moteur fonctionne localement en Kotlin pur + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.
+- **Archive d'intégration GitHub** : `dist/UAO-System-Android.zip` générée via `bash scripts/package_android_zip.sh` (**115 fichiers** sous `android/`).
+- **Tests exécutés** (`./gradlew :app:testDebugUnitTest`) : **40 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `6` `UaoMasterEvolutionTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `UaoPhase3ProfilesTest`, `4` `UaoPhase4DashboardAnalysisTest`, `5` `UaoPhases5To9Test`, `4` `ExampleRobolectricTest`).
+- **FFmpeg / FFprobe / fpcalc / audiowmark / LiteRT-LM / Demucs / Basic Pitch / YourMT3** : non embarqués dans l'APK Android (`ffmpegBundled = false`) ; le moteur fonctionne localement en Kotlin pur + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.

@@ -1,6 +1,7 @@
 package com.example.core.ai
 
 import android.content.Context
+import androidx.core.content.edit
 
 enum class AiProviderId(
     val id: String,
@@ -65,12 +66,12 @@ object AiUsageTracker {
 
     fun record(context: Context, providerId: String, inputLen: Int, outputLen: Int) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putInt(KEY_REQUESTS, prefs.getInt(KEY_REQUESTS, 0) + 1)
-            .putLong(KEY_INPUT_CHARS, prefs.getLong(KEY_INPUT_CHARS, 0L) + inputLen.coerceAtLeast(0))
-            .putLong(KEY_OUTPUT_CHARS, prefs.getLong(KEY_OUTPUT_CHARS, 0L) + outputLen.coerceAtLeast(0))
-            .putString(KEY_LAST_PROVIDER, providerId)
-            .apply()
+        prefs.edit {
+            putInt(KEY_REQUESTS, prefs.getInt(KEY_REQUESTS, 0) + 1)
+            putLong(KEY_INPUT_CHARS, prefs.getLong(KEY_INPUT_CHARS, 0L) + inputLen.coerceAtLeast(0))
+            putLong(KEY_OUTPUT_CHARS, prefs.getLong(KEY_OUTPUT_CHARS, 0L) + outputLen.coerceAtLeast(0))
+            putString(KEY_LAST_PROVIDER, providerId)
+        }
     }
 
     fun snapshot(context: Context): AiUsageSnapshot {
@@ -85,6 +86,6 @@ object AiUsageTracker {
     }
 
     fun reset(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { clear() }
     }
 }

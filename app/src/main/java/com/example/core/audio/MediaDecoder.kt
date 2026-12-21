@@ -149,7 +149,8 @@ object MediaDecoder {
                 throw IOException("No decodable audio track found in ${sourceFile.name}")
             }
             extractor.selectTrack(audioTrackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            val mime = format.getString(MediaFormat.KEY_MIME)
+                ?: throw IOException("Audio track missing MIME type in ${sourceFile.name}")
             var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
 
@@ -170,7 +171,7 @@ object MediaDecoder {
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx)!!
+                            val inBuf = codec.getInputBuffer(inIdx) ?: continue
                             val sampleSize = extractor.readSampleData(inBuf, 0)
                             if (sampleSize < 0) {
                                 codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -194,16 +195,18 @@ object MediaDecoder {
                                 writer = WavCodec.StreamingWavWriter(tempWavFile, sampleRate, channels, 16)
                             }
                             if (bufferInfo.size > 0) {
-                                val outBuf = codec.getOutputBuffer(outIdx)!!
-                                outBuf.position(bufferInfo.offset)
-                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                val count = shortBuf.remaining()
-                                if (doubleScratch.size < count) doubleScratch = DoubleArray(count)
-                                for (i in 0 until count) {
-                                    doubleScratch[i] = shortBuf.get(i) / 32768.0
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null) {
+                                    outBuf.position(bufferInfo.offset)
+                                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                    val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                    val count = shortBuf.remaining()
+                                    if (doubleScratch.size < count) doubleScratch = DoubleArray(count)
+                                    for (i in 0 until count) {
+                                        doubleScratch[i] = shortBuf.get(i) / 32768.0
+                                    }
+                                    writer.writeInterleaved(doubleScratch, count / channels)
                                 }
-                                writer.writeInterleaved(doubleScratch, count / channels)
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -267,11 +270,11 @@ object MediaDecoder {
                             muxerStarted = true
                         }
                         outIdx >= 0 -> {
-                            val encoded = encoder.getOutputBuffer(outIdx)!!
+                            val encoded = encoder.getOutputBuffer(outIdx)
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 info.size = 0
                             }
-                            if (info.size > 0 && muxerStarted) {
+                            if (encoded != null && info.size > 0 && muxerStarted) {
                                 encoded.position(info.offset)
                                 encoded.limit(info.offset + info.size)
                                 muxer.writeSampleData(trackIndex, encoded, info)
@@ -293,18 +296,21 @@ object MediaDecoder {
                 while (sampleOffset < totalSamples) {
                     val inIdx = encoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
-                        val inBuf: ByteBuffer = encoder.getInputBuffer(inIdx)!!
-                        inBuf.clear()
-                        val maxShorts = inBuf.remaining() / 2
-                        val toWrite = minOf(maxShorts, totalSamples - sampleOffset)
-                        for (i in 0 until toWrite) {
-                            val s = (interleaved[sampleOffset + i].coerceIn(-1.0, 1.0) * 32767.0).toInt().toShort()
-                            inBuf.putShort(s)
+                        val inBuf: ByteBuffer? = encoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            inBuf.clear()
+                            inBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            val maxShorts = inBuf.remaining() / 2
+                            val toWrite = minOf(maxShorts, totalSamples - sampleOffset)
+                            for (i in 0 until toWrite) {
+                                val s = (interleaved[sampleOffset + i].coerceIn(-1.0, 1.0) * 32767.0).toInt().toShort()
+                                inBuf.putShort(s)
+                            }
+                            encoder.queueInputBuffer(inIdx, 0, toWrite * 2, presentationUs, 0)
+                            val frameDelta = toWrite / h.channels
+                            presentationUs += (frameDelta * 1_000_000L) / h.sampleRate
+                            sampleOffset += toWrite
                         }
-                        encoder.queueInputBuffer(inIdx, 0, toWrite * 2, presentationUs, 0)
-                        val frameDelta = toWrite / h.channels
-                        presentationUs += (frameDelta * 1_000_000L) / h.sampleRate
-                        sampleOffset += toWrite
                     }
                     drainOutput(false)
                 }
