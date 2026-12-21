@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
 import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
@@ -24,6 +25,9 @@ import com.example.ui.theme.PeakAmber
 fun AnalyzeScreen(
     track: AudioTrackItem?,
     analysis: AnalysisResult?,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onRunAnalyze: () -> Unit,
@@ -240,6 +244,16 @@ fun AnalyzeScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.ANALYZE,
+                    aiState = aiState,
+                    quickPrompts = listOf("Diagnostiquer les mesures", "Que corriger avant master ?"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

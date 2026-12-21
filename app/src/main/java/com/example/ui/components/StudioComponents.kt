@@ -9,7 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,8 +25,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.ai.AiUiState
 import com.example.core.dsp.FftProcessor
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.models.ProcessingPlan
 import com.example.core.playback.PlaybackState
 import com.example.ui.ActiveJobState
@@ -286,11 +288,14 @@ fun SpectrumCanvas(
     bandsDbA: List<Double>,
     modifier: Modifier = Modifier,
     bandsDbB: List<Double>? = null,
+    bandsDbC: List<Double>? = null,
     labelA: String = "Signal",
-    labelB: String? = null
+    labelB: String? = null,
+    labelC: String? = null
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val amber = PeakAmber
+    val green = NominalGreen
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val bgColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -312,10 +317,13 @@ fun SpectrumCanvas(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 LegendDot(color = primary, text = labelA)
                 if (bandsDbB != null && labelB != null) {
                     LegendDot(color = amber, text = labelB)
+                }
+                if (bandsDbC != null && labelC != null) {
+                    LegendDot(color = green, text = labelC)
                 }
             }
         }
@@ -367,6 +375,15 @@ fun SpectrumCanvas(
                     }
                     drawPath(pathA, color = primary, style = Stroke(width = 4f))
                     drawPath(pathB, color = amber, style = Stroke(width = 4f))
+                    if (bandsDbC != null && bandsDbC.isNotEmpty()) {
+                        val pathC = Path()
+                        bandsDbC.forEachIndexed { i, db ->
+                            val x = i * stepW + stepW / 2f
+                            val y = size.height * (1f - norm(db))
+                            if (i == 0) pathC.moveTo(x, y) else pathC.lineTo(x, y)
+                        }
+                        drawPath(pathC, color = green, style = Stroke(width = 3.5f))
+                    }
                 }
             }
         }
@@ -503,9 +520,21 @@ fun AudioTransportBar(
     onTogglePause: () -> Unit,
     onStop: () -> Unit,
     onSeek: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleLoop: () -> Unit = {},
+    onCycleSpeed: () -> Unit = {}
 ) {
     if (playback.activePath == null) return
+    val slotBg = when (playback.activeSlot) {
+        "B" -> MaterialTheme.colorScheme.secondaryContainer
+        "C" -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val slotFg = when (playback.activeSlot) {
+        "B" -> MaterialTheme.colorScheme.onSecondaryContainer
+        "C" -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -513,33 +542,55 @@ fun AudioTransportBar(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (playback.activeSlot == "B") MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.primaryContainer
-                        )
+                        .background(slotBg)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = playback.activeSlot,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (playback.activeSlot == "B") MaterialTheme.colorScheme.onSecondaryContainer
-                        else MaterialTheme.colorScheme.onPrimaryContainer
+                        color = slotFg
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = playback.activeLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = playback.activeLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (playback.gainCompensationDb < -0.15f) {
+                        Text(
+                            text = "Gain match ${"%.1f".format(playback.gainCompensationDb)} dB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NominalGreen,
+                            maxLines = 1
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onCycleSpeed,
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("transport_speed")
+                ) {
+                    Text("${playback.playbackSpeed}×", style = MaterialTheme.typography.labelSmall)
+                }
+                IconButton(
+                    onClick = onToggleLoop,
+                    modifier = Modifier.testTag("transport_loop")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Repeat,
+                        contentDescription = if (playback.isLooping) "Disable loop" else "Enable loop",
+                        tint = if (playback.isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(onClick = onTogglePause, modifier = Modifier.testTag("transport_play_pause")) {
                     Icon(
                         imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -555,7 +606,7 @@ fun AudioTransportBar(
                     value = playback.positionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
                     onValueChange = { onSeek(it.toInt()) },
                     valueRange = 0f..playback.durationMs.toFloat().coerceAtLeast(1f),
-                    modifier = Modifier.height(24.dp)
+                    modifier = Modifier.height(22.dp)
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatDuration(playback.positionMs.toLong()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -683,6 +734,192 @@ fun EmptyStatePanel(
         if (actionLabel != null && onAction != null) {
             Button(onClick = onAction, modifier = Modifier.padding(top = 6.dp)) {
                 Text(actionLabel)
+            }
+        }
+    }
+}
+
+/**
+ * Reusable opt-in Gemini AI assistant card integrated across all 12 UAO System modules.
+ * Sends technical metrics/metadata text only upon explicit user action; never uploads audio binaries.
+ */
+@Composable
+fun UaoAiAssistantCard(
+    module: ModuleType,
+    aiState: AiUiState,
+    quickPrompts: List<String>,
+    onAsk: (String) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSuggestMasterSetup: ((String) -> Unit)? = null,
+    onApplyMasterSuggestion: (() -> Unit)? = null
+) {
+    var question by remember(module.id) { mutableStateOf("") }
+    val activeForModule = when (aiState) {
+        is AiUiState.Streaming -> aiState.moduleId == module.id
+        is AiUiState.Success -> aiState.moduleId == module.id
+        is AiUiState.Error -> aiState.moduleId == module.id
+        AiUiState.Loading -> true
+        AiUiState.Idle -> false
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Assistant IA · ${module.shortTitle}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Opt-in · métriques texte uniquement (audio jamais envoyé)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (activeForModule && aiState !is AiUiState.Idle && aiState !is AiUiState.Loading) {
+                    IconButton(onClick = onClear, modifier = Modifier.testTag("ai_clear_${module.id}")) {
+                        Icon(Icons.Default.Close, contentDescription = "Effacer la réponse IA", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickPrompts.take(2).forEach { chipPrompt ->
+                    SuggestionChip(
+                        onClick = {
+                            if (onSuggestMasterSetup != null && chipPrompt.startsWith("Auto-Master")) {
+                                onSuggestMasterSetup(chipPrompt)
+                            } else {
+                                onAsk(chipPrompt)
+                            }
+                        },
+                        label = { Text(chipPrompt, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.weight(1f, fill = false).testTag("ai_chip_${module.id}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = question,
+                    onValueChange = { question = it },
+                    placeholder = { Text("Poser une question DSP…", style = MaterialTheme.typography.bodySmall) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("ai_input_${module.id}")
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (question.isNotBlank()) {
+                            onAsk(question)
+                            question = ""
+                        }
+                    },
+                    enabled = question.isNotBlank() && aiState !is AiUiState.Loading,
+                    modifier = Modifier.testTag("ai_send_${module.id}")
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = "Envoyer à l'IA")
+                }
+            }
+
+            if (onSuggestMasterSetup != null) {
+                OutlinedButton(
+                    onClick = {
+                        val goal = question.ifBlank { "Équilibre streaming moderne, chaud et dynamique" }
+                        onSuggestMasterSetup(goal)
+                    },
+                    enabled = aiState !is AiUiState.Loading,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_suggest_master_button")
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Générer un réglage Mastering V9 (JSON IA)")
+                }
+            }
+
+            if (activeForModule) {
+                when (aiState) {
+                    AiUiState.Loading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Analyse IA en cours…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    is AiUiState.Streaming -> {
+                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                            Text(
+                                aiState.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp)
+                            )
+                        }
+                    }
+                    is AiUiState.Success -> {
+                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    aiState.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (aiState.suggestedMaster != null && onApplyMasterSuggestion != null) {
+                                    val sm = aiState.suggestedMaster
+                                    Text(
+                                        "LUFS ${"%.1f".format(sm.targetLufs)} · TP ${"%.1f".format(sm.ceilingDbtp)} dBTP · HPF ${sm.highPassHz.toInt()}Hz · Sat ${(sm.saturationDrive * 100).toInt()}% · De-Ess ${(sm.deEsserAmount * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Button(
+                                        onClick = onApplyMasterSuggestion,
+                                        modifier = Modifier.fillMaxWidth().testTag("ai_apply_master_button")
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Appliquer ce réglage IA")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is AiUiState.Error -> {
+                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                            Text(
+                                aiState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp)
+                            )
+                        }
+                    }
+                    AiUiState.Idle -> {}
+                }
             }
         }
     }

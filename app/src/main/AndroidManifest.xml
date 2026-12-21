@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Used exclusively for opt-in Gemini AI assistance via Firebase AI Logic; never uploads audio automatically. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".UaoApplication"
         android:allowBackup="true"

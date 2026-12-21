@@ -3,15 +3,19 @@ package com.example.ui.screens
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
 import com.example.core.models.*
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
@@ -22,6 +26,9 @@ fun CleanScreen(
     track: AudioTrackItem?,
     params: CleanParams,
     outcome: ProcessOutcome?,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onParamsChange: (CleanParams) -> Unit,
@@ -53,6 +60,28 @@ fun CleanScreen(
                             LabeledSlider("HPF Cutoff", "${params.highPassHz.toInt()} Hz", params.highPassHz, 20f..120f) {
                                 onParamsChange(params.copy(highPassHz = it))
                             }
+                        }
+                        ToggleRow("De-Hum Notch Filter", "Remove 50/60 Hz mains hum + 2nd harmonic", params.deHumEnabled) {
+                            onParamsChange(params.copy(deHumEnabled = it))
+                        }
+                        if (params.deHumEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = params.deHumHz == 50,
+                                    onClick = { onParamsChange(params.copy(deHumHz = 50)) },
+                                    label = { Text("50 Hz (EU)") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilterChip(
+                                    selected = params.deHumHz == 60,
+                                    onClick = { onParamsChange(params.copy(deHumHz = 60)) },
+                                    label = { Text("60 Hz (US)") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        ToggleRow("Soft De-Clip", "Headroom recovery on flat-topped peaks", params.deClipEnabled) {
+                            onParamsChange(params.copy(deClipEnabled = it))
                         }
                         ToggleRow("Impulse Click Repair", "Interpolate isolated pops & spikes", params.clickRepairEnabled) {
                             onParamsChange(params.copy(clickRepairEnabled = it))
@@ -93,6 +122,15 @@ fun CleanScreen(
             if (outcome != null) {
                 item { OutcomeVerificationCard(outcome, onPlayOutput) }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.CLEANING,
+                    aiState = aiState,
+                    quickPrompts = listOf("Nettoyage doux recommandé", "Réglage anti-bruit voix"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
@@ -100,16 +138,26 @@ fun CleanScreen(
 @Composable
 fun MasterScreen(
     track: AudioTrackItem?,
+    allTracks: List<AudioTrackItem>,
     params: MasterParams,
     outcome: ProcessOutcome?,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onSuggestAiMaster: (String) -> Unit,
+    onApplyAiMaster: () -> Unit,
+    onClearAi: () -> Unit,
+    onSelectPlatform: (MasteringPlatformTarget) -> Unit,
+    onSelectMatchRef: (AudioTrackItem?) -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onParamsChange: (MasterParams) -> Unit,
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit
 ) {
+    var refExpanded by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "03 · Master V9", subtitle = "CLEAN-ROOM UAO-V9 DSP CHAIN · POST-RENDER VERIFY", onBack = onBack)
+        StudioTopHeader(title = "03 · Master V9 Pro", subtitle = "10-STAGE UAO-V9 DSP CHAIN · POST-RENDER VERIFY", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -125,23 +173,81 @@ fun MasterScreen(
                     Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
                         Text(
-                            "Clean-room UAO-V9 Android DSP chain (private MFTH V9 scripts were inaccessible in this environment). All before/after metrics are measured from real rendered audio.",
+                            "Clean-room UAO-V9 Pro chain: DC → HPF → 4-Band EQ + Match EQ → De-Esser → 3-Band Multiband → Glue → M/S Mono-Maker & Side Air → Tape Sat → 2-pass LUFS → Soft Clip + 4× True-Peak Limiter.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
                 }
             }
-            // Target loudness quick profiles
+            // Platform targets
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Streaming" to -14f, "Broadcast" to -16f, "Club" to -10.5f).forEach { (label, lufs) ->
-                        FilterChip(
-                            selected = kotlin.math.abs(params.targetLufs - lufs) < 0.2f,
-                            onClick = { onParamsChange(params.copy(presetName = "UAO-V9 $label", targetLufs = lufs)) },
-                            label = { Text("$label $lufs") },
-                            modifier = Modifier.weight(1f)
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("PLATFORM LOUDNESS TARGET", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MasteringPlatformTarget.entries) { target ->
+                            FilterChip(
+                                selected = kotlin.math.abs(params.targetLufs - target.targetLufs) < 0.25f &&
+                                    kotlin.math.abs(params.ceilingDbtp - target.ceilingDbtp) < 0.15f,
+                                onClick = { onSelectPlatform(target) },
+                                label = { Text("${target.label} (${target.targetLufs})") }
+                            )
+                        }
+                    }
+                }
+            }
+            // AI Mastering Card (placed high for fast workflow)
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.MASTER,
+                    aiState = aiState,
+                    quickPrompts = listOf("Auto-Master streaming", "Auto-Master chaleureux"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi,
+                    onSuggestMasterSetup = onSuggestAiMaster,
+                    onApplyMasterSuggestion = onApplyAiMaster
+                )
+            }
+            // Reference Match EQ selector
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("REFERENCE MATCH EQ (OPTIONAL)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { refExpanded = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    params.matchReferenceName ?: "None (no reference EQ tilt)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            DropdownMenu(expanded = refExpanded, onDismissRequest = { refExpanded = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("None (disable Match EQ)") },
+                                    onClick = { onSelectMatchRef(null); refExpanded = false }
+                                )
+                                allTracks.filter { it.id != track?.id }.forEach { ref ->
+                                    DropdownMenuItem(
+                                        text = { Text(ref.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        onClick = { onSelectMatchRef(ref); refExpanded = false }
+                                    )
+                                }
+                            }
+                        }
+                        if (params.matchReferenceName != null) {
+                            LabeledSlider("Match EQ Strength", "${(params.matchStrength * 100).toInt()}%", params.matchStrength, 0.1f..1.0f) {
+                                onParamsChange(params.copy(matchStrength = it))
+                            }
+                        }
                     }
                 }
             }
@@ -153,7 +259,7 @@ fun MasterScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("LOUDNESS & LIMITER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        LabeledSlider("Target Integrated LUFS", "%.1f LUFS".format(params.targetLufs), params.targetLufs, -20f..-8f) {
+                        LabeledSlider("Target Integrated LUFS", "%.1f LUFS".format(params.targetLufs), params.targetLufs, -23f..-8f) {
                             onParamsChange(params.copy(targetLufs = it))
                         }
                         LabeledSlider("True-Peak Ceiling", "%.1f dBTP".format(params.ceilingDbtp), params.ceilingDbtp, -3.0f..-0.2f) {
@@ -161,6 +267,9 @@ fun MasterScreen(
                         }
                         LabeledSlider("Sub-Rumble HPF", "${params.highPassHz.toInt()} Hz", params.highPassHz, 20f..80f) {
                             onParamsChange(params.copy(highPassHz = it))
+                        }
+                        ToggleRow("Soft Clipper Pre-Limiter", "Tame sharp peaks transparently before limiting", params.softClipEnabled) {
+                            onParamsChange(params.copy(softClipEnabled = it))
                         }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                         Text("4-BAND MASTERING EQ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -177,15 +286,32 @@ fun MasterScreen(
                             onParamsChange(params.copy(airShelfDb = it))
                         }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Text("BUS DYNAMICS & STEREO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        LabeledSlider("Compressor Threshold", "${params.compThresholdDb.toInt()} dB", params.compThresholdDb, -30f..-4f) {
+                        Text("DYNAMICS, DE-ESSER & SATURATION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        ToggleRow("3-Band Multiband Compressor", "Independent Low / Mid / High density", params.multibandEnabled) {
+                            onParamsChange(params.copy(multibandEnabled = it))
+                        }
+                        LabeledSlider("Dynamic De-Esser / Harshness", "${(params.deEsserAmount * 100).toInt()}%", params.deEsserAmount, 0f..0.7f) {
+                            onParamsChange(params.copy(deEsserAmount = it))
+                        }
+                        LabeledSlider("Glue Comp Threshold", "${params.compThresholdDb.toInt()} dB", params.compThresholdDb, -30f..-4f) {
                             onParamsChange(params.copy(compThresholdDb = it))
                         }
-                        LabeledSlider("Ratio", "%.1f:1".format(params.compRatio), params.compRatio, 1.2f..6f) {
+                        LabeledSlider("Glue Ratio", "%.1f:1".format(params.compRatio), params.compRatio, 1.2f..6f) {
                             onParamsChange(params.copy(compRatio = it))
                         }
+                        LabeledSlider("Tape Harmonic Saturation", "${(params.saturationDrive * 100).toInt()}%", params.saturationDrive, 0f..0.5f) {
+                            onParamsChange(params.copy(saturationDrive = it))
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        Text("MID/SIDE IMAGING & MONO-MAKER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         LabeledSlider("M/S Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.7f..1.35f) {
                             onParamsChange(params.copy(stereoWidth = it))
+                        }
+                        LabeledSlider("Mono-Maker Sub Cutoff", "${params.monoMakerHz.toInt()} Hz", params.monoMakerHz, 0f..160f) {
+                            onParamsChange(params.copy(monoMakerHz = it))
+                        }
+                        LabeledSlider("Side Air Shelf (9 kHz)", formatSignedDb(params.sideAirDb.toDouble()), params.sideAirDb, -2f..3f) {
+                            onParamsChange(params.copy(sideAirDb = it))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Output Bit Depth:", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -203,7 +329,7 @@ fun MasterScreen(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Preview Plan & Master V9")
+                    Text("Preview Plan & Master V9 Pro")
                 }
             }
             if (outcome != null) {
@@ -218,6 +344,10 @@ fun EnhanceScreen(
     track: AudioTrackItem?,
     params: EnhanceParams,
     outcome: ProcessOutcome?,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
+    onApplyProfile: (EnhanceProfile) -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onParamsChange: (EnhanceParams) -> Unit,
@@ -225,13 +355,27 @@ fun EnhanceScreen(
     onPlayOutput: (String, String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "04 · Enhance", subtitle = "RESTRAINED CLARITY, PRESENCE & LEVEL CONTROL", onBack = onBack)
+        StudioTopHeader(title = "04 · Enhance", subtitle = "CLARITY, EXCITER, TRANSIENT PUNCH & PRESENCE", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("GENRE / SOUND PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(EnhanceProfile.entries) { profile ->
+                            FilterChip(
+                                selected = params.profileName == profile.label,
+                                onClick = { onApplyProfile(profile) },
+                                label = { Text(profile.label) }
+                            )
+                        }
+                    }
+                }
+            }
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -247,6 +391,12 @@ fun EnhanceScreen(
                         }
                         LabeledSlider("Clarity Shelf (8.5 kHz)", formatSignedDb(params.clarityDb.toDouble()), params.clarityDb, -3f..5f) {
                             onParamsChange(params.copy(clarityDb = it))
+                        }
+                        LabeledSlider("Harmonic Exciter (Air)", "${(params.exciterAmount * 100).toInt()}%", params.exciterAmount, 0f..0.55f) {
+                            onParamsChange(params.copy(exciterAmount = it))
+                        }
+                        LabeledSlider("Transient Punch", "${(params.transientPunch * 100).toInt()}%", params.transientPunch, 0f..0.55f) {
+                            onParamsChange(params.copy(transientPunch = it))
                         }
                         LabeledSlider("Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.8f..1.3f) {
                             onParamsChange(params.copy(stereoWidth = it))
@@ -273,6 +423,15 @@ fun EnhanceScreen(
             }
             if (outcome != null) {
                 item { OutcomeVerificationCard(outcome, onPlayOutput) }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.ENHANCE,
+                    aiState = aiState,
+                    quickPrompts = listOf("Conseils clarté & air", "Quel profil choisir ?"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

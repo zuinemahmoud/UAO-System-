@@ -38,6 +38,7 @@ fun LibraryScreen(
     onOpenModule: (ModuleType, AudioTrackItem?) -> Unit,
     onSearchChange: (String) -> Unit,
     onFilterChange: (String) -> Unit,
+    onFolderFilterChange: (String) -> Unit = {},
     onSortChange: (LibrarySort) -> Unit,
     onToggleMulti: (Long) -> Unit,
     onClearMulti: () -> Unit,
@@ -56,18 +57,22 @@ fun LibraryScreen(
         if (uris.isNotEmpty()) onImportUris(uris)
     }
 
-    val filtered = remember(tracks, uiState.searchQuery, uiState.formatFilter, uiState.sortMode) {
+    val filtered = remember(tracks, uiState.searchQuery, uiState.formatFilter, uiState.folderFilter, uiState.sortMode) {
         val base = tracks.filter { t ->
             val qOk = uiState.searchQuery.isBlank() ||
                 t.displayName.contains(uiState.searchQuery, ignoreCase = true) ||
                 t.format.contains(uiState.searchQuery, ignoreCase = true)
+            val folderOk = when (uiState.folderFilter) {
+                "ALL" -> true
+                else -> t.folderCategory.equals(uiState.folderFilter, ignoreCase = true)
+            }
             val fOk = when (uiState.formatFilter) {
                 "ALL" -> true
                 "OUTPUT" -> t.isProcessed
                 "MUSIC" -> !t.isProcessed
                 else -> t.format.equals(uiState.formatFilter, ignoreCase = true)
             }
-            qOk && fOk
+            qOk && folderOk && fOk
         }
         when (uiState.sortMode) {
             LibrarySort.DATE_DESC -> base.sortedByDescending { it.importedAt }
@@ -182,10 +187,36 @@ fun LibraryScreen(
                 )
             }
 
+            // Visible folder tabs (UAO-DATA/MUSIC, OUTPUT, REFERENCES)
+            item {
+                val folders = listOf("ALL", "MUSIC", "OUTPUT", "REFERENCES")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    folders.forEach { folder ->
+                        val count = if (folder == "ALL") tracks.size else tracks.count { it.folderCategory.equals(folder, true) }
+                        FilterChip(
+                            selected = uiState.folderFilter == folder,
+                            onClick = { onFolderFilterChange(folder) },
+                            label = {
+                                Text(
+                                    "${folder.take(3)} ($count)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.weight(1f).testTag("folder_tab_${folder.lowercase()}")
+                        )
+                    }
+                }
+            }
+
             // Filter & Sort chips
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val filters = listOf("ALL", "MUSIC", "OUTPUT", "WAV", "MP3", "M4A", "FLAC")
+                    val filters = listOf("ALL", "WAV", "MP3", "M4A", "FLAC")
                     items(filters) { fmt ->
                         FilterChip(
                             selected = uiState.formatFilter == fmt,

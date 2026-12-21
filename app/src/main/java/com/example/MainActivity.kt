@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.ai.configureAppCheck
 import com.example.core.models.ModuleType
 import com.example.ui.UaoViewModel
 import com.example.ui.components.ActiveJobOverlayBanner
@@ -36,6 +37,7 @@ private enum class TopTab(val label: String, val icon: ImageVector) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         val app = application as UaoApplication
         setContent {
@@ -54,6 +56,7 @@ class MainActivity : ComponentActivity() {
 fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
@@ -154,6 +157,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 ModuleType.ANALYZE -> AnalyzeScreen(
                                     track = activeTrack,
                                     analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.ANALYZE, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onRunAnalyze = { viewModel.analyzeSelected(activeTrack) },
@@ -164,6 +170,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     track = activeTrack,
                                     params = uiState.cleanParams,
                                     outcome = uiState.latestOutcome,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.CLEANING, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onParamsChange = viewModel::updateCleanParams,
@@ -176,8 +185,16 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 ModuleType.MASTER -> MasterScreen(
                                     track = activeTrack,
+                                    allTracks = tracks,
                                     params = uiState.masterParams,
                                     outcome = uiState.latestOutcome,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.MASTER, q) },
+                                    onSuggestAiMaster = viewModel::suggestAiMasterSetup,
+                                    onApplyAiMaster = viewModel::applyAiSuggestedMaster,
+                                    onClearAi = viewModel::clearAiState,
+                                    onSelectPlatform = viewModel::applyPlatformTarget,
+                                    onSelectMatchRef = viewModel::loadMasterMatchReference,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onParamsChange = viewModel::updateMasterParams,
@@ -192,6 +209,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     track = activeTrack,
                                     params = uiState.enhanceParams,
                                     outcome = uiState.latestOutcome,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.ENHANCE, q) },
+                                    onClearAi = viewModel::clearAiState,
+                                    onApplyProfile = viewModel::applyEnhanceProfile,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onParamsChange = viewModel::updateEnhanceParams,
@@ -206,19 +227,27 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     tracks = tracks,
                                     selectedAId = uiState.compareTrackAId,
                                     selectedBId = uiState.compareTrackBId,
+                                    selectedCId = uiState.compareTrackCId,
+                                    loudnessMatch = uiState.loudnessMatchAb,
                                     result = uiState.compareResult,
                                     activePlaybackSlot = playback.activeSlot,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.COMPARE, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onSelectA = viewModel::setCompareA,
                                     onSelectB = viewModel::setCompareB,
+                                    onSelectC = viewModel::setCompareC,
+                                    onToggleLoudnessMatch = viewModel::toggleLoudnessMatchAb,
                                     onRunCompare = viewModel::runCompare,
-                                    onSwitchAb = { a, b ->
-                                        viewModel.switchAb(a.filePath, a.displayName, b.filePath, b.displayName)
-                                    },
+                                    onSwitchSlot = viewModel::switchCompareSlot,
                                     onBack = { activeModule = null }
                                 )
                                 ModuleType.METADATA -> MetadataScreen(
                                     track = activeTrack,
                                     draft = uiState.metadataDraft,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.METADATA, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onDraftChange = viewModel::updateMetadataDraft,
                                     onSaveCopy = viewModel::saveMetadataCopy,
                                     onBack = { activeModule = null },
@@ -226,16 +255,25 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 ModuleType.FINGERPRINT -> FingerprintScreen(
                                     track = activeTrack,
+                                    allTracks = tracks,
                                     result = uiState.latestFingerprint,
                                     reportFilePath = uiState.latestFingerprintFile,
                                     storage = viewModel.repository.storage,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.FINGERPRINT, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onRunFingerprint = viewModel::runFingerprint,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
                                 )
                                 ModuleType.WATERMARK -> WatermarkScreen(
                                     track = activeTrack,
+                                    strength = uiState.watermarkStrength,
                                     result = uiState.latestWatermark,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.WATERMARK, q) },
+                                    onClearAi = viewModel::clearAiState,
+                                    onStrengthChange = viewModel::updateWatermarkStrength,
                                     onEmbed = viewModel::runWatermarkEmbed,
                                     onDetect = viewModel::runWatermarkDetect,
                                     onBack = { activeModule = null },
@@ -244,6 +282,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 ModuleType.EXPORT -> ExportScreen(
                                     track = activeTrack,
                                     params = uiState.exportParams,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.EXPORT, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onParamsChange = viewModel::updateExportParams,
                                     onRunExport = viewModel::runExport,
                                     onBack = { activeModule = null },
@@ -251,6 +292,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 ModuleType.PRESETS -> PresetsScreen(
                                     presets = presets,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.PRESETS, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onApplyPreset = viewModel::applyPreset,
                                     onSaveCurrentMasterPreset = viewModel::saveCurrentMasterAsPreset,
                                     onDeletePreset = viewModel::deletePreset,
@@ -274,6 +318,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     },
                                     onSearchChange = viewModel::updateSearch,
                                     onFilterChange = viewModel::updateFormatFilter,
+                                    onFolderFilterChange = viewModel::updateFolderFilter,
                                     onSortChange = viewModel::updateSort,
                                     onToggleMulti = viewModel::toggleMultiSelect,
                                     onClearMulti = viewModel::clearMultiSelect,
@@ -292,9 +337,16 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onChangeTrack = { currentTab = TopTab.LIBRARY }
                                 )
                                 TopTab.BATCH -> BatchScreen(
+                                    activeTrack = activeTrack,
+                                    pipelineConfig = uiState.pipelineConfig,
                                     queue = uiState.batchQueue,
                                     selectedModule = uiState.batchModule,
                                     isRunning = uiState.activeJob.running,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.BATCH, q) },
+                                    onClearAi = viewModel::clearAiState,
+                                    onPipelineConfigChange = viewModel::updatePipelineConfig,
+                                    onRunPipeline = viewModel::runPipeline,
                                     onSelectModule = viewModel::setBatchModule,
                                     onLoadSelection = viewModel::buildBatchQueueFromSelection,
                                     onRunBatch = viewModel::runBatchQueue,
@@ -303,6 +355,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 TopTab.REPORTS -> ReportsScreen(
                                     reports = reports,
                                     storage = viewModel.repository.storage,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.REPORTS, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onDeleteReport = viewModel::deleteReport
                                 )
                                 TopTab.SETTINGS -> SettingsScreen(
@@ -322,6 +377,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         onTogglePause = viewModel::togglePause,
                         onStop = viewModel::stopPlayback,
                         onSeek = viewModel::seekPlayback,
+                        onToggleLoop = viewModel::toggleLoopPlayback,
+                        onCycleSpeed = viewModel::cyclePlaybackSpeed,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }

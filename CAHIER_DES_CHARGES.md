@@ -3,7 +3,7 @@
 ## 1. Vision & Principes
 Application Android professionnelle de traitement audio numérique, modulaire, locale et hors ligne, compatible avec les appareils modestes grâce au traitement en flux (buffers 1024–4096 frames).
 
-- **Confidentialité absolue** : aucune permission `INTERNET`, aucune télémétrie, aucun envoi automatique de fichiers audio ou d'empreintes acoustiques.
+- **Confidentialité & IA opt-in** : tout le DSP audio, l'analyse, le fingerprint et le watermark restent 100 % locaux. La permission `INTERNET` est déclarée uniquement pour l'assistant Gemini IA optionnel (Firebase AI Logic + App Check) déclenché manuellement par l'utilisateur : seules les métriques techniques et métadonnées texte sont transmises, jamais les fichiers audio.
 - **Intégrité des fichiers** : originaux conservés intacts dans `UAO-DATA/MUSIC/`, résultats écrits de manière atomique via `UAO-DATA/TEMP/` vers `UAO-DATA/OUTPUT/`, vérification SHA-256 en streaming, protection contre la traversée de répertoires et les liens symboliques.
 
 ## 2. Audit des dépôts GitHub
@@ -22,18 +22,18 @@ Application Android professionnelle de traitement audio numérique, modulaire, l
 ## 4. État des 12 Modules
 | # | Module | État réel | Détails techniques |
 |---|--------|-----------|--------------------|
-| 01 | Analyze | Implémenté | Format, codec, SR, bit depth, canaux, bitrate, durée, Sample Peak, True Peak 4× (Catmull-Rom), RMS, LUFS intégré BS.1770-4, short-term max, LRA, crest factor, DC offset, corrélation stéréo, clipping, silences, spectre FFT-1024 10 bandes, SHA-256 |
-| 02 | Cleaning | Implémenté | Suppression DC, HPF, réparation de clics/impulsions, noise gate doux, trim silences optionnel, confirmation préalable, vérification post-rendu |
-| 03 | Master V9 | Implémenté (clean-room) | DC → HPF → EQ 4 bandes → compresseur bus soft-knee lié stéréo → largeur M/S → gain staging LUFS 2 passes → limiteur True Peak 4× lookahead + ré-analyse réelle |
-| 04 | Enhance | Implémenté | Warmth (210 Hz), Presence (3.4 kHz), Clarity (8.5 kHz), largeur stéréo, leveling RMS bridé ±6 dB, soft ceiling |
-| 05 | Compare A/B | Implémenté | Table de deltas B−A, superposition spectrale FFT 10 bandes, lecteur A/B synchronisé préservant la position |
-| 06 | Metadata | Implémenté | Édition complète, Photo Picker sans permission, écriture atomique RIFF `LIST`/`INFO` sur copie WAV, sidecar JSON vérifié pour formats compressés |
-| 07 | Fingerprint | Implémenté (local) | Constellation spectrale FFT-1024 déterministe + export JSON. Binaire externe `fpcalc` signalé absent/optionnel |
-| 08 | Watermark | Implémenté (local) | Tatouage echo spread-spectrum PCM WAV (embed & détection par corrélation). Binaire externe `audiowmark` signalé absent/optionnel |
-| 09 | Export / Convert | Implémenté (WAV + AAC) | WAV 16/24-bit (mono/stéréo, rééchantillonnage linéaire, dither TPDF) & AAC `.m4a` via `MediaCodec`/`MediaMuxer`, vérification post-export. FLAC/MP3 marqués optionnels (non embarqués) |
-| 10 | Batch Queue | Implémenté | File séquentielle, erreurs isolées par piste, progression, annulation propre, rapport global JSON |
-| 11 | Presets | Implémenté | Profils intégrés + personnalisés Room, import/export JSON via SAF |
-| 12 | Reports / History | Implémenté | Historique Room persistant, visionneuse JSON, partage sécurisé `FileProvider` |
+| 01 | Analyze | Implémenté + IA | Format, codec, SR, bit depth, canaux, bitrate, durée, Sample Peak, True Peak 4× (Catmull-Rom), RMS, LUFS intégré BS.1770-4, short-term max, LRA, crest factor, DC offset, corrélation stéréo, clipping, silences, spectre FFT-1024 10 bandes, SHA-256, diagnostic IA opt-in |
+| 02 | Cleaning | Implémenté + IA | Suppression DC, HPF, De-Hum 50/60 Hz (+ 2e harmonique), De-Clip doux, réparation de clics/impulsions, noise gate doux, trim silences optionnel, confirmation préalable, vérification post-rendu |
+| 03 | Master V9 Pro | Implémenté (clean-room) + IA JSON | Chaîne 10 étages : DC → HPF → EQ 4 bandes + Match EQ référence → De-Esser dynamique → Multibande 3 bandes → Glue → M/S Mono-Maker & Side Air & largeur → Saturation bande → gain staging LUFS 2 passes → Soft Clipper + limiteur True Peak 4× lookahead + cibles plateformes + auto-setup IA JSON |
+| 04 | Enhance | Implémenté + IA | Profils (Balanced, Voice, Acoustic, Urban, Electronic), Warmth, Presence, Clarity, exciter harmonique, transient punch, largeur stéréo, leveling RMS bridé ±6 dB, soft ceiling |
+| 05 | Compare A/B/C | Implémenté + IA | Option piste C, similarité spectrale %, superposition FFT 3 courbes, écoute **loudness-matched A/B/C**, lecteur avec boucle et vitesse (0.75×/1.0×/1.25×) |
+| 06 | Metadata | Implémenté + IA | Édition complète, aperçu pochette Photo Picker sans permission, modèle de nommage auto, écriture atomique RIFF `LIST`/`INFO` sur copie WAV, sidecar JSON pour formats compressés |
+| 07 | Fingerprint | Implémenté (local) + IA | Constellation spectrale FFT-1024 déterministe + détection doublons SHA-256 + export JSON. Binaire externe `fpcalc` signalé absent/optionnel |
+| 08 | Watermark | Implémenté (local) + IA | Tatouage BPSK 16.2 kHz spread-spectrum I/Q (profils Discret/Standard/Robuste). Binaire externe `audiowmark` signalé absent/optionnel |
+| 09 | Export / Convert | Implémenté (WAV + AAC) + IA | WAV 16/24-bit (mono/stéréo, rééchantillonnage linéaire, dither TPDF) & AAC `.m4a` via `MediaCodec`/`MediaMuxer`, vérification post-export. FLAC/MP3 marqués optionnels (non embarqués) |
+| 10 | Batch & Pipeline | Implémenté + IA | Pipeline complet automatisé (Clean → Enhance → Master → Watermark → Export) + file séquentielle multi-pistes, erreurs isolées, annulation propre |
+| 11 | Presets | Implémenté + IA | Profils intégrés + personnalisés Room (incluant paramètres V9 Pro et Cleaning), import/export JSON via SAF |
+| 12 | Reports / History | Implémenté + IA | Historique Room persistant, visionneuse JSON, synthèse IA opt-in, partage sécurisé `FileProvider` |
 
 ## 5. Organisation des données Android
 `context.filesDir/UAO-DATA/` :

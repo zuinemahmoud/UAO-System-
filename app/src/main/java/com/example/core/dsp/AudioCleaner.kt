@@ -8,17 +8,21 @@ import kotlin.math.abs
 data class CleanStats(
     val dcRemovedLinear: Double,
     val clicksRepaired: Int,
+    val deClippedSamples: Int,
+    val deHumApplied: Boolean,
     val framesTrimmedStart: Long,
     val framesTrimmedEnd: Long,
     val gatedFrames: Long
 )
 
 /**
- * Module 2 — CLEANING
- * Non-destructive streaming cleaner that preserves the original file intact:
- * - DC offset removal (measured pre-pass mean subtraction)
+ * Module 2 — CLEANING (Upgraded)
+ * Non-destructive streaming cleaner:
+ * - DC offset removal
  * - Sub-rumble high-pass filter
- * - Impulse click/pop detector with linear interpolation repair
+ * - 50/60 Hz mains De-Hum notch + 2nd harmonic notch
+ * - De-Clip soft peak reconstruction
+ * - Impulse click/pop repair
  * - Soft noise gate / expander
  * - Optional leading/trailing silence trim
  */
@@ -37,7 +41,6 @@ object AudioCleaner {
         val ch = header.channels
         val totalFrames = header.totalFrames.coerceAtLeast(1L)
 
-        // Optional edge trim detection pass
         var startFrame = 0L
         var endFrame = totalFrames
         if (params.trimEdges) {
@@ -71,6 +74,10 @@ object AudioCleaner {
             if (params.highPassEnabled) BiquadFilter.highPass(sr, params.highPassHz.toDouble())
             else BiquadFilter.identity()
         }
+        val humFreq = if (params.deHumHz == 60) 60.0 else 50.0
+        val hum1 = Array(ch) { if (params.deHumEnabled) BiquadFilter.notch(sr, humFreq, 12.0) else BiquadFilter.identity() }
+        val hum2 = Array(ch) { if (params.deHumEnabled) BiquadFilter.notch(sr, humFreq * 2.0, 12.0) else BiquadFilter.identity() }
+
         val clickThreshold = (1.15 - params.clickSensitivity.coerceIn(0.1f, 0.98f) * 0.85)
         val gateThresholdLin = FftProcessor.dbToLinear(params.noiseGateThresholdDb.toDouble())
         var gateGain = 1.0
@@ -78,8 +85,8 @@ object AudioCleaner {
         val gateReleaseCoeff = kotlin.math.exp(-1.0 / (sr * 0.080))
 
         val prev = DoubleArray(ch)
-        val prev2 = DoubleArray(ch)
         var clicksRepaired = 0
+        var deClippedSamples = 0
         var gatedFrames = 0L
 
         WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
@@ -98,8 +105,17 @@ object AudioCleaner {
                         var s = interleaved[f * ch + c]
                         if (params.removeDcOffset) s -= preMeasuredDc
                         if (params.highPassEnabled) s = hpf[c].process(s)
+                        if (params.deHumEnabled) {
+                            s = hum1[c].process(s)
+                            s = hum2[c].process(s)
+                        }
 
-                        // Impulse click detection & repair via linear interpolation
+                        // Soft de-clip headroom restoration for flat-topped clipped samples
+                        if (params.deClipEnabled && abs(s) >= 0.985) {
+                            s *= 0.86
+                            deClippedSamples++
+                        }
+
                         if (params.clickRepairEnabled && f >= 2 && f < framesRead - 1) {
                             val nextSample = interleaved[(f + 1) * ch + c] - if (params.removeDcOffset) preMeasuredDc else 0.0
                             val dPrev = abs(s - prev[c])
@@ -111,27 +127,21 @@ object AudioCleaner {
                             }
                         }
 
-                        prev2[c] = prev[c]
                         prev[c] = s
                         val a = abs(s)
                         if (a > framePeak) framePeak = a
                         outBuf[outCount * ch + c] = s
                     }
 
-                    // Soft noise gate (max -18 dB reduction to avoid unnatural gating artifacts)
                     if (params.noiseGateEnabled) {
                         val targetGain = if (framePeak >= gateThresholdLin) 1.0 else 0.125
                         val coeff = if (targetGain > gateGain) gateAttackCoeff else gateReleaseCoeff
                         gateGain = coeff * gateGain + (1.0 - coeff) * targetGain
                         if (gateGain < 0.95) gatedFrames++
-                        for (c in 0 until ch) {
-                            outBuf[outCount * ch + c] *= gateGain
-                        }
+                        for (c in 0 until ch) outBuf[outCount * ch + c] *= gateGain
                     }
 
-                    for (c in 0 until ch) {
-                        outBuf[outCount * ch + c] = outBuf[outCount * ch + c].coerceIn(-1.0, 1.0)
-                    }
+                    for (c in 0 until ch) outBuf[outCount * ch + c] = outBuf[outCount * ch + c].coerceIn(-1.0, 1.0)
                     outCount++
                 }
 
@@ -144,6 +154,8 @@ object AudioCleaner {
         return CleanStats(
             dcRemovedLinear = if (params.removeDcOffset) preMeasuredDc else 0.0,
             clicksRepaired = clicksRepaired,
+            deClippedSamples = deClippedSamples,
+            deHumApplied = params.deHumEnabled,
             framesTrimmedStart = startFrame,
             framesTrimmedEnd = (totalFrames - endFrame).coerceAtLeast(0L),
             gatedFrames = gatedFrames

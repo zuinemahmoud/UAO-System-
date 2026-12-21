@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,15 +16,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
+import com.example.core.dsp.AudioComparator
 import com.example.core.models.*
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -29,47 +40,89 @@ fun CompareScreen(
     tracks: List<AudioTrackItem>,
     selectedAId: Long?,
     selectedBId: Long?,
+    selectedCId: Long?,
+    loudnessMatch: Boolean,
     result: CompareResult?,
     activePlaybackSlot: String,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onSelectA: (Long) -> Unit,
     onSelectB: (Long) -> Unit,
+    onSelectC: (Long?) -> Unit,
+    onToggleLoudnessMatch: () -> Unit,
     onRunCompare: () -> Unit,
-    onSwitchAb: (AudioTrackItem, AudioTrackItem) -> Unit,
+    onSwitchSlot: (String, AudioTrackItem) -> Unit,
     onBack: () -> Unit
 ) {
     val trackA = tracks.firstOrNull { it.id == selectedAId } ?: tracks.firstOrNull()
     val trackB = tracks.firstOrNull { it.id == selectedBId } ?: tracks.getOrNull(1)
+    val trackC = selectedCId?.let { cid -> tracks.firstOrNull { it.id == cid } }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "05 · Compare A/B", subtitle = "NON-DESTRUCTIVE DELTA & SYNCHRONIZED A/B PLAYER", onBack = onBack)
+        StudioTopHeader(title = "05 · Compare A/B/C", subtitle = "LOUDNESS-MATCHED DELTA & 3-WAY PLAYER", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item { TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA) }
+            item { TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB) }
             item {
-                TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA)
+                OptionalTrackDropdownSelector("File C (Optional 3rd Version)", tracks, trackC, onSelectC)
             }
             item {
-                TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Loudness-Matched Listening", style = MaterialTheme.typography.titleSmall)
+                            Text("Attenuates louder files to match quietest LUFS during A/B/C switch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = loudnessMatch, onCheckedChange = { onToggleLoudnessMatch() })
+                    }
+                }
+            }
+            item {
+                Button(
+                    onClick = onRunCompare,
+                    enabled = trackA != null && trackB != null,
+                    modifier = Modifier.fillMaxWidth().testTag("run_compare_button")
+                ) {
+                    Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (trackC != null) "Analyze & Compare A/B/C" else "Analyze & Compare A/B")
+                }
             }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onRunCompare,
-                        enabled = trackA != null && trackB != null,
-                        modifier = Modifier.weight(1f).testTag("run_compare_button")
-                    ) {
-                        Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Analyze & Compare")
-                    }
-                    FilledTonalButton(
-                        onClick = { if (trackA != null && trackB != null) onSwitchAb(trackA, trackB) },
-                        enabled = trackA != null && trackB != null,
-                        modifier = Modifier.testTag("ab_switch_button")
-                    ) {
-                        Text(if (activePlaybackSlot == "A") "Switch → B" else "Switch → A")
+                    FilterChip(
+                        selected = activePlaybackSlot == "A",
+                        enabled = trackA != null,
+                        onClick = { trackA?.let { onSwitchSlot("A", it) } },
+                        label = { Text("Play A", maxLines = 1) },
+                        modifier = Modifier.weight(1f).testTag("slot_play_a")
+                    )
+                    FilterChip(
+                        selected = activePlaybackSlot == "B",
+                        enabled = trackB != null,
+                        onClick = { trackB?.let { onSwitchSlot("B", it) } },
+                        label = { Text("Play B", maxLines = 1) },
+                        modifier = Modifier.weight(1f).testTag("slot_play_b")
+                    )
+                    if (trackC != null) {
+                        FilterChip(
+                            selected = activePlaybackSlot == "C",
+                            onClick = { onSwitchSlot("C", trackC) },
+                            label = { Text("Play C", maxLines = 1) },
+                            modifier = Modifier.weight(1f).testTag("slot_play_c")
+                        )
                     }
                 }
             }
@@ -77,17 +130,20 @@ fun CompareScreen(
                 item {
                     EmptyStatePanel(
                         icon = Icons.Default.CompareArrows,
-                        title = "Select two tracks to compare",
-                        subtitle = "Displays real LUFS, True Peak, RMS, LRA, crest factor, clipping, and duration deltas plus dual FFT spectrum overlay and synchronized A/B playback."
+                        title = "Select two or three tracks",
+                        subtitle = "Computes real LUFS, True Peak, RMS, LRA, crest factor, clipping, and spectral similarity with instant loudness-matched A/B/C switching."
                     )
                 }
             } else {
                 item {
+                    val simPct = (AudioComparator.spectrumSimilarity(result.trackA.spectrumBandsDb, result.trackB.spectrumBandsDb) * 100).toInt()
                     SpectrumCanvas(
                         bandsDbA = result.trackA.spectrumBandsDb,
                         bandsDbB = result.trackB.spectrumBandsDb,
-                        labelA = "A: ${result.trackA.fileName.take(10)}",
-                        labelB = "B: ${result.trackB.fileName.take(10)}"
+                        bandsDbC = result.trackC?.spectrumBandsDb,
+                        labelA = "A",
+                        labelB = "B ($simPct%)",
+                        labelC = result.trackC?.let { "C" }
                     )
                 }
                 item {
@@ -106,9 +162,27 @@ fun CompareScreen(
                             DeltaRow("Crest Factor", "%.1f".format(result.trackA.crestFactorDb), "%.1f".format(result.trackB.crestFactorDb), formatSignedDb(result.crestDelta, "dB"))
                             DeltaRow("Clipping Samples", "${result.trackA.clippingSamples}", "${result.trackB.clippingSamples}", "${if (result.clippingDelta > 0) "+" else ""}${result.clippingDelta}")
                             DeltaRow("Duration", formatDuration(result.trackA.durationMs), formatDuration(result.trackB.durationMs), "${result.durationDeltaMs} ms")
+                            result.trackC?.let { c ->
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Text("TRACK C: ${c.fileName}", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                                Text(
+                                    "LUFS ${"%.1f".format(c.lufsIntegrated)} · TP ${"%.2f".format(c.truePeakDbtp)} dBTP · RMS ${"%.1f".format(c.rmsDbfs)} · LRA ${"%.1f".format(c.loudnessRangeLu)} LU",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.COMPARE,
+                    aiState = aiState,
+                    quickPrompts = listOf("Quelle version préférer ?", "Analyser les écarts LUFS"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }
@@ -128,25 +202,61 @@ private fun DeltaRow(label: String, a: String, b: String, delta: String) {
 fun MetadataScreen(
     track: AudioTrackItem?,
     draft: MetadataDraft,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onDraftChange: (MetadataDraft) -> Unit,
     onSaveCopy: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit
 ) {
+    val context = LocalContext.current
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) onDraftChange(draft.copy(artworkUri = uri.toString()))
     }
 
+    var artworkBitmap by remember(draft.artworkUri) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(draft.artworkUri) {
+        if (draft.artworkUri.isBlank()) {
+            artworkBitmap = null
+        } else {
+            artworkBitmap = withContext(Dispatchers.IO) {
+                try {
+                    val uri = Uri.parse(draft.artworkUri)
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "06 · Metadata", subtitle = "RIFF INFO TAGS & ZERO-PERMISSION PHOTO PICKER", onBack = onBack)
+        StudioTopHeader(title = "06 · Metadata", subtitle = "RIFF INFO TAGS, COVER ART & JSON SIDECAR", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            if (artworkBitmap != null) {
+                item {
+                    Image(
+                        bitmap = artworkBitmap!!,
+                        contentDescription = "Selected cover artwork preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    )
+                }
+            }
             if (track != null && !track.format.equals("WAV", ignoreCase = true)) {
                 item {
                     Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp)) {
@@ -172,12 +282,26 @@ fun MetadataScreen(
             item { OutlinedTextField(draft.comment, { onDraftChange(draft.copy(comment = it)) }, label = { Text("Comment") }, maxLines = 3, modifier = Modifier.fillMaxWidth()) }
             item {
                 OutlinedButton(
+                    onClick = {
+                        val artist = draft.artist.ifBlank { "Artist" }
+                        val title = draft.title.ifBlank { track?.displayName ?: "Track" }
+                        onDraftChange(draft.copy(title = "$artist - $title [Master]"))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoFixNormal, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Auto-Format Title ({Artist} - {Title} [Master])")
+                }
+            }
+            item {
+                OutlinedButton(
                     onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     modifier = Modifier.fillMaxWidth().testTag("pick_artwork_button")
                 ) {
                     Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (draft.artworkUri.isBlank()) "Select Cover Artwork (Photo Picker)" else "Artwork Linked ✓")
+                    Text(if (draft.artworkUri.isBlank()) "Select Cover Artwork (Photo Picker)" else "Change Cover Artwork ✓")
                 }
             }
             item {
@@ -191,6 +315,15 @@ fun MetadataScreen(
                     Text(if (track?.format.equals("WAV", true)) "Write Tagged WAV Copy" else "Save Metadata Sidecar JSON")
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.METADATA,
+                    aiState = aiState,
+                    quickPrompts = listOf("Améliorer les tags / description", "Convention nommage pro"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
@@ -198,22 +331,42 @@ fun MetadataScreen(
 @Composable
 fun FingerprintScreen(
     track: AudioTrackItem?,
+    allTracks: List<AudioTrackItem>,
     result: FingerprintResult?,
     reportFilePath: String?,
     storage: UaoStorageManager,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onRunFingerprint: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit
 ) {
     val context = LocalContext.current
+    val exactDuplicates = remember(track, allTracks) {
+        if (track == null) emptyList()
+        else allTracks.filter { it.id != track.id && it.sha256 == track.sha256 }
+    }
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "07 · Fingerprint", subtitle = "OFFLINE ACOUSTIC SIGNATURE · ZERO AUTO-UPLOAD", onBack = onBack)
+        StudioTopHeader(title = "07 · Fingerprint", subtitle = "OFFLINE ACOUSTIC SIGNATURE & DUPLICATE CHECK", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            if (exactDuplicates.isNotEmpty()) {
+                item {
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Exact SHA-256 duplicate(s) found in library: ${exactDuplicates.joinToString(", ") { it.displayName }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
             item {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
                     Text(
@@ -265,6 +418,15 @@ fun FingerprintScreen(
                     }
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.FINGERPRINT,
+                    aiState = aiState,
+                    quickPrompts = listOf("Expliquer l'empreinte acoustique", "Vérifier l'unicité du master"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
@@ -272,17 +434,21 @@ fun FingerprintScreen(
 @Composable
 fun WatermarkScreen(
     track: AudioTrackItem?,
+    strength: WatermarkStrength,
     result: WatermarkResult?,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
+    onStrengthChange: (WatermarkStrength) -> Unit,
     onEmbed: (AudioTrackItem, String, Double) -> Unit,
     onDetect: (AudioTrackItem, String) -> Unit,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit
 ) {
     var payload by remember { mutableStateOf("UAO-OWNER-2026") }
-    var strengthDb by remember { mutableFloatStateOf(-26f) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "08 · Watermark", subtitle = "SPREAD-SPECTRUM ECHO MARK · LOCAL VERIFY", onBack = onBack)
+        StudioTopHeader(title = "08 · Watermark", subtitle = "BPSK 16.2 kHz SPREAD-SPECTRUM · LOCAL VERIFY", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -292,7 +458,7 @@ fun WatermarkScreen(
             item {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
                     Text(
-                        "Uses UAO's built-in spread-spectrum echo watermarker for PCM WAV. External audiowmark binary is optional/not bundled and does not affect any other module.",
+                        "Uses UAO's built-in I/Q phase-invariant BPSK spread-spectrum watermarker for PCM WAV. External audiowmark binary is optional/not bundled.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)
@@ -309,14 +475,25 @@ fun WatermarkScreen(
                 )
             }
             item {
-                LabeledSlider("Embed Gain (subtlety)", "%.1f dB".format(strengthDb), strengthDb, -36f..-16f) {
-                    strengthDb = it
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("STRENGTH PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WatermarkStrength.entries.forEach { ws ->
+                            FilterChip(
+                                selected = strength == ws,
+                                onClick = { onStrengthChange(ws) },
+                                label = { Text("${ws.label} (${ws.gainDb.toInt()} dB)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text(strength.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { track?.let { onEmbed(it, payload, strengthDb.toDouble()) } },
+                        onClick = { track?.let { onEmbed(it, payload, strength.gainDb) } },
                         enabled = track != null && payload.isNotBlank(),
                         modifier = Modifier.weight(1f).testTag("watermark_embed_button")
                     ) { Text("Embed Mark") }
@@ -347,6 +524,15 @@ fun WatermarkScreen(
                         }
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.WATERMARK,
+                    aiState = aiState,
+                    quickPrompts = listOf("Quel niveau choisir ?", "Interpréter la détection"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }
@@ -382,6 +568,50 @@ private fun TrackDropdownSelector(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            tracks.forEach { t ->
+                DropdownMenuItem(
+                    text = { Text("${t.displayName} (${t.format})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = { onSelect(t.id); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionalTrackDropdownSelector(
+    label: String,
+    tracks: List<AudioTrackItem>,
+    selected: AudioTrackItem?,
+    onSelect: (Long?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedCard(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        selected?.displayName ?: "None (2-way A/B only)",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("None (disable C)") },
+                onClick = { onSelect(null); expanded = false }
+            )
             tracks.forEach { t ->
                 DropdownMenuItem(
                     text = { Text("${t.displayName} (${t.format})", maxLines = 1, overflow = TextOverflow.Ellipsis) },

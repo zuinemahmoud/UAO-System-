@@ -132,4 +132,74 @@ class UaoDspUnitTest {
         assertEquals("Unit QA", header.metadata["album"])
         assertEquals("2026", header.metadata["year"])
     }
+
+    @Test
+    fun `cleaner de-hum and de-clip execute cleanly`() {
+        val input = tempFolder.newFile("hum_clip.wav")
+        val output = File(tempFolder.root, "hum_clip_cleaned.wav")
+        WavCodec.generateSyntheticWav(input, SyntheticSignalType.CLIPPED_MASTER, sampleRate = 44100, durationSeconds = 2.0)
+        val before = AudioAnalyzer.analyzeWav(input)
+        val stats = AudioCleaner.cleanWav(
+            input, output,
+            CleanParams(removeDcOffset = true, highPassEnabled = true, deHumEnabled = true, deHumHz = 50, deClipEnabled = true),
+            before.dcOffsetLinear
+        )
+        assertTrue("Expected deHumApplied = true", stats.deHumApplied)
+        assertTrue("Output file should be valid and non-empty", output.length() > 44L)
+    }
+
+    @Test
+    fun `mastering v9 pro multiband de-esser saturation match eq and soft clip respect ceiling`() {
+        val input = tempFolder.newFile("m_in.wav")
+        val ref = tempFolder.newFile("m_ref.wav")
+        val mid = File(tempFolder.root, "m_mid.wav")
+        val out = File(tempFolder.root, "m_out.wav")
+        WavCodec.generateSyntheticWav(input, SyntheticSignalType.DYNAMIC_CHORD, sampleRate = 44100, durationSeconds = 3.0)
+        WavCodec.generateSyntheticWav(ref, SyntheticSignalType.PINK_NOISE, sampleRate = 44100, durationSeconds = 2.0)
+
+        val before = AudioAnalyzer.analyzeWav(input)
+        val refSpec = AudioAnalyzer.analyzeWav(ref).spectrumBandsDb
+        val params = MasterParams(
+            targetLufs = -14.0f,
+            ceilingDbtp = -1.0f,
+            multibandEnabled = true,
+            deEsserAmount = 0.35f,
+            saturationDrive = 0.2f,
+            monoMakerHz = 120f,
+            sideAirDb = 1.0f,
+            softClipEnabled = true,
+            matchReferenceName = "ref.wav",
+            matchReferenceSpectrumDb = refSpec,
+            matchStrength = 0.5f,
+            outputBitDepth = 24
+        )
+        UaoV9MasteringEngine.masterWav(input, mid, out, params, before.dcOffsetLinear, before.spectrumBandsDb)
+        val after = AudioAnalyzer.analyzeWav(out)
+        assertTrue("True peak must respect ceiling (-1.0 dBTP + margin), got ${after.truePeakDbtp}", after.truePeakDbtp <= -0.5)
+        assertEquals(24, after.bitDepth)
+    }
+
+    @Test
+    fun `enhancer exciter and transient punch plus spectrum similarity`() {
+        val input = tempFolder.newFile("enh_in.wav")
+        val output = File(tempFolder.root, "enh_out.wav")
+        WavCodec.generateSyntheticWav(input, SyntheticSignalType.DYNAMIC_CHORD, sampleRate = 44100, durationSeconds = 2.0)
+        val before = AudioAnalyzer.analyzeWav(input)
+        AudioEnhancer.enhanceWav(
+            input, output,
+            EnhanceParams(
+                profileName = "Electronic",
+                exciterAmount = 0.25f,
+                transientPunch = 0.25f,
+                stereoWidth = 1.12f
+            ),
+            before.rmsDbfs
+        )
+        val after = AudioAnalyzer.analyzeWav(output)
+        assertTrue(output.length() > 44L)
+        val selfSim = AudioComparator.spectrumSimilarity(before.spectrumBandsDb, before.spectrumBandsDb)
+        assertEquals(1.0, selfSim, 0.001)
+        val crossSim = AudioComparator.spectrumSimilarity(before.spectrumBandsDb, after.spectrumBandsDb)
+        assertTrue("Cross similarity should remain high (>0.5), got $crossSim", crossSim > 0.5)
+    }
 }

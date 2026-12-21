@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
 import com.example.core.models.*
 import com.example.core.storage.UaoStorageManager
 import com.example.data.db.OperationReportEntity
@@ -38,6 +39,9 @@ import java.util.*
 fun ExportScreen(
     track: AudioTrackItem?,
     params: ExportParams,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onParamsChange: (ExportParams) -> Unit,
     onRunExport: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
@@ -122,15 +126,31 @@ fun ExportScreen(
                     Text(if (params.format.supportedNatively) "Convert & Verify to UAO-DATA/OUTPUT/" else "Optional Encoder Not Bundled")
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.EXPORT,
+                    aiState = aiState,
+                    quickPrompts = listOf("Meilleur format d'export ?", "Bitrate AAC recommandé"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
 
 @Composable
 fun BatchScreen(
+    activeTrack: AudioTrackItem?,
+    pipelineConfig: PipelineConfig,
     queue: List<BatchQueueItem>,
     selectedModule: ModuleType,
     isRunning: Boolean,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
+    onPipelineConfigChange: (PipelineConfig) -> Unit,
+    onRunPipeline: (AudioTrackItem) -> Unit,
     onSelectModule: (ModuleType) -> Unit,
     onLoadSelection: () -> Unit,
     onRunBatch: () -> Unit,
@@ -138,12 +158,78 @@ fun BatchScreen(
 ) {
     val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "10 · Batch Queue", subtitle = "ISOLATED PER-TRACK ERRORS · CANCELLABLE")
+        StudioTopHeader(title = "10 · Batch & Pipeline", subtitle = "CHAINED WORKFLOW · ISOLATED PER-TRACK ERRORS")
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Automated Pipeline runner card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("FULL AUTOMATED PIPELINE (ACTIVE TRACK)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            activeTrack?.displayName ?: "Select a track in Library",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = pipelineConfig.enableCleaning,
+                                onClick = { onPipelineConfigChange(pipelineConfig.copy(enableCleaning = !pipelineConfig.enableCleaning)) },
+                                label = { Text("Clean", maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = pipelineConfig.enableEnhance,
+                                onClick = { onPipelineConfigChange(pipelineConfig.copy(enableEnhance = !pipelineConfig.enableEnhance)) },
+                                label = { Text("Enh", maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = pipelineConfig.enableMaster,
+                                onClick = { onPipelineConfigChange(pipelineConfig.copy(enableMaster = !pipelineConfig.enableMaster)) },
+                                label = { Text("Master", maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = pipelineConfig.enableWatermark,
+                                onClick = { onPipelineConfigChange(pipelineConfig.copy(enableWatermark = !pipelineConfig.enableWatermark)) },
+                                label = { Text("Watermark", maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = pipelineConfig.enableExport,
+                                onClick = { onPipelineConfigChange(pipelineConfig.copy(enableExport = !pipelineConfig.enableExport)) },
+                                label = { Text("Export", maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            onClick = { activeTrack?.let(onRunPipeline) },
+                            enabled = activeTrack != null && !isRunning,
+                            modifier = Modifier.fillMaxWidth().testTag("run_pipeline_button")
+                        ) {
+                            Icon(Icons.Default.AutoMode, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Full Pipeline")
+                        }
+                    }
+                }
+            }
+            item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
+            item {
+                Text("MULTI-TRACK BATCH QUEUE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     batchModules.forEach { m ->
@@ -206,6 +292,15 @@ fun BatchScreen(
                     }
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.BATCH,
+                    aiState = aiState,
+                    quickPrompts = listOf("Ordre optimal du pipeline", "Optimiser un traitement lot"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
@@ -213,6 +308,9 @@ fun BatchScreen(
 @Composable
 fun PresetsScreen(
     presets: List<PresetEntity>,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onApplyPreset: (PresetEntity) -> Unit,
     onSaveCurrentMasterPreset: (String) -> Unit,
     onDeletePreset: (Long) -> Unit,
@@ -273,6 +371,15 @@ fun PresetsScreen(
                     }
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.PRESETS,
+                    aiState = aiState,
+                    quickPrompts = listOf("Idées de presets utiles", "Structurer mes setups"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 
@@ -295,6 +402,9 @@ fun PresetsScreen(
 fun ReportsScreen(
     reports: List<OperationReportEntity>,
     storage: UaoStorageManager,
+    aiState: AiUiState,
+    onAskAi: (String) -> Unit,
+    onClearAi: () -> Unit,
     onDeleteReport: (Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -303,18 +413,20 @@ fun ReportsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "12 · Reports & History", subtitle = "${reports.size} LOCAL JSON RECORD(S) · UAO-DATA/REPORTS/")
-        if (reports.isEmpty()) {
-            EmptyStatePanel(
-                icon = Icons.Default.History,
-                title = "No operation reports yet",
-                subtitle = "Every analysis, clean, master, compare, fingerprint, watermark, export, and batch job writes an auditable local JSON report here."
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (reports.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Default.History,
+                        title = "No operation reports yet",
+                        subtitle = "Every analysis, clean, master, compare, fingerprint, watermark, export, and batch job writes an auditable local JSON report here."
+                    )
+                }
+            } else {
                 items(reports, key = { it.id }) { r ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -343,6 +455,15 @@ fun ReportsScreen(
                         }
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.REPORTS,
+                    aiState = aiState,
+                    quickPrompts = listOf("Résumer la dernière session", "Points à vérifier avant livraison"),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }
@@ -448,6 +569,7 @@ fun SettingsScreen(
                         EngineRow("Pure-Kotlin Streaming DSP", availability.pureKotlinDsp)
                         EngineRow("Android MediaCodec (Decode / AAC)", availability.androidMediaCodec)
                         EngineRow("RIFF LIST/INFO Metadata Writer", availability.riffMetadataWriter)
+                        EngineRow("Firebase AI Logic (Gemini, opt-in)", availability.firebaseAiLogic)
                         EngineRow("FFmpeg / FFprobe Native Binary", availability.ffmpegBundled)
                         EngineRow("Chromaprint / fpcalc Binary", availability.fpcalcBundled)
                         EngineRow("audiowmark CLI Binary", availability.audiowmarkBundled)
@@ -464,10 +586,10 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("PRIVACY & AUDIT DISCLOSURE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(
-                            "• 100% local & offline: zero internet permission declared in AndroidManifest.xml.\n" +
-                                "• Zero automatic uploads of audio, fingerprints, or reports.\n" +
+                            "• Local-first DSP: all audio processing, analysis, fingerprinting, and watermarking run 100% on-device.\n" +
+                                "• INTERNET permission is declared solely for optional, user-triggered Gemini AI text queries (Firebase AI Logic + App Check). Only technical metrics/metadata text are sent — never audio binaries.\n" +
                                 "• Originals in UAO-DATA/MUSIC/ are never overwritten.\n" +
-                                "• The private GitHub repos UAO-System and MFTH were not accessible in this build environment, so Module 3 implements a clean-room UAO-V9 DSP mastering chain ready for future parameter alignment.",
+                                "• Private GitHub repos UAO-System and MFTH were not accessible in this build environment, so Module 3 implements a clean-room UAO-V9 Pro DSP mastering chain.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )

@@ -96,6 +96,9 @@ data class CleanParams(
     val removeDcOffset: Boolean = true,
     val highPassEnabled: Boolean = true,
     val highPassHz: Float = 32f,
+    val deHumEnabled: Boolean = false,
+    val deHumHz: Int = 50, // 50 Hz EU or 60 Hz US
+    val deClipEnabled: Boolean = false,
     val clickRepairEnabled: Boolean = true,
     val clickSensitivity: Float = 0.65f,
     val noiseGateEnabled: Boolean = false,
@@ -104,6 +107,15 @@ data class CleanParams(
     val silenceMinDurationMs: Int = 350,
     val trimEdges: Boolean = false
 )
+
+enum class MasteringPlatformTarget(val label: String, val targetLufs: Float, val ceilingDbtp: Float) {
+    SPOTIFY("Spotify", -14.0f, -1.0f),
+    APPLE_MUSIC("Apple Music", -16.0f, -1.0f),
+    YOUTUBE("YouTube", -14.0f, -1.0f),
+    PODCAST("Podcast", -16.0f, -1.5f),
+    CLUB_CD("Club / CD", -10.5f, -0.8f),
+    EBU_BROADCAST("Broadcast", -23.0f, -1.0f)
+}
 
 data class MasterParams(
     val presetName: String = "UAO-V9 Balanced",
@@ -114,16 +126,45 @@ data class MasterParams(
     val lowMidDipDb: Float = -0.7f,
     val presenceDb: Float = 0.9f,
     val airShelfDb: Float = 1.1f,
+    val sideAirDb: Float = 0.5f,
+    val monoMakerHz: Float = 110f,
+    val deEsserAmount: Float = 0.25f,
+    val multibandEnabled: Boolean = true,
+    val saturationDrive: Float = 0.14f,
+    val softClipEnabled: Boolean = true,
     val compThresholdDb: Float = -16f,
     val compRatio: Float = 2.5f,
     val stereoWidth: Float = 1.08f, // 1.0 = neutral
+    val matchReferenceTrackId: Long? = null,
+    val matchReferenceName: String? = null,
+    val matchReferenceSpectrumDb: List<Double>? = null,
+    val matchStrength: Float = 0.5f,
     val outputBitDepth: Int = 24
 )
 
+enum class EnhanceProfile(
+    val label: String,
+    val warmthDb: Float,
+    val presenceDb: Float,
+    val clarityDb: Float,
+    val exciter: Float,
+    val transientPunch: Float,
+    val stereoWidth: Float
+) {
+    BALANCED("Balanced", 0.8f, 1.0f, 1.2f, 0.18f, 0.15f, 1.06f),
+    VOICE("Voice / Podcast", -0.4f, 1.8f, 1.0f, 0.12f, 0.10f, 1.0f),
+    ACOUSTIC("Acoustic", 0.6f, 0.8f, 1.5f, 0.16f, 0.20f, 1.08f),
+    URBAN("Rap / Urban", 1.5f, 1.1f, 1.3f, 0.22f, 0.28f, 1.10f),
+    ELECTRONIC("Electronic", 1.0f, 0.9f, 1.8f, 0.28f, 0.30f, 1.15f)
+}
+
 data class EnhanceParams(
+    val profileName: String = "Balanced",
     val warmthDb: Float = 0.8f,
     val clarityDb: Float = 1.2f,
     val presenceDb: Float = 1.0f,
+    val exciterAmount: Float = 0.18f,
+    val transientPunch: Float = 0.15f,
     val stereoWidth: Float = 1.06f,
     val targetRmsDbfs: Float = -16.0f,
     val limiterCeilingDb: Float = -1.0f
@@ -170,6 +211,12 @@ data class FingerprintResult(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+enum class WatermarkStrength(val label: String, val gainDb: Double, val description: String) {
+    DISCREET("Discret", -32.0, "Quasi inaudible, master acoustique"),
+    STANDARD("Standard", -26.0, "Bon équilibre transparence / détection"),
+    ROBUST("Robuste", -19.0, "Résistance accrue à la compression AAC")
+}
+
 data class WatermarkResult(
     val mode: String, // "EMBED" or "DETECT"
     val fileName: String,
@@ -186,6 +233,7 @@ data class WatermarkResult(
 data class CompareResult(
     val trackA: AnalysisResult,
     val trackB: AnalysisResult,
+    val trackC: AnalysisResult? = null,
     val lufsDelta: Double,
     val peakDelta: Double,
     val truePeakDelta: Double,
@@ -195,6 +243,15 @@ data class CompareResult(
     val durationDeltaMs: Long,
     val clippingDelta: Long,
     val dcDeltaDb: Double
+)
+
+data class PipelineConfig(
+    val enableCleaning: Boolean = true,
+    val enableEnhance: Boolean = false,
+    val enableMaster: Boolean = true,
+    val enableWatermark: Boolean = false,
+    val watermarkPayload: String = "UAO-MASTER",
+    val enableExport: Boolean = true
 )
 
 data class ProcessingPlan(
@@ -225,6 +282,7 @@ data class EngineAvailability(
     val pureKotlinDsp: Boolean = true,
     val androidMediaCodec: Boolean = true,
     val riffMetadataWriter: Boolean = true,
+    val firebaseAiLogic: Boolean = true,
     val ffmpegBundled: Boolean = false,
     val fpcalcBundled: Boolean = false,
     val audiowmarkBundled: Boolean = false,

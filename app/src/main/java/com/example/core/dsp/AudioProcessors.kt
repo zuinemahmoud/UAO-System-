@@ -11,9 +11,14 @@ import kotlin.math.*
  * Module 5 — COMPARE (non-destructive delta computation)
  */
 object AudioComparator {
-    fun compare(trackA: AnalysisResult, trackB: AnalysisResult): CompareResult = CompareResult(
+    fun compare(
+        trackA: AnalysisResult,
+        trackB: AnalysisResult,
+        trackC: AnalysisResult? = null
+    ): CompareResult = CompareResult(
         trackA = trackA,
         trackB = trackB,
+        trackC = trackC,
         lufsDelta = trackB.lufsIntegrated - trackA.lufsIntegrated,
         peakDelta = trackB.samplePeakDbfs - trackA.samplePeakDbfs,
         truePeakDelta = trackB.truePeakDbtp - trackA.truePeakDbtp,
@@ -24,6 +29,24 @@ object AudioComparator {
         clippingDelta = trackB.clippingSamples - trackA.clippingSamples,
         dcDeltaDb = trackB.dcOffsetDb - trackA.dcOffsetDb
     )
+
+    /**
+     * Real mean-centered octave-band spectral similarity (0.0 to 1.0) between two analyses.
+     */
+    fun spectrumSimilarity(bandsA: List<Double>, bandsB: List<Double>): Double {
+        val n = minOf(bandsA.size, bandsB.size)
+        if (n == 0) return 0.0
+        var sumDiffSq = 0.0
+        val meanA = bandsA.take(n).average()
+        val meanB = bandsB.take(n).average()
+        for (i in 0 until n) {
+            val d = (bandsA[i] - meanA) - (bandsB[i] - meanB)
+            sumDiffSq += d * d
+        }
+        val rmsDiffDb = sqrt(sumDiffSq / n)
+        // 0 dB diff -> 1.0, 12+ dB RMS spectral tilt diff -> ~0.0
+        return (1.0 - rmsDiffDb / 14.0).coerceIn(0.0, 1.0)
+    }
 }
 
 /**

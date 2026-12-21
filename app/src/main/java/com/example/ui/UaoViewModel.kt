@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.core.ai.AiUiState
+import com.example.core.ai.UaoAiService
 import com.example.core.audio.MediaDecoder
 import com.example.core.dsp.AudioComparator
 import com.example.core.models.*
@@ -34,9 +36,12 @@ data class UaoUiState(
     val selectedTrackId: Long? = null,
     val compareTrackAId: Long? = null,
     val compareTrackBId: Long? = null,
+    val compareTrackCId: Long? = null,
+    val loudnessMatchAb: Boolean = true,
     val selectedMultiIds: Set<Long> = emptySet(),
     val searchQuery: String = "",
     val formatFilter: String = "ALL",
+    val folderFilter: String = "ALL",
     val sortMode: LibrarySort = LibrarySort.DATE_DESC,
     val latestAnalysis: AnalysisResult? = null,
     val latestOutcome: ProcessOutcome? = null,
@@ -44,11 +49,13 @@ data class UaoUiState(
     val latestFingerprint: FingerprintResult? = null,
     val latestFingerprintFile: String? = null,
     val latestWatermark: WatermarkResult? = null,
+    val watermarkStrength: WatermarkStrength = WatermarkStrength.STANDARD,
     val metadataDraft: MetadataDraft = MetadataDraft(),
     val cleanParams: CleanParams = CleanParams(),
     val masterParams: MasterParams = MasterParams(),
     val enhanceParams: EnhanceParams = EnhanceParams(),
     val exportParams: ExportParams = ExportParams(),
+    val pipelineConfig: PipelineConfig = PipelineConfig(),
     val batchQueue: List<BatchQueueItem> = emptyList(),
     val batchModule: ModuleType = ModuleType.MASTER,
     val activeJob: ActiveJobState = ActiveJobState(),
@@ -68,6 +75,9 @@ class UaoViewModel(
     private val _uiState = MutableStateFlow(UaoUiState())
     val uiState: StateFlow<UaoUiState> = _uiState.asStateFlow()
 
+    private val _aiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
+    val aiState: StateFlow<AiUiState> = _aiState.asStateFlow()
+
     val tracks: StateFlow<List<AudioTrackItem>> = repository.tracksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -83,6 +93,7 @@ class UaoViewModel(
     val playbackState: StateFlow<PlaybackState> = audioPlayer.state
 
     private var currentJob: Job? = null
+    private var aiJob: Job? = null
     private val cancelFlag = AtomicBoolean(false)
     private var pendingAction: (() -> Unit)? = null
 
@@ -147,6 +158,7 @@ class UaoViewModel(
 
     fun updateSearch(q: String) = _uiState.update { it.copy(searchQuery = q) }
     fun updateFormatFilter(fmt: String) = _uiState.update { it.copy(formatFilter = fmt) }
+    fun updateFolderFilter(folder: String) = _uiState.update { it.copy(folderFilter = folder) }
     fun updateSort(sort: LibrarySort) = _uiState.update { it.copy(sortMode = sort) }
 
     fun toggleMultiSelect(id: Long) = _uiState.update {
@@ -162,11 +174,154 @@ class UaoViewModel(
     fun updateEnhanceParams(params: EnhanceParams) = _uiState.update { it.copy(enhanceParams = params) }
     fun updateExportParams(params: ExportParams) = _uiState.update { it.copy(exportParams = params) }
     fun updateMetadataDraft(draft: MetadataDraft) = _uiState.update { it.copy(metadataDraft = draft) }
+    fun updatePipelineConfig(config: PipelineConfig) = _uiState.update { it.copy(pipelineConfig = config) }
+    fun updateWatermarkStrength(strength: WatermarkStrength) = _uiState.update { it.copy(watermarkStrength = strength) }
     fun setBatchModule(module: ModuleType) = _uiState.update { it.copy(batchModule = module) }
     fun setCompareA(id: Long) = _uiState.update { it.copy(compareTrackAId = id) }
     fun setCompareB(id: Long) = _uiState.update { it.copy(compareTrackBId = id) }
+    fun setCompareC(id: Long?) = _uiState.update { it.copy(compareTrackCId = id) }
+    fun toggleLoudnessMatchAb() = _uiState.update { it.copy(loudnessMatchAb = !it.loudnessMatchAb) }
+
+    fun applyEnhanceProfile(profile: EnhanceProfile) = _uiState.update {
+        it.copy(
+            enhanceParams = it.enhanceParams.copy(
+                profileName = profile.label,
+                warmthDb = profile.warmthDb,
+                presenceDb = profile.presenceDb,
+                clarityDb = profile.clarityDb,
+                exciterAmount = profile.exciter,
+                transientPunch = profile.transientPunch,
+                stereoWidth = profile.stereoWidth
+            )
+        )
+    }
+
+    fun applyPlatformTarget(target: MasteringPlatformTarget) = _uiState.update {
+        it.copy(
+            masterParams = it.masterParams.copy(
+                presetName = "Target · ${target.label}",
+                targetLufs = target.targetLufs,
+                ceilingDbtp = target.ceilingDbtp
+            )
+        )
+    }
+
+    fun loadMasterMatchReference(track: AudioTrackItem?) {
+        if (track == null) {
+            _uiState.update {
+                it.copy(
+                    masterParams = it.masterParams.copy(
+                        matchReferenceTrackId = null,
+                        matchReferenceName = null,
+                        matchReferenceSpectrumDb = null
+                    )
+                )
+            }
+            return
+        }
+        runManagedJob("Load Match EQ Reference") {
+            setProgress(0.25f, "Analyzing reference spectrum…")
+            val refAnalysis = repository.analyzeTrack(
+                track = track,
+                lowRamMode = preferences.value.lowRamMode,
+                isCancelled = { cancelFlag.get() },
+                saveReport = false
+            )
+            _uiState.update {
+                it.copy(
+                    masterParams = it.masterParams.copy(
+                        matchReferenceTrackId = track.id,
+                        matchReferenceName = track.displayName,
+                        matchReferenceSpectrumDb = refAnalysis.spectrumBandsDb
+                    ),
+                    snackbarMessage = "Match EQ reference loaded: ${track.displayName}"
+                )
+            }
+        }
+    }
 
     fun consumeMessage() = _uiState.update { it.copy(snackbarMessage = null, errorMessage = null) }
+
+    // --- Opt-in Firebase AI Logic Assistant (metrics/metadata text only, never audio binaries) ---
+    fun clearAiState() {
+        aiJob?.cancel()
+        _aiState.value = AiUiState.Idle
+    }
+
+    fun askModuleAi(module: ModuleType, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        aiJob?.cancel()
+        val s = _uiState.value
+        val activeTrack = selectedTrack()
+        val batchSummary = if (s.batchQueue.isEmpty()) "File d'attente vide" else
+            "${s.batchQueue.size} piste(s), module=${s.batchModule.title}, OK=${s.batchQueue.count { it.status == BatchItemStatus.COMPLETED }}, KO=${s.batchQueue.count { it.status == BatchItemStatus.FAILED }}"
+        val prompt = UaoAiService.buildModulePrompt(
+            module = module,
+            track = activeTrack,
+            analysis = s.latestAnalysis,
+            compare = s.compareResult,
+            fingerprint = s.latestFingerprint,
+            watermark = s.latestWatermark,
+            metadata = s.metadataDraft,
+            batchSummary = batchSummary,
+            userQuestion = trimmed
+        )
+        _aiState.value = AiUiState.Loading
+        aiJob = viewModelScope.launch {
+            try {
+                val finalText = UaoAiService.streamAdvice(prompt) { partial ->
+                    _aiState.value = AiUiState.Streaming(partial, module.id)
+                }
+                _aiState.value = AiUiState.Success(text = finalText, moduleId = module.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiState.value = AiUiState.Error(
+                    message = e.message ?: "Impossible de contacter l'assistant IA.",
+                    moduleId = module.id
+                )
+            }
+        }
+    }
+
+    fun suggestAiMasterSetup(goalPrompt: String) {
+        val trimmed = goalPrompt.trim().ifBlank { "Équilibre streaming propre et dynamique" }
+        aiJob?.cancel()
+        _aiState.value = AiUiState.Loading
+        aiJob = viewModelScope.launch {
+            try {
+                val (rationale, suggested) = UaoAiService.suggestMasteringParams(
+                    goalPrompt = trimmed,
+                    baseParams = _uiState.value.masterParams,
+                    analysis = _uiState.value.latestAnalysis
+                )
+                _aiState.value = AiUiState.Success(
+                    text = rationale,
+                    moduleId = ModuleType.MASTER.id,
+                    suggestedMaster = suggested
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiState.value = AiUiState.Error(
+                    message = e.message ?: "Suggestion Mastering IA indisponible.",
+                    moduleId = ModuleType.MASTER.id
+                )
+            }
+        }
+    }
+
+    fun applyAiSuggestedMaster() {
+        val ok = _aiState.value as? AiUiState.Success ?: return
+        val suggested = ok.suggestedMaster ?: return
+        _uiState.update {
+            it.copy(
+                masterParams = suggested,
+                snackbarMessage = "Réglage IA appliqué : ${suggested.presetName}"
+            )
+        }
+    }
 
     fun requestConfirmationPlan(plan: ProcessingPlan, onConfirm: () -> Unit) {
         pendingAction = onConfirm
@@ -280,6 +435,8 @@ class UaoViewModel(
         val steps = buildList {
             if (p.removeDcOffset) add("Measure & subtract DC offset")
             if (p.highPassEnabled) add("Apply high-pass filter at ${p.highPassHz.toInt()} Hz")
+            if (p.deHumEnabled) add("Apply ${p.deHumHz} Hz De-Hum notch + 2nd harmonic")
+            if (p.deClipEnabled) add("Soft De-Clip headroom recovery on flat-topped peaks")
             if (p.clickRepairEnabled) add("Detect & interpolate impulse clicks (sensitivity ${(p.clickSensitivity * 100).toInt()}%)")
             if (p.noiseGateEnabled) add("Apply soft noise gate (${p.noiseGateThresholdDb.toInt()} dB)")
             if (p.trimEdges) add("Trim leading/trailing silence (< ${p.silenceDetectThresholdDb.toInt()} dB)")
@@ -325,17 +482,20 @@ class UaoViewModel(
             inputSha256 = track.sha256,
             outputDirectory = "UAO-DATA/OUTPUT/",
             outputFileName = "${PathSecurity.sanitizeBaseName(track.displayName)}_master_uaov9.wav",
-            steps = listOf(
-                "DC offset removal & ${p.highPassHz.toInt()} Hz Butterworth HPF",
-                "4-band EQ (Low ${fmtSigned(p.lowShelfDb)} dB, Low-Mid ${fmtSigned(p.lowMidDipDb)} dB, Presence ${fmtSigned(p.presenceDb)} dB, Air ${fmtSigned(p.airShelfDb)} dB)",
-                "Soft-knee stereo-linked compressor (${p.compThresholdDb.toInt()} dB, ${"%.1f".format(p.compRatio)}:1)",
-                "Mid/Side stereo width ${(p.stereoWidth * 100).toInt()}%",
-                "Two-pass BS.1770-4 gain staging → ${"%.1f".format(p.targetLufs)} LUFS",
-                "4× oversampled true-peak limiter ceiling ${"%.1f".format(p.ceilingDbtp)} dBTP (${p.outputBitDepth}-bit WAV)",
-                "Atomic commit + real post-render measurement verification"
-            ),
+            steps = buildList {
+                add("DC offset removal & ${p.highPassHz.toInt()} Hz Butterworth HPF")
+                add("4-band EQ (Low ${fmtSigned(p.lowShelfDb)}, Low-Mid ${fmtSigned(p.lowMidDipDb)}, Presence ${fmtSigned(p.presenceDb)}, Air ${fmtSigned(p.airShelfDb)} dB)")
+                if (!p.matchReferenceName.isNullOrBlank()) add("Match EQ vs ${p.matchReferenceName} (${(p.matchStrength * 100).toInt()}%)")
+                if (p.deEsserAmount > 0.02f) add("Dynamic De-Esser (${(p.deEsserAmount * 100).toInt()}%)")
+                if (p.multibandEnabled) add("3-band Multiband Compressor (180 Hz / 3.5 kHz)")
+                add("Glue compressor (${p.compThresholdDb.toInt()} dB, ${"%.1f".format(p.compRatio)}:1)")
+                add("M/S width ${(p.stereoWidth * 100).toInt()}% · Mono-Maker ${p.monoMakerHz.toInt()} Hz · Side Air ${fmtSigned(p.sideAirDb)} dB")
+                if (p.saturationDrive > 0.01f) add("Tape harmonic saturation (${(p.saturationDrive * 100).toInt()}%)")
+                add("Two-pass BS.1770-4 gain staging → ${"%.1f".format(p.targetLufs)} LUFS")
+                add("${if (p.softClipEnabled) "Soft clipper + " else ""}4× oversampled true-peak limiter (${"%.1f".format(p.ceilingDbtp)} dBTP, ${p.outputBitDepth}-bit WAV)")
+            },
             warnings = listOf(
-                "Clean-room UAO-V9 Android DSP chain (private MFTH V9 scripts were not accessible in this environment)."
+                "Clean-room UAO-V9 Pro Android DSP chain (private MFTH V9 scripts were not accessible in this environment)."
             )
         )
     }
@@ -404,23 +564,56 @@ class UaoViewModel(
         val list = tracks.value
         val trackA = list.firstOrNull { it.id == _uiState.value.compareTrackAId } ?: list.firstOrNull()
         val trackB = list.firstOrNull { it.id == _uiState.value.compareTrackBId } ?: list.getOrNull(1)
+        val trackC = _uiState.value.compareTrackCId?.let { cid -> list.firstOrNull { it.id == cid } }
         if (trackA == null || trackB == null) {
-            _uiState.update { it.copy(errorMessage = "Select two audio files (A and B) to compare.") }
+            _uiState.update { it.copy(errorMessage = "Select at least two audio files (A and B) to compare.") }
             return
         }
-        runManagedJob("05 · Compare A/B") {
-            setProgress(0.15f, "Analyzing File A…")
+        runManagedJob("05 · Compare A/B${if (trackC != null) "/C" else ""}") {
+            setProgress(0.12f, "Analyzing File A…")
             val resA = repository.analyzeTrack(trackA, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
-            setProgress(0.58f, "Analyzing File B…")
+            setProgress(0.45f, "Analyzing File B…")
             val resB = repository.analyzeTrack(trackB, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
-            val cmp = AudioComparator.compare(resA, resB)
+            val resC = if (trackC != null) {
+                setProgress(0.75f, "Analyzing File C…")
+                repository.analyzeTrack(trackC, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+            } else null
+            val cmp = AudioComparator.compare(resA, resB, resC)
             repository.persistReport(
                 ModuleType.COMPARE, trackA.displayName, trackA.filePath, trackB.displayName, trackB.filePath,
-                "SUCCESS", "A/B ΔLUFS ${fmtSigned(cmp.lufsDelta)} · ΔTruePeak ${fmtSigned(cmp.truePeakDelta)} dBTP · ΔRMS ${fmtSigned(cmp.rmsDelta)} dB",
-                JSONObject().apply { put("trackA", trackA.displayName); put("trackB", trackB.displayName) },
+                "SUCCESS", "A/B${if (resC != null) "/C" else ""} ΔLUFS ${fmtSigned(cmp.lufsDelta)} · ΔTruePeak ${fmtSigned(cmp.truePeakDelta)} dBTP · ΔRMS ${fmtSigned(cmp.rmsDelta)} dB",
+                JSONObject().apply {
+                    put("trackA", trackA.displayName); put("trackB", trackB.displayName)
+                    if (trackC != null) put("trackC", trackC.displayName)
+                },
                 resA, resB
             )
             _uiState.update { it.copy(compareResult = cmp, snackbarMessage = "Comparison ready (non-destructive).") }
+        }
+    }
+
+    fun runPipeline(track: AudioTrackItem) {
+        val s = _uiState.value
+        runManagedJob("10 · Full Pipeline") {
+            val outcome = repository.runPipeline(
+                track = track,
+                config = s.pipelineConfig,
+                cleanParams = s.cleanParams,
+                enhanceParams = s.enhanceParams,
+                masterParams = s.masterParams,
+                watermarkStrength = s.watermarkStrength,
+                exportParams = s.exportParams,
+                lowRamMode = preferences.value.lowRamMode,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { p, stage -> setProgress(p, stage) }
+            )
+            _uiState.update {
+                it.copy(
+                    latestOutcome = outcome,
+                    latestAnalysis = outcome.afterAnalysis,
+                    snackbarMessage = outcome.summary
+                )
+            }
         }
     }
 
@@ -586,7 +779,13 @@ class UaoViewModel(
                         airShelfDb = j.optDouble("airShelfDb", 1.1).toFloat(),
                         compThresholdDb = j.optDouble("compThresholdDb", -16.0).toFloat(),
                         compRatio = j.optDouble("compRatio", 2.5).toFloat(),
-                        stereoWidth = j.optDouble("stereoWidth", 1.08).toFloat()
+                        stereoWidth = j.optDouble("stereoWidth", 1.08).toFloat(),
+                        sideAirDb = j.optDouble("sideAirDb", 0.5).toFloat(),
+                        monoMakerHz = j.optDouble("monoMakerHz", 110.0).toFloat(),
+                        deEsserAmount = j.optDouble("deEsserAmount", 0.25).toFloat(),
+                        multibandEnabled = j.optBoolean("multibandEnabled", true),
+                        saturationDrive = j.optDouble("saturationDrive", 0.14).toFloat(),
+                        softClipEnabled = j.optBoolean("softClipEnabled", true)
                     )
                     _uiState.update { it.copy(masterParams = p, snackbarMessage = "Applied preset: ${preset.name}") }
                 }
@@ -595,6 +794,9 @@ class UaoViewModel(
                         removeDcOffset = j.optBoolean("removeDcOffset", true),
                         highPassEnabled = j.optBoolean("highPassEnabled", true),
                         highPassHz = j.optDouble("highPassHz", 35.0).toFloat(),
+                        deHumEnabled = j.optBoolean("deHumEnabled", false),
+                        deHumHz = j.optInt("deHumHz", 50),
+                        deClipEnabled = j.optBoolean("deClipEnabled", false),
                         clickRepairEnabled = j.optBoolean("clickRepairEnabled", true),
                         clickSensitivity = j.optDouble("clickSensitivity", 0.65).toFloat(),
                         noiseGateEnabled = j.optBoolean("noiseGateEnabled", false)
@@ -626,6 +828,9 @@ class UaoViewModel(
             put("lowMidDipDb", p.lowMidDipDb); put("presenceDb", p.presenceDb)
             put("airShelfDb", p.airShelfDb); put("compThresholdDb", p.compThresholdDb)
             put("compRatio", p.compRatio); put("stereoWidth", p.stereoWidth)
+            put("sideAirDb", p.sideAirDb); put("monoMakerHz", p.monoMakerHz)
+            put("deEsserAmount", p.deEsserAmount); put("multibandEnabled", p.multibandEnabled)
+            put("saturationDrive", p.saturationDrive); put("softClipEnabled", p.softClipEnabled)
         }.toString()
         viewModelScope.launch {
             repository.saveCustomPreset(name, ModuleType.MASTER.id, "Custom mastering profile", json)
@@ -690,14 +895,36 @@ class UaoViewModel(
         _uiState.update { it.copy(storageUsage = repository.storage.storageUsageBytes()) }
     }
 
-    fun playFile(path: String, label: String, slot: String = "A") {
-        audioPlayer.play(path, label, slot, seekToMs = 0)
+    fun playFile(path: String, label: String, slot: String = "A", gainDb: Float = 0f) {
+        audioPlayer.play(path, label, slot, seekToMs = 0, gainDb = gainDb)
+    }
+
+    fun switchCompareSlot(slot: String, track: AudioTrackItem) {
+        val cmp = _uiState.value.compareResult
+        val gainDb = if (_uiState.value.loudnessMatchAb && cmp != null) {
+            val lufsList = listOfNotNull(
+                cmp.trackA.lufsIntegrated,
+                cmp.trackB.lufsIntegrated,
+                cmp.trackC?.lufsIntegrated
+            ).filter { it > -70.0 }
+            val refMin = lufsList.minOrNull() ?: 0.0
+            val activeLufs = when (slot) {
+                "A" -> cmp.trackA.lufsIntegrated
+                "B" -> cmp.trackB.lufsIntegrated
+                "C" -> cmp.trackC?.lufsIntegrated ?: refMin
+                else -> refMin
+            }
+            if (activeLufs > -70.0) (refMin - activeLufs).toFloat().coerceIn(-18f, 0f) else 0f
+        } else 0f
+        audioPlayer.switchSlot(slot, track.filePath, track.displayName, gainDb)
     }
 
     fun switchAb(pathA: String, labelA: String, pathB: String, labelB: String) {
         audioPlayer.switchAb(pathA, labelA, pathB, labelB)
     }
 
+    fun toggleLoopPlayback() = audioPlayer.toggleLoop()
+    fun cyclePlaybackSpeed() = audioPlayer.cycleSpeed()
     fun togglePause() = audioPlayer.togglePause()
     fun seekPlayback(ms: Int) = audioPlayer.seekTo(ms)
     fun stopPlayback() = audioPlayer.stop()

@@ -269,14 +269,21 @@ class UaoRepository(
                 put("removeDcOffset", params.removeDcOffset)
                 put("highPassEnabled", params.highPassEnabled)
                 put("highPassHz", params.highPassHz)
+                put("deHumEnabled", params.deHumEnabled)
+                put("deHumHz", params.deHumHz)
+                put("deClipEnabled", params.deClipEnabled)
                 put("clickRepairEnabled", params.clickRepairEnabled)
                 put("clickSensitivity", params.clickSensitivity)
                 put("noiseGateEnabled", params.noiseGateEnabled)
                 put("trimEdges", params.trimEdges)
                 put("clicksRepaired", stats.clicksRepaired)
+                put("deClippedSamples", stats.deClippedSamples)
+                put("deHumApplied", stats.deHumApplied)
                 put("dcRemovedLinear", stats.dcRemovedLinear)
             }
-            val summary = "Cleaned: ${stats.clicksRepaired} clicks repaired · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val deHumStr = if (stats.deHumApplied) " · De-Hum ${params.deHumHz}Hz" else ""
+            val deClipStr = if (stats.deClippedSamples > 0) " · De-Clip ${stats.deClippedSamples}" else ""
+            val summary = "Cleaned: ${stats.clicksRepaired} clicks$deHumStr$deClipStr · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
                 ModuleType.CLEANING, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -312,6 +319,7 @@ class UaoRepository(
                     outputWav = tempOut,
                     params = params,
                     preMeasuredDc = beforeRes.dcOffsetLinear,
+                    preMeasuredSpectrumDb = beforeRes.spectrumBandsDb,
                     isCancelled = isCancelled,
                     onProgress = { p, stage -> onProgress(0.15f + p * 0.68f, stage) }
                 )
@@ -336,12 +344,20 @@ class UaoRepository(
                 put("lowMidDipDb", params.lowMidDipDb)
                 put("presenceDb", params.presenceDb)
                 put("airShelfDb", params.airShelfDb)
+                put("sideAirDb", params.sideAirDb)
+                put("monoMakerHz", params.monoMakerHz)
+                put("deEsserAmount", params.deEsserAmount)
+                put("multibandEnabled", params.multibandEnabled)
+                put("saturationDrive", params.saturationDrive)
+                put("softClipEnabled", params.softClipEnabled)
                 put("compThresholdDb", params.compThresholdDb)
                 put("compRatio", params.compRatio)
                 put("stereoWidth", params.stereoWidth)
+                put("matchReferenceName", params.matchReferenceName ?: "")
                 put("outputBitDepth", params.outputBitDepth)
             }
-            val summary = "Mastered (UAO-V9): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val matchTag = if (!params.matchReferenceName.isNullOrBlank()) " · Match EQ" else ""
+            val summary = "Mastered (UAO-V9 Pro$matchTag): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
                 ModuleType.MASTER, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -387,14 +403,17 @@ class UaoRepository(
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val paramsJson = JSONObject().apply {
+                put("profile", params.profileName)
                 put("warmthDb", params.warmthDb)
                 put("clarityDb", params.clarityDb)
                 put("presenceDb", params.presenceDb)
+                put("exciterAmount", params.exciterAmount)
+                put("transientPunch", params.transientPunch)
                 put("stereoWidth", params.stereoWidth)
                 put("targetRmsDbfs", params.targetRmsDbfs)
                 put("limiterCeilingDb", params.limiterCeilingDb)
             }
-            val summary = "Enhanced: RMS ${"%.1f".format(before.rmsDbfs)}→${"%.1f".format(after.rmsDbfs)} dBFS · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val summary = "Enhanced (${params.profileName}): RMS ${"%.1f".format(before.rmsDbfs)}→${"%.1f".format(after.rmsDbfs)} dBFS · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
                 ModuleType.ENHANCE, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -546,6 +565,120 @@ class UaoRepository(
         } finally {
             if (tempOut.exists()) tempOut.delete()
             tempAacWav?.delete()
+        }
+    }
+
+    /**
+     * Full non-destructive processing pipeline: Clean -> Enhance -> Master V9 -> Watermark -> Export.
+     * Uses isolated TEMP files for intermediate stages and atomically commits only the final verified output.
+     */
+    suspend fun runPipeline(
+        track: AudioTrackItem,
+        config: PipelineConfig,
+        cleanParams: CleanParams,
+        enhanceParams: EnhanceParams,
+        masterParams: MasterParams,
+        watermarkStrength: WatermarkStrength,
+        exportParams: ExportParams,
+        lowRamMode: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: (Float, String) -> Unit
+    ): ProcessOutcome = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val useExportExt = if (config.enableExport && exportParams.format.supportedNatively) exportParams.format.extension else "wav"
+        val targetFile = storage.createUniqueOutputFile("${base}_pipeline.$useExportExt")
+        val tempFiles = mutableListOf<File>()
+        fun newTemp(tag: String, ext: String = "wav"): File = storage.createTempFile(tag, ext).also { tempFiles.add(it) }
+
+        try {
+            val (before, after, stageLog) = withDecodedWav(src, isCancelled) { initialWav, info, decoded ->
+                val chunk = if (lowRamMode) 1024 else 4096
+                onProgress(0.05f, "Pipeline: pre-analyzing source…")
+                val beforeRes = AudioAnalyzer.analyzeWav(
+                    initialWav, src, info,
+                    cleanParams.silenceDetectThresholdDb.toDouble(),
+                    cleanParams.silenceMinDurationMs,
+                    decoded, chunk, isCancelled
+                )
+                var currentWav = initialWav
+                var curDc = beforeRes.dcOffsetLinear
+                var curRms = beforeRes.rmsDbfs
+                var curSpec = beforeRes.spectrumBandsDb
+                val executedStages = mutableListOf<String>()
+
+                if (config.enableCleaning) {
+                    onProgress(0.18f, "Pipeline [1/5]: Cleaning…")
+                    val out = newTemp("pipe_clean")
+                    val stats = AudioCleaner.cleanWav(currentWav, out, cleanParams, curDc, isCancelled)
+                    currentWav = out
+                    curDc = 0.0
+                    executedStages.add("Clean (${stats.clicksRepaired} clicks${if (stats.deHumApplied) ", de-hum" else ""})")
+                }
+                if (config.enableEnhance) {
+                    onProgress(0.36f, "Pipeline [2/5]: Enhance…")
+                    val midAnalysis = AudioAnalyzer.analyzeWav(currentWav, currentWav, MediaDecoder.probe(currentWav), -48.0, 350, false, chunk, isCancelled)
+                    curRms = midAnalysis.rmsDbfs
+                    val out = newTemp("pipe_enh")
+                    AudioEnhancer.enhanceWav(currentWav, out, enhanceParams, curRms, isCancelled)
+                    currentWav = out
+                    executedStages.add("Enhance (${enhanceParams.profileName})")
+                }
+                if (config.enableMaster) {
+                    onProgress(0.55f, "Pipeline [3/5]: Master V9 Pro…")
+                    val mid = newTemp("pipe_m_mid")
+                    val out = newTemp("pipe_m_out")
+                    if (config.enableCleaning || config.enableEnhance) {
+                        val pre = AudioAnalyzer.analyzeWav(currentWav, currentWav, MediaDecoder.probe(currentWav), -48.0, 350, false, chunk, isCancelled)
+                        curDc = pre.dcOffsetLinear
+                        curSpec = pre.spectrumBandsDb
+                    }
+                    UaoV9MasteringEngine.masterWav(currentWav, mid, out, masterParams, curDc, curSpec, isCancelled) { _, _ -> }
+                    currentWav = out
+                    executedStages.add("Master V9 (${"%.1f".format(masterParams.targetLufs)} LUFS)")
+                }
+                if (config.enableWatermark) {
+                    onProgress(0.74f, "Pipeline [4/5]: Watermark…")
+                    val out = newTemp("pipe_wm")
+                    AudioWatermarker.embedWav(currentWav, out, config.watermarkPayload, watermarkStrength.gainDb, isCancelled)
+                    currentWav = out
+                    executedStages.add("Watermark (${watermarkStrength.label})")
+                }
+                val finalTemp = if (config.enableExport && exportParams.format.supportedNatively) {
+                    onProgress(0.86f, "Pipeline [5/5]: Exporting ${exportParams.format.label}…")
+                    val out = newTemp("pipe_exp", exportParams.format.extension)
+                    val aacSrc = if (exportParams.format == ExportFormat.AAC_M4A) newTemp("pipe_aac_src") else null
+                    AudioConverter.convertWav(currentWav, out, aacSrc, exportParams, isCancelled)
+                    executedStages.add("Export (${exportParams.format.label})")
+                    out
+                } else {
+                    currentWav
+                }
+
+                PathSecurity.atomicCommit(finalTemp, targetFile, storage.dataRoot)
+                val afterRes = withDecodedWav(targetFile, isCancelled) { verifyWav, verifyInfo, verifyDecoded ->
+                    AudioAnalyzer.analyzeWav(verifyWav, targetFile, verifyInfo, -48.0, 350, verifyDecoded, chunk, isCancelled)
+                }
+                Triple(beforeRes, afterRes, executedStages)
+            }
+
+            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
+
+            val summary = "Pipeline (${stageLog.joinToString(" → ")}): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · TP ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val paramsJson = JSONObject().apply {
+                put("stages", JSONArray(stageLog))
+                put("targetLufs", masterParams.targetLufs)
+                put("exportFormat", if (config.enableExport) exportParams.format.label else "WAV")
+            }
+            val (reportId, json) = persistReport(
+                ModuleType.BATCH, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
+                "SUCCESS", summary, paramsJson, before, after
+            )
+            onProgress(1f, "Pipeline complete")
+            ProcessOutcome(targetFile.absolutePath, targetFile.name, before, after, reportId, summary, json)
+        } finally {
+            tempFiles.forEach { if (it.exists()) it.delete() }
         }
     }
 
