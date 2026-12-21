@@ -47,6 +47,23 @@ object AudioComparator {
         // 0 dB diff -> 1.0, 12+ dB RMS spectral tilt diff -> ~0.0
         return (1.0 - rmsDiffDb / 14.0).coerceIn(0.0, 1.0)
     }
+
+    /**
+     * Computes attenuation-only gain compensation (dB, in -18.0..0.0) so louder tracks
+     * match the quietest active LUFS reference without introducing digital clipping.
+     */
+    fun loudnessMatchGainsDb(lufsValues: List<Double?>): List<Float> {
+        val valid = lufsValues.filterNotNull().filter { it > -70.0 && it.isFinite() }
+        if (valid.size < 2) return lufsValues.map { 0f }
+        val quietest = valid.minOrNull() ?: return lufsValues.map { 0f }
+        return lufsValues.map { lufs ->
+            if (lufs != null && lufs > -70.0 && lufs.isFinite()) {
+                (quietest - lufs).toFloat().coerceIn(-18f, 0f)
+            } else {
+                0f
+            }
+        }
+    }
 }
 
 /**

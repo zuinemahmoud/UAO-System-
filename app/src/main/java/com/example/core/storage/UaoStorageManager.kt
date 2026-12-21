@@ -22,6 +22,7 @@ import java.io.File
  */
 class UaoStorageManager(private val context: Context) {
 
+    val appContext: Context get() = context.applicationContext
     val dataRoot: File = File(context.filesDir, "UAO-DATA")
     val musicDir: File = File(dataRoot, "MUSIC")
     val outputDir: File = File(dataRoot, "OUTPUT")
@@ -167,6 +168,17 @@ class UaoStorageManager(private val context: Context) {
         val tempFile = createTempFile("report_tmp", "json")
         val targetFile = PathSecurity.uniqueNonOverwritingFile(reportsDir, fileName)
         tempFile.writeText(json, Charsets.UTF_8)
+        PathSecurity.atomicCommit(tempFile, targetFile, dataRoot)
+        applyOwnerOnlyPermissions(targetFile, isDir = false)
+        return targetFile
+    }
+
+    fun writeTextReportFile(prefix: String, content: String): File {
+        ensureDirectories()
+        val fileName = PathSecurity.sanitizeFileName("${prefix}_${System.currentTimeMillis()}.txt")
+        val tempFile = createTempFile("report_txt", "txt")
+        val targetFile = PathSecurity.uniqueNonOverwritingFile(reportsDir, fileName)
+        tempFile.writeText(content, Charsets.UTF_8)
         PathSecurity.atomicCommit(tempFile, targetFile, dataRoot)
         applyOwnerOnlyPermissions(targetFile, isDir = false)
         return targetFile

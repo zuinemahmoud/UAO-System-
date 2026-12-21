@@ -154,11 +154,12 @@ fun BatchScreen(
     onSelectModule: (ModuleType) -> Unit,
     onLoadSelection: () -> Unit,
     onRunBatch: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
     val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "10 · Batch & Pipeline", subtitle = "CHAINED WORKFLOW · ISOLATED PER-TRACK ERRORS")
+        StudioTopHeader(title = "10 · Batch & Pipeline", subtitle = "CHAINED WORKFLOW · ISOLATED PER-TRACK ERRORS", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -483,13 +484,21 @@ fun ReportsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val f = File(r.reportFilePath)
-                    if (f.exists()) {
-                        val intent = storage.buildShareIntent(f, "application/json")
-                        context.startActivity(Intent.createChooser(intent, "Share JSON Report"))
-                    }
-                }) { Text("Share JSON") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        val txt = com.example.core.reports.UaoTxtReportBuilder.formatOperationReport(r)
+                        val file = storage.writeTextReportFile("uao_${r.moduleId}", txt)
+                        val intent = storage.buildShareIntent(file, "text/plain")
+                        context.startActivity(Intent.createChooser(intent, "Share TXT Report"))
+                    }) { Text("TXT") }
+                    Button(onClick = {
+                        val f = File(r.reportFilePath)
+                        if (f.exists()) {
+                            val intent = storage.buildShareIntent(f, "application/json")
+                            context.startActivity(Intent.createChooser(intent, "Share JSON Report"))
+                        }
+                    }) { Text("JSON") }
+                }
             },
             dismissButton = { TextButton(onClick = { viewedReport = null }) { Text("Close") } }
         )
@@ -575,6 +584,20 @@ fun SettingsScreen(
                         EngineRow("audiowmark CLI Binary", availability.audiowmarkBundled)
                         EngineRow("Desktop Python Runtime", availability.pythonRuntimeBundled)
                     }
+                }
+            }
+            item {
+                var showVault by remember { mutableStateOf(false) }
+                OutlinedButton(
+                    onClick = { showVault = true },
+                    modifier = Modifier.fillMaxWidth().testTag("open_ai_vault_button")
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("AI Provider Manager & Keystore Vault")
+                }
+                if (showVault) {
+                    AiStudioVaultDialog(onDismiss = { showVault = false })
                 }
             }
             item {

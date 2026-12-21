@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
 import com.example.core.dsp.AudioComparator
 import com.example.core.models.*
+import com.example.core.playback.PlaybackState
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
@@ -53,7 +54,9 @@ fun CompareScreen(
     onToggleLoudnessMatch: () -> Unit,
     onRunCompare: () -> Unit,
     onSwitchSlot: (String, AudioTrackItem) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    playback: PlaybackState = PlaybackState(),
+    onSeek: (Int) -> Unit = {}
 ) {
     val trackA = tracks.firstOrNull { it.id == selectedAId } ?: tracks.firstOrNull()
     val trackB = tracks.firstOrNull { it.id == selectedBId } ?: tracks.getOrNull(1)
@@ -123,6 +126,61 @@ fun CompareScreen(
                             label = { Text("Play C", maxLines = 1) },
                             modifier = Modifier.weight(1f).testTag("slot_play_c")
                         )
+                    }
+                }
+            }
+            if (result != null) {
+                val gains = AudioComparator.loudnessMatchGainsDb(
+                    listOf(
+                        result.trackA.lufsIntegrated,
+                        result.trackB.lufsIntegrated,
+                        result.trackC?.lufsIntegrated
+                    )
+                )
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val gainText = if (loudnessMatch) {
+                                val cPart = if (result.trackC != null) " · C ${"%.1f".format(gains.getOrElse(2) { 0f })} dB" else ""
+                                "Synced Gain Comp: A ${"%.1f".format(gains[0])} dB · B ${"%.1f".format(gains[1])} dB$cPart"
+                            } else {
+                                "Raw Level Listening (no gain compensation)"
+                            }
+                            Text(
+                                gainText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (loudnessMatch) NominalGreen else PeakAmber,
+                                modifier = Modifier.testTag("compare_gain_comp_label")
+                            )
+                            if (playback.durationMs > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "Sync @ ${formatDuration(playback.positionMs.toLong())}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Slider(
+                                        value = playback.positionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
+                                        onValueChange = { onSeek(it.toInt()) },
+                                        valueRange = 0f..playback.durationMs.toFloat(),
+                                        modifier = Modifier.weight(1f).testTag("compare_sync_seek_slider")
+                                    )
+                                    Text(
+                                        formatDuration(playback.durationMs.toLong()),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -443,12 +501,15 @@ fun WatermarkScreen(
     onEmbed: (AudioTrackItem, String, Double) -> Unit,
     onDetect: (AudioTrackItem, String) -> Unit,
     onBack: () -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    onEmbedLayer: (AudioTrackItem, WatermarkLayer, String, Double) -> Unit = { t, _, p, s -> onEmbed(t, p, s) },
+    onDetectLayer: (AudioTrackItem, WatermarkLayer, String) -> Unit = { t, _, p -> onDetect(t, p) }
 ) {
     var payload by remember { mutableStateOf("UAO-OWNER-2026") }
+    var selectedLayer by remember { mutableStateOf(WatermarkLayer.C_DIGITAL) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "08 · Watermark", subtitle = "BPSK 16.2 kHz SPREAD-SPECTRUM · LOCAL VERIFY", onBack = onBack)
+        StudioTopHeader(title = "08 · Watermark A/B/C", subtitle = "META · AUDIBLE CUE · BPSK 16.2 kHz", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -456,13 +517,26 @@ fun WatermarkScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
-                    Text(
-                        "Uses UAO's built-in I/Q phase-invariant BPSK spread-spectrum watermarker for PCM WAV. External audiowmark binary is optional/not bundled.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("WATERMARK LAYER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WatermarkLayer.entries.forEach { layer ->
+                            FilterChip(
+                                selected = selectedLayer == layer,
+                                onClick = { selectedLayer = layer },
+                                label = { Text(layer.shortLabel, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.weight(1f).testTag("wm_layer_${layer.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
+                        Text(
+                            "${selectedLayer.label}: ${selectedLayer.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
             }
             item {
@@ -474,32 +548,34 @@ fun WatermarkScreen(
                     modifier = Modifier.fillMaxWidth().testTag("watermark_payload_input")
                 )
             }
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("STRENGTH PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WatermarkStrength.entries.forEach { ws ->
-                            FilterChip(
-                                selected = strength == ws,
-                                onClick = { onStrengthChange(ws) },
-                                label = { Text("${ws.label} (${ws.gainDb.toInt()} dB)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.weight(1f)
-                            )
+            if (selectedLayer == WatermarkLayer.C_DIGITAL) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("STRENGTH PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WatermarkStrength.entries.forEach { ws ->
+                                FilterChip(
+                                    selected = strength == ws,
+                                    onClick = { onStrengthChange(ws) },
+                                    label = { Text("${ws.label} (${ws.gainDb.toInt()} dB)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
+                        Text(strength.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(strength.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { track?.let { onEmbed(it, payload, strength.gainDb) } },
+                        onClick = { track?.let { onEmbedLayer(it, selectedLayer, payload, strength.gainDb) } },
                         enabled = track != null && payload.isNotBlank(),
                         modifier = Modifier.weight(1f).testTag("watermark_embed_button")
-                    ) { Text("Embed Mark") }
+                    ) { Text("Embed ${selectedLayer.shortLabel}") }
                     OutlinedButton(
-                        onClick = { track?.let { onDetect(it, payload) } },
-                        enabled = track != null && payload.isNotBlank(),
+                        onClick = { track?.let { onDetectLayer(it, selectedLayer, payload) } },
+                        enabled = track != null && payload.isNotBlank() && selectedLayer != WatermarkLayer.B_AUDIBLE,
                         modifier = Modifier.weight(1f).testTag("watermark_detect_button")
                     ) { Text("Detect / Verify") }
                 }

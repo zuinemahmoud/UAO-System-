@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,16 +14,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
 import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.MasteringPlatformTarget
 import com.example.core.models.ModuleType
+import com.example.core.playback.PlaybackState
+import com.example.core.reports.UaoTxtReportBuilder
+import com.example.core.security.PathSecurity
+import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
+import kotlin.math.abs
 
 @Composable
 fun AnalyzeScreen(
@@ -32,8 +44,37 @@ fun AnalyzeScreen(
     onChangeTrack: () -> Unit,
     onRunAnalyze: () -> Unit,
     onPlay: () -> Unit,
-    onOpenNextModule: (ModuleType) -> Unit
+    onOpenNextModule: (ModuleType) -> Unit,
+    playback: PlaybackState = PlaybackState(),
+    storage: UaoStorageManager? = null,
+    onMessage: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val txtExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val a = analysis ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            try {
+                val txt = UaoTxtReportBuilder.formatAnalysisReport(a)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(txt.toByteArray(Charsets.UTF_8))
+                }
+                onMessage("TXT analysis report saved.")
+            } catch (e: Exception) {
+                onMessage("TXT export failed: ${e.message}")
+            }
+        }
+    }
+
+    val playheadFraction = if (
+        analysis != null &&
+        playback.activePath == analysis.filePath &&
+        playback.durationMs > 0
+    ) {
+        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else null
+
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "01 · Analyze",
@@ -87,11 +128,15 @@ fun AnalyzeScreen(
                     )
                 }
             } else {
-                // Waveform preview
+                // Waveform preview with live playhead when playing analyzed track
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("WAVEFORM PEAK ENVELOPE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        WaveformCanvas(peaks = analysis.waveformPeaks)
+                        Text(
+                            if (playheadFraction != null) "WAVEFORM PEAK ENVELOPE · LIVE PLAYHEAD" else "WAVEFORM PEAK ENVELOPE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        WaveformCanvas(peaks = analysis.waveformPeaks, playheadFraction = playheadFraction)
                     }
                 }
 
@@ -154,6 +199,65 @@ fun AnalyzeScreen(
                 // 10-band FFT spectrum
                 item {
                     SpectrumCanvas(bandsDbA = analysis.spectrumBandsDb, labelA = "Spectrum")
+                }
+
+                // Loudness Target Compliance card
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("PLATFORM LOUDNESS COMPLIANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            val targets = listOf(
+                                MasteringPlatformTarget.SPOTIFY,
+                                MasteringPlatformTarget.APPLE_MUSIC,
+                                MasteringPlatformTarget.PODCAST,
+                                MasteringPlatformTarget.CLUB_CD
+                            )
+                            targets.forEach { target ->
+                                val delta = analysis.lufsIntegrated - target.targetLufs
+                                val tpOk = analysis.truePeakDbtp <= target.ceilingDbtp + 0.05
+                                val lufsOk = abs(delta) <= 1.5
+                                val statusColor = when {
+                                    !tpOk -> MaterialTheme.colorScheme.error
+                                    lufsOk -> NominalGreen
+                                    else -> PeakAmber
+                                }
+                                val statusLabel = when {
+                                    !tpOk -> "TP HIGH"
+                                    lufsOk -> "READY"
+                                    else -> formatSignedDb(delta, "LU")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(target.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(
+                                            "Target ${"%.1f".format(target.targetLufs)} LUFS · max ${"%.1f".format(target.ceilingDbtp)} dBTP",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(statusColor.copy(alpha = 0.14f))
+                                            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Diagnostics / Issues
@@ -229,6 +333,38 @@ fun AnalyzeScreen(
                             TechRow("File Size", formatBytes(analysis.sizeBytes))
                             TechRow("DC Offset", "${formatDb(analysis.dcOffsetDb, "dBFS")} (${"%.4f".format(analysis.dcOffsetLinear)})")
                             TechRow("SHA-256", analysis.sha256.take(28) + "…")
+                        }
+                    }
+                }
+
+                // Export & Share TXT report
+                item {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val base = PathSecurity.sanitizeBaseName(analysis.fileName)
+                                txtExporter.launch("${base}_analysis.txt")
+                            },
+                            modifier = Modifier.weight(1f).testTag("export_analysis_txt_button")
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export TXT", maxLines = 1)
+                        }
+                        if (storage != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    val txt = UaoTxtReportBuilder.formatAnalysisReport(analysis)
+                                    val file = storage.writeTextReportFile("analysis_${PathSecurity.sanitizeBaseName(analysis.fileName)}", txt)
+                                    val intent = storage.buildShareIntent(file, "text/plain")
+                                    context.startActivity(Intent.createChooser(intent, "Share TXT Report"))
+                                },
+                                modifier = Modifier.weight(1f).testTag("share_analysis_txt_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share TXT", maxLines = 1)
+                            }
                         }
                     }
                 }

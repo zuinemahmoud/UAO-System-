@@ -115,9 +115,9 @@ class UaoPhase2LibraryTest {
 
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
-        // Reopen with Room v2 and MIGRATION_1_2
+        // Reopen with current Room schema (v3) and full migration path 1->2->3
         val migratedDb = Room.databaseBuilder(context, UaoDatabase::class.java, dbName)
-            .addMigrations(UaoDatabase.MIGRATION_1_2)
+            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         try {

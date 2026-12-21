@@ -20,10 +20,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.LibrarySort
 import com.example.core.models.ModuleType
+import com.example.core.models.QuickTagPreviewItem
 import com.example.core.models.SyntheticSignalType
+import com.example.data.prefs.UaoPreferences
 import com.example.ui.UaoUiState
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
@@ -57,11 +60,23 @@ fun LibraryScreen(
     onSelectPlaylist: (Long?) -> Unit = {},
     onAddTrackToPlaylist: (Long, Long, String) -> Unit = { _, _, _ -> },
     onRunHealthScan: () -> Unit = {},
-    onDismissHealthScan: () -> Unit = {}
+    onDismissHealthScan: () -> Unit = {},
+    artistProfiles: List<ArtistProfile> = emptyList(),
+    preferences: UaoPreferences = UaoPreferences(),
+    onSaveArtistProfile: (ArtistProfile) -> Unit = {},
+    onDuplicateArtistProfile: (ArtistProfile) -> Unit = {},
+    onSetDefaultArtistProfile: (Long?) -> Unit = {},
+    onDeleteArtistProfile: (Long) -> Unit = {},
+    onLoadQuickTagPreview: suspend (List<AudioTrackItem>, ArtistProfile, Boolean) -> List<QuickTagPreviewItem> = { _, _, _ -> emptyList() },
+    onApplyQuickTag: (List<AudioTrackItem>, ArtistProfile, Boolean) -> Unit = { _, _, _ -> },
+    onSaveSetupConfig: (String, String, String, String, String, String, String, Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> }
 ) {
     var showSyntheticDialog by remember { mutableStateOf(false) }
     var showPlaylistsDialog by remember { mutableStateOf(false) }
     var showFoldersDialog by remember { mutableStateOf(false) }
+    var showProfilesDialog by remember { mutableStateOf(false) }
+    var showSetupDialog by remember { mutableStateOf(false) }
+    var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
 
     val audioPicker = rememberLauncherForActivityResult(
@@ -184,6 +199,14 @@ fun LibraryScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = onClearMulti) { Text("Clear") }
+                            FilledTonalButton(
+                                onClick = {
+                                    quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds }
+                                },
+                                modifier = Modifier.padding(end = 6.dp).testTag("quick_tag_banner_button")
+                            ) {
+                                Text("Tag")
+                            }
                             Button(
                                 onClick = onSendToBatch,
                                 modifier = Modifier.testTag("send_to_batch_button")
@@ -249,6 +272,38 @@ fun LibraryScreen(
                         Icon(Icons.Default.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Scan QA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            // Phase 3 quick actions: Artist Profiles & Setup Assistant
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showProfilesDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("artist_profiles_button")
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Profiles (${artistProfiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { showSetupDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("setup_assistant_button")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (preferences.setupCompleted) "Setup ✓" else "Setup",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }
@@ -434,6 +489,17 @@ fun LibraryScreen(
                             Text("Clean", maxLines = 1)
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            detailTrack = null
+                            quickTagTargets = listOf(t)
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("detail_quick_tag_button")
+                    ) {
+                        Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Quick Tag with Profile (Preview)")
+                    }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text("Add to playlist:", style = MaterialTheme.typography.titleSmall)
@@ -479,6 +545,35 @@ fun LibraryScreen(
             summary = summary,
             onRescan = onRunHealthScan,
             onDismiss = onDismissHealthScan
+        )
+    }
+
+    if (showProfilesDialog) {
+        ArtistProfilesDialog(
+            profiles = artistProfiles,
+            onSaveProfile = onSaveArtistProfile,
+            onDuplicateProfile = onDuplicateArtistProfile,
+            onSetDefaultProfile = onSetDefaultArtistProfile,
+            onDeleteProfile = onDeleteArtistProfile,
+            onDismiss = { showProfilesDialog = false }
+        )
+    }
+
+    quickTagTargets?.let { targetTracks ->
+        QuickTagDialog(
+            tracks = targetTracks,
+            profiles = artistProfiles,
+            onLoadPreview = onLoadQuickTagPreview,
+            onApplyQuickTag = onApplyQuickTag,
+            onDismiss = { quickTagTargets = null }
+        )
+    }
+
+    if (showSetupDialog) {
+        SetupAssistantDialog(
+            prefs = preferences,
+            onSaveSetup = onSaveSetupConfig,
+            onDismiss = { showSetupDialog = false }
         )
     }
 }

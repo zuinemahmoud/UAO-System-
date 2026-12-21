@@ -68,18 +68,19 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 |-------|---------|------|
 | **Phase 1** | Audit complet, cahier des charges aligné, `ArtistProfile` (universel + `MFTH Studio` optionnel), `MfthReferenceChain` protégée, `AudioQualityVerifier` + tests | **Validé** |
 | **Phase 2** | Room v2 (`MIGRATION_1_2` sans perte), tables `playlists`, `playlist_tracks`, `watched_folders`, `LibraryDiagnostics`, scan SAF `OpenDocumentTree` persisté (`DocumentsContract`), UI modulaire `LibraryPhase2Dialogs.kt` + workflow `.github/workflows/android-apk.yml` | **Validé** |
-| **Phase 3** | Artist Profiles Room + `QUICK TAG` avec aperçu, Setup Assistant (`uao setup`), Albums & Covers Manager (Front/Back/Spine/WebP/Coil) | À faire |
-| **Phase 4** | Audio Analysis graphiques + rapports TXT/JSON, Compare A/B synchronisé + compensation loudness, Dashboard | À faire |
-| **Phase 5** | Intégration UI `MFTH Studio` dans Master, branchement `AudioQualityVerifier` partout, optimisation mémoire `UaoV9MasteringEngine`, Export | À faire |
-| **Phase 6** | Fingerprint (stockage local + AcoustID optionnel), Watermark séparé A/B/C | À faire |
-| **Phase 7** | AI Studio (`AI Provider Manager`, Android Keystore, compteur coûts, `Remote Compute Engine` optionnel) | À faire |
-| **Phase 8** | Batch Processing orchestré via `WorkManager` (pause/reprise/annulation sûre) | À faire |
-| **Phase 9** | Localisation FR complète (`strings.xml`), tests UI Compose, optimisation 4 Go RAM, validation appareil physique & APK | À faire |
+| **Phase 3** | Room v3 (`MIGRATION_2_3` sans perte), `artist_profiles` + `MFTH Studio` optionnel (`isDefault = false`), `QUICK TAG` avec aperçu avant écriture (`overwriteExisting = false` par défaut, copies/sidecars), `Setup Assistant` (`uao setup` DataStore), UI modulaire `ProfilesAndSetupScreens.kt` *(Albums & Covers à suivre)* | **Validé** |
+| **Phase 4** | `DashboardScreen` (KPIs, actions rapides, opérations récentes, état moteurs/confidentialité), `AnalyzeScreen` (playhead live, conformité plateformes, export/partage **TXT** via `UaoTxtReportBuilder`), `ReportsScreen` partage **TXT**, `CompareScreen` (curseur de synchro + compensation loudness affichée) | **Validé** |
+| **Phase 5** | Intégration UI `MFTH Studio` protégée (`_master_mfth.wav`, `useMfthReferenceChain = false` par défaut), branchement `AudioQualityVerifier` dans Clean/Master/Enhance/Pipeline | **Validé** |
+| **Phase 6** | Watermark séparé en 3 couches : **A · Métadonnées** (`RIFF INFO`), **B · Audible** (cue -24 dB en fin de copie), **C · Numérique** (BPSK I/Q 16,2 kHz) ; empreinte locale FFT *(AcoustID optionnel en slot Keystore)* | **Validé** |
+| **Phase 7** | AI Studio (`AiProviderId` multi-fournisseurs, `SecureKeyVault` Android Keystore AES-256-GCM, `AiUsageTracker` requêtes/caractères réels branché sur Gemini, `AiStudioVaultDialog`) *(adaptateurs OpenAI/Anthropic/Remote/AcoustID en attente)* | **Validé** |
+| **Phase 8** | Batch Processing résilient via `BatchExecutionManager` (checkpoint JSON atomique sans dépendance `WorkManager`, sauvegarde par piste, reprise au démarrage, purge sur succès complet) | **Validé** |
+| **Phase 9** | Localisation FR (`res/values-fr/strings.xml` en parité avec `values/strings.xml`), suite `UaoPhases5To9Test`, build APK + ZIP d'intégration vérifiés *(tests UI Compose & essai appareil physique à effectuer par l'utilisateur)* | **Validé (local)** |
 
 ---
 
 ## 4. Transparence Dépôt & Tests
 - **Push GitHub** : cet espace AI Studio n'a pas de dépôt `.git` connecté ni d'identifiants d'écriture vers `zuinemahmoud/UAO-System-` ou `zuinemahmoud/UAO-System`. Le workflow corrigé `.github/workflows/android-apk.yml` est écrit localement ici, prêt à être publié via le panneau GitHub d'AI Studio.
 - **Destination finale APK** : `dist/UAO.apk` (+ `.sha256`), et copie `~/storage/shared/Download/UAO/UAO.apk` sous Termux (`--copy-to-downloads`, auto-détecté sous Termux).
-- **Tests exécutés** (`./gradlew :app:testDebugUnitTest`) : **21 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `ExampleRobolectricTest`).
-- **FFmpeg / FFprobe** : non embarqués dans l'APK Android (`ffmpegBundled = false`) ; le moteur fonctionne localement en Kotlin pur + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.
+- **Archive d'intégration GitHub** : `dist/UAO-System-Android.zip` générée via `bash scripts/package_android_zip.sh`.
+- **Tests exécutés** (`./gradlew :app:testDebugUnitTest`) : **34 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `UaoPhase3ProfilesTest`, `4` `UaoPhase4DashboardAnalysisTest`, `5` `UaoPhases5To9Test`, `4` `ExampleRobolectricTest`).
+- **FFmpeg / FFprobe / fpcalc / audiowmark** : non embarqués dans l'APK Android (`ffmpegBundled = false`) ; le moteur fonctionne localement en Kotlin pur + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.

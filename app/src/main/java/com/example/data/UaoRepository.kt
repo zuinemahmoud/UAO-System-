@@ -5,6 +5,7 @@ import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
 import com.example.core.dsp.*
 import com.example.core.models.*
+import com.example.core.qa.AudioQualityVerifier
 import com.example.core.reports.UaoJsonReportBuilder
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
@@ -33,6 +34,9 @@ class UaoRepository(
     val presetsFlow: Flow<List<PresetEntity>> = db.presetDao().observeAll()
     val playlistsFlow: Flow<List<PlaylistEntity>> = db.playlistDao().observePlaylists()
     val watchedFoldersFlow: Flow<List<WatchedFolderEntity>> = db.watchedFolderDao().observeAll()
+    val artistProfilesFlow: Flow<List<ArtistProfile>> = db.artistProfileDao().observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
 
     suspend fun seedDefaultPresetsIfEmpty() = withContext(Dispatchers.IO) {
         if (db.presetDao().count() > 0) return@withContext
@@ -244,12 +248,13 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val targetFile = storage.createUniqueOutputFile("${base}_cleaned.wav")
         val tempOut = storage.createTempFile("clean_out", "wav")
 
         try {
-            val (before, after, stats) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+            val (before, after, stats, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
                 onProgress(0.10f, "Pre-analyzing original signal…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
                     wav, src, info,
@@ -266,6 +271,10 @@ class UaoRepository(
 
                 onProgress(0.84f, "Verifying cleaned output…")
                 PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                val qaReport = AudioQualityVerifier.verifyWavOutput(src, hashBefore, targetFile, info.channels)
+                if (!qaReport.sourceIntegrityOk) {
+                    throw SecurityException("Source integrity mismatch after cleaning: original file changed")
+                }
                 val afterRes = AudioAnalyzer.analyzeWav(
                     targetFile, targetFile, MediaDecoder.probe(targetFile),
                     params.silenceDetectThresholdDb.toDouble(),
@@ -274,7 +283,7 @@ class UaoRepository(
                     if (lowRamMode) 1024 else 4096,
                     isCancelled
                 )
-                Triple(beforeRes, afterRes, cleanStats)
+                QuadCleanResult(beforeRes, afterRes, cleanStats, qaReport)
             }
             val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
@@ -294,6 +303,9 @@ class UaoRepository(
                 put("deClippedSamples", stats.deClippedSamples)
                 put("deHumApplied", stats.deHumApplied)
                 put("dcRemovedLinear", stats.dcRemovedLinear)
+                put("qaPassed", qa.passed)
+                put("sourceIntegrityOk", qa.sourceIntegrityOk)
+                put("outputSha256", qa.outputSha256)
             }
             val deHumStr = if (stats.deHumApplied) " · De-Hum ${params.deHumHz}Hz" else ""
             val deClipStr = if (stats.deClippedSamples > 0) " · De-Clip ${stats.deClippedSamples}" else ""
@@ -317,61 +329,101 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
-        val targetFile = storage.createUniqueOutputFile("${base}_master_uaov9.wav")
+        val isMfth = params.useMfthReferenceChain
+        val targetFile = storage.createUniqueOutputFile(
+            if (isMfth) "${base}_master_mfth.wav" else "${base}_master_uaov9.wav"
+        )
         val tempMid = storage.createTempFile("master_mid", "wav")
         val tempOut = storage.createTempFile("master_out", "wav")
         try {
-            val (before, after) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+            val (before, after, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+                val chunk = if (lowRamMode) 1024 else 4096
                 onProgress(0.08f, "Pre-analyzing source…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
-                    wav, src, info, -48.0, 350, decoded, if (lowRamMode) 1024 else 4096, isCancelled
+                    wav, src, info, -48.0, 350, decoded, chunk, isCancelled
                 )
-                UaoV9MasteringEngine.masterWav(
-                    inputWav = wav,
-                    tempMidWav = tempMid,
-                    outputWav = tempOut,
-                    params = params,
-                    preMeasuredDc = beforeRes.dcOffsetLinear,
-                    preMeasuredSpectrumDb = beforeRes.spectrumBandsDb,
-                    isCancelled = isCancelled,
-                    onProgress = { p, stage -> onProgress(0.15f + p * 0.68f, stage) }
-                )
-                onProgress(0.86f, "Committing & re-analyzing master…")
+                if (isMfth) {
+                    MfthReferenceChain.processWav(
+                        inputWav = wav,
+                        tempMidWav = tempMid,
+                        outputWav = tempOut,
+                        chunkFrames = chunk,
+                        outputBitDepth = params.outputBitDepth,
+                        isCancelled = isCancelled,
+                        onProgress = { p, stage -> onProgress(0.15f + p * 0.68f, stage) }
+                    )
+                } else {
+                    UaoV9MasteringEngine.masterWav(
+                        inputWav = wav,
+                        tempMidWav = tempMid,
+                        outputWav = tempOut,
+                        params = params,
+                        preMeasuredDc = beforeRes.dcOffsetLinear,
+                        preMeasuredSpectrumDb = beforeRes.spectrumBandsDb,
+                        isCancelled = isCancelled,
+                        onProgress = { p, stage -> onProgress(0.15f + p * 0.68f, stage) }
+                    )
+                }
+                onProgress(0.86f, "Committing & verifying QA…")
                 PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                val qaReport = AudioQualityVerifier.verifyWavOutput(src, hashBefore, targetFile, info.channels)
+                if (!qaReport.sourceIntegrityOk) {
+                    throw SecurityException("Source integrity mismatch after mastering: original file changed")
+                }
                 val afterRes = AudioAnalyzer.analyzeWav(
                     targetFile, targetFile, MediaDecoder.probe(targetFile),
-                    -48.0, 350, false, if (lowRamMode) 1024 else 4096, isCancelled
+                    -48.0, 350, false, chunk, isCancelled
                 )
-                beforeRes to afterRes
+                Triple(beforeRes, afterRes, qaReport)
             }
             val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val paramsJson = JSONObject().apply {
-                put("engine", UaoV9MasteringEngine.ENGINE_ID)
-                put("preset", params.presetName)
-                put("targetLufs", params.targetLufs)
-                put("ceilingDbtp", params.ceilingDbtp)
-                put("highPassHz", params.highPassHz)
-                put("lowShelfDb", params.lowShelfDb)
-                put("lowMidDipDb", params.lowMidDipDb)
-                put("presenceDb", params.presenceDb)
-                put("airShelfDb", params.airShelfDb)
-                put("sideAirDb", params.sideAirDb)
-                put("monoMakerHz", params.monoMakerHz)
-                put("deEsserAmount", params.deEsserAmount)
-                put("multibandEnabled", params.multibandEnabled)
-                put("saturationDrive", params.saturationDrive)
-                put("softClipEnabled", params.softClipEnabled)
-                put("compThresholdDb", params.compThresholdDb)
-                put("compRatio", params.compRatio)
-                put("stereoWidth", params.stereoWidth)
-                put("matchReferenceName", params.matchReferenceName ?: "")
-                put("outputBitDepth", params.outputBitDepth)
+                if (isMfth) {
+                    put("engine", MfthReferenceChain.PROFILE_ID)
+                    put("filter_spec", MfthReferenceChain.FFMPEG_FILTER_STRING)
+                    put("targetLufs", MfthReferenceChain.TARGET_LUFS)
+                    put("ceilingDbtp", MfthReferenceChain.TRUE_PEAK_DBTP)
+                    put("highPassHz", MfthReferenceChain.HIGHPASS_HZ)
+                    put("compRatio", MfthReferenceChain.COMP_RATIO)
+                    put("outputBitDepth", params.outputBitDepth)
+                } else {
+                    put("engine", UaoV9MasteringEngine.ENGINE_ID)
+                    put("preset", params.presetName)
+                    put("targetLufs", params.targetLufs)
+                    put("ceilingDbtp", params.ceilingDbtp)
+                    put("highPassHz", params.highPassHz)
+                    put("lowShelfDb", params.lowShelfDb)
+                    put("lowMidDipDb", params.lowMidDipDb)
+                    put("presenceDb", params.presenceDb)
+                    put("airShelfDb", params.airShelfDb)
+                    put("sideAirDb", params.sideAirDb)
+                    put("monoMakerHz", params.monoMakerHz)
+                    put("deEsserAmount", params.deEsserAmount)
+                    put("multibandEnabled", params.multibandEnabled)
+                    put("saturationDrive", params.saturationDrive)
+                    put("softClipEnabled", params.softClipEnabled)
+                    put("compThresholdDb", params.compThresholdDb)
+                    put("compRatio", params.compRatio)
+                    put("stereoWidth", params.stereoWidth)
+                    put("matchReferenceName", params.matchReferenceName ?: "")
+                    put("outputBitDepth", params.outputBitDepth)
+                }
+                put("qaPassed", qa.passed)
+                put("sourceIntegrityOk", qa.sourceIntegrityOk)
+                put("outputSha256", qa.outputSha256)
             }
-            val matchTag = if (!params.matchReferenceName.isNullOrBlank()) " · Match EQ" else ""
-            val summary = "Mastered (UAO-V9 Pro$matchTag): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val label = if (isMfth) {
+                "MFTH Studio Protected Chain"
+            } else {
+                val matchTag = if (!params.matchReferenceName.isNullOrBlank()) " · Match EQ" else ""
+                "UAO-V9 Pro$matchTag"
+            }
+            val qaBadge = if (qa.passed) " · QA OK" else " · QA WARN"
+            val summary = "Mastered ($label): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP$qaBadge"
             val (reportId, json) = persistReport(
                 ModuleType.MASTER, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -392,11 +444,12 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val targetFile = storage.createUniqueOutputFile("${base}_enhanced.wav")
         val tempOut = storage.createTempFile("enh_out", "wav")
         try {
-            val (before, after) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+            val (before, after, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
                 onProgress(0.10f, "Analyzing tonal baseline…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
                     wav, src, info, -48.0, 350, decoded, if (lowRamMode) 1024 else 4096, isCancelled
@@ -406,12 +459,16 @@ class UaoRepository(
                     onProgress(0.32f + p * 0.50f, "Applying restrained enhancement…")
                 }
                 PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                val qaReport = AudioQualityVerifier.verifyWavOutput(src, hashBefore, targetFile, info.channels)
+                if (!qaReport.sourceIntegrityOk) {
+                    throw SecurityException("Source integrity mismatch after enhancement: original file changed")
+                }
                 onProgress(0.86f, "Verifying enhanced output…")
                 val afterRes = AudioAnalyzer.analyzeWav(
                     targetFile, targetFile, MediaDecoder.probe(targetFile),
                     -48.0, 350, false, if (lowRamMode) 1024 else 4096, isCancelled
                 )
-                beforeRes to afterRes
+                Triple(beforeRes, afterRes, qaReport)
             }
             val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
@@ -426,6 +483,9 @@ class UaoRepository(
                 put("stereoWidth", params.stereoWidth)
                 put("targetRmsDbfs", params.targetRmsDbfs)
                 put("limiterCeilingDb", params.limiterCeilingDb)
+                put("qaPassed", qa.passed)
+                put("sourceIntegrityOk", qa.sourceIntegrityOk)
+                put("outputSha256", qa.outputSha256)
             }
             val summary = "Enhanced (${params.profileName}): RMS ${"%.1f".format(before.rmsDbfs)}→${"%.1f".format(after.rmsDbfs)} dBFS · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
@@ -599,6 +659,7 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val useExportExt = if (config.enableExport && exportParams.format.supportedNatively) exportParams.format.extension else "wav"
         val targetFile = storage.createUniqueOutputFile("${base}_pipeline.$useExportExt")
@@ -606,7 +667,7 @@ class UaoRepository(
         fun newTemp(tag: String, ext: String = "wav"): File = storage.createTempFile(tag, ext).also { tempFiles.add(it) }
 
         try {
-            val (before, after, stageLog) = withDecodedWav(src, isCancelled) { initialWav, info, decoded ->
+            val (before, after, stageLog, qaPassed) = withDecodedWav(src, isCancelled) { initialWav, info, decoded ->
                 val chunk = if (lowRamMode) 1024 else 4096
                 onProgress(0.05f, "Pipeline: pre-analyzing source…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
@@ -639,17 +700,31 @@ class UaoRepository(
                     executedStages.add("Enhance (${enhanceParams.profileName})")
                 }
                 if (config.enableMaster) {
-                    onProgress(0.55f, "Pipeline [3/5]: Master V9 Pro…")
-                    val mid = newTemp("pipe_m_mid")
                     val out = newTemp("pipe_m_out")
-                    if (config.enableCleaning || config.enableEnhance) {
-                        val pre = AudioAnalyzer.analyzeWav(currentWav, currentWav, MediaDecoder.probe(currentWav), -48.0, 350, false, chunk, isCancelled)
-                        curDc = pre.dcOffsetLinear
-                        curSpec = pre.spectrumBandsDb
+                    if (masterParams.useMfthReferenceChain) {
+                        onProgress(0.55f, "Pipeline [3/5]: MFTH Studio Protected Chain…")
+                        val mid = newTemp("pipe_m_mfth_mid")
+                        MfthReferenceChain.processWav(
+                            inputWav = currentWav,
+                            tempMidWav = mid,
+                            outputWav = out,
+                            chunkFrames = chunk,
+                            outputBitDepth = masterParams.outputBitDepth,
+                            isCancelled = isCancelled
+                        )
+                        executedStages.add("MFTH Ref (-13.0 LUFS)")
+                    } else {
+                        onProgress(0.55f, "Pipeline [3/5]: Master V9 Pro…")
+                        val mid = newTemp("pipe_m_mid")
+                        if (config.enableCleaning || config.enableEnhance) {
+                            val pre = AudioAnalyzer.analyzeWav(currentWav, currentWav, MediaDecoder.probe(currentWav), -48.0, 350, false, chunk, isCancelled)
+                            curDc = pre.dcOffsetLinear
+                            curSpec = pre.spectrumBandsDb
+                        }
+                        UaoV9MasteringEngine.masterWav(currentWav, mid, out, masterParams, curDc, curSpec, isCancelled) { _, _ -> }
+                        executedStages.add("Master V9 (${"%.1f".format(masterParams.targetLufs)} LUFS)")
                     }
-                    UaoV9MasteringEngine.masterWav(currentWav, mid, out, masterParams, curDc, curSpec, isCancelled) { _, _ -> }
                     currentWav = out
-                    executedStages.add("Master V9 (${"%.1f".format(masterParams.targetLufs)} LUFS)")
                 }
                 if (config.enableWatermark) {
                     onProgress(0.74f, "Pipeline [4/5]: Watermark…")
@@ -670,19 +745,31 @@ class UaoRepository(
                 }
 
                 PathSecurity.atomicCommit(finalTemp, targetFile, storage.dataRoot)
+                val qaOk = if (targetFile.extension.equals("wav", ignoreCase = true)) {
+                    val qa = AudioQualityVerifier.verifyWavOutput(src, hashBefore, targetFile)
+                    if (!qa.sourceIntegrityOk) throw SecurityException("Source file SHA-256 changed during pipeline!")
+                    qa.passed
+                } else {
+                    val hashAfter = PathSecurity.sha256(src)
+                    if (hashAfter != hashBefore) throw SecurityException("Source file SHA-256 changed during pipeline!")
+                    targetFile.exists() && targetFile.length() > 0L
+                }
                 val afterRes = withDecodedWav(targetFile, isCancelled) { verifyWav, verifyInfo, verifyDecoded ->
                     AudioAnalyzer.analyzeWav(verifyWav, targetFile, verifyInfo, -48.0, 350, verifyDecoded, chunk, isCancelled)
                 }
-                Triple(beforeRes, afterRes, executedStages)
+                PipelineRunResult(beforeRes, afterRes, executedStages, qaOk)
             }
 
             val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
-            val summary = "Pipeline (${stageLog.joinToString(" → ")}): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · TP ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val summary = "Pipeline (${stageLog.joinToString(" → ")}): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · TP ${"%.1f".format(after.truePeakDbtp)} dBTP · QA=${if (qaPassed) "OK" else "WARN"}"
             val paramsJson = JSONObject().apply {
                 put("stages", JSONArray(stageLog))
                 put("targetLufs", masterParams.targetLufs)
+                put("mfthProtectedChain", masterParams.useMfthReferenceChain)
+                put("qaPassed", qaPassed)
+                put("sourceIntegrityOk", true)
                 put("exportFormat", if (config.enableExport) exportParams.format.label else "WAV")
             }
             val (reportId, json) = persistReport(
@@ -862,6 +949,110 @@ class UaoRepository(
         return id to json
     }
 
+    // --- Phase 3: Artist Profiles & Non-Destructive Quick Tag ---
+    suspend fun seedDefaultArtistProfilesIfEmpty() = withContext(Dispatchers.IO) {
+        if (db.artistProfileDao().count() > 0) return@withContext
+        // MFTH Studio is seeded purely as an optional, editable reference preset (isDefault = false)
+        db.artistProfileDao().upsert(ArtistProfileTemplates.mfthStudioReference().toEntity())
+    }
+
+    suspend fun saveArtistProfile(profile: ArtistProfile): Long = withContext(Dispatchers.IO) {
+        val cleaned = profile.copy(
+            profileName = profile.profileName.trim().ifBlank { "Untitled Profile" },
+            artistName = profile.artistName.trim(),
+            stageName = profile.stageName.trim(),
+            legalName = profile.legalName.trim(),
+            studio = profile.studio.trim(),
+            label = profile.label.trim(),
+            copyright = profile.copyright.trim(),
+            rightsOwner = profile.rightsOwner.trim(),
+            country = profile.country.trim(),
+            city = profile.city.trim(),
+            year = profile.year.trim(),
+            primaryGenre = profile.primaryGenre.trim(),
+            secondaryGenres = profile.secondaryGenres.trim(),
+            defaultAlbum = profile.defaultAlbum.trim(),
+            composer = profile.composer.trim(),
+            producer = profile.producer.trim(),
+            masteringEngineer = profile.masteringEngineer.trim(),
+            comment = profile.comment.trim(),
+            signature = profile.signature.trim(),
+            language = profile.language.trim().ifBlank { "fr" }
+        )
+        if (cleaned.isDefault) {
+            db.artistProfileDao().clearDefaultFlags()
+        }
+        db.artistProfileDao().upsert(cleaned.toEntity())
+    }
+
+    suspend fun duplicateArtistProfile(profile: ArtistProfile): Long = withContext(Dispatchers.IO) {
+        val copy = profile.copy(
+            id = 0,
+            profileName = "${profile.profileName} (Copy)",
+            isDefault = false,
+            isReferencePreset = false
+        )
+        db.artistProfileDao().upsert(copy.toEntity())
+    }
+
+    suspend fun setDefaultArtistProfile(id: Long?) = withContext(Dispatchers.IO) {
+        db.artistProfileDao().clearDefaultFlags()
+        if (id != null && id > 0L) {
+            db.artistProfileDao().setDefaultFlag(id)
+        }
+    }
+
+    suspend fun deleteArtistProfile(id: Long) = withContext(Dispatchers.IO) {
+        db.artistProfileDao().deleteById(id)
+    }
+
+    suspend fun readExistingMetadata(track: AudioTrackItem): MetadataDraft = withContext(Dispatchers.IO) {
+        val file = File(track.filePath)
+        val info = MediaDecoder.probe(file)
+        val wavMeta = try {
+            if (WavCodec.isWavFile(file)) WavCodec.readHeader(file).metadata else emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        MetadataDraft(
+            title = wavMeta["title"] ?: info.title.ifBlank { PathSecurity.sanitizeBaseName(track.displayName) },
+            artist = wavMeta["artist"] ?: info.artist,
+            album = wavMeta["album"] ?: info.album,
+            genre = wavMeta["genre"] ?: info.genre,
+            year = wavMeta["year"] ?: info.year,
+            trackNumber = wavMeta["trackNumber"] ?: "",
+            comment = wavMeta["comment"] ?: ""
+        )
+    }
+
+    suspend fun previewQuickTag(
+        tracks: List<AudioTrackItem>,
+        profile: ArtistProfile,
+        overwriteExisting: Boolean = false
+    ): List<QuickTagPreviewItem> = withContext(Dispatchers.IO) {
+        tracks.map { track ->
+            val existing = readExistingMetadata(track)
+            QuickTagPlanner.planForTrack(track.id, track.displayName, existing, profile, overwriteExisting)
+        }
+    }
+
+    suspend fun applyQuickTag(
+        tracks: List<AudioTrackItem>,
+        profile: ArtistProfile,
+        overwriteExisting: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        var written = 0
+        tracks.forEach { track ->
+            val existing = readExistingMetadata(track)
+            val preview = QuickTagPlanner.planForTrack(track.id, track.displayName, existing, profile, overwriteExisting)
+            if (preview.fieldsToApply.isNotEmpty()) {
+                writeMetadataCopy(track, preview.draft)
+                written++
+            }
+        }
+        written
+    }
+
     private fun AudioTrackEntity.toDomain() = AudioTrackItem(
         id = id, displayName = displayName, filePath = filePath, sourceUri = sourceUri,
         format = format, codec = codec, sampleRate = sampleRate, bitDepth = bitDepth,
@@ -869,5 +1060,150 @@ class UaoRepository(
         folderCategory = folderCategory, isProcessed = isProcessed, parentTrackId = parentTrackId,
         importedAt = importedAt, lastLufs = lastLufs, lastTruePeakDb = lastTruePeakDb,
         lastClippingCount = lastClippingCount
+    )
+
+    private fun ArtistProfileEntity.toDomain() = ArtistProfile(
+        id = id, profileName = profileName, artistName = artistName, stageName = stageName,
+        legalName = legalName, studio = studio, label = label, copyright = copyright,
+        rightsOwner = rightsOwner, country = country, city = city, year = year,
+        primaryGenre = primaryGenre, secondaryGenres = secondaryGenres, defaultAlbum = defaultAlbum,
+        composer = composer, producer = producer, masteringEngineer = masteringEngineer,
+        comment = comment, signature = signature, language = language,
+        defaultArtworkUri = defaultArtworkUri, musicBrainzArtistId = musicBrainzArtistId,
+        isDefault = isDefault, isReferencePreset = isReferencePreset
+    )
+
+    private data class QuadCleanResult(
+        val before: AnalysisResult,
+        val after: AnalysisResult,
+        val stats: CleanStats,
+        val qa: com.example.core.qa.QualityCheckReport
+    )
+
+    private data class PipelineRunResult(
+        val before: AnalysisResult,
+        val after: AnalysisResult,
+        val stages: List<String>,
+        val qaPassed: Boolean
+    )
+
+    suspend fun embedMetadataWatermark(
+        track: AudioTrackItem,
+        payload: String
+    ): WatermarkResult = withContext(Dispatchers.IO) {
+        val existing = readExistingMetadata(track)
+        val marker = "UAO-WM:$payload"
+        val updatedComment = listOf(existing.comment, marker).filter { it.isNotBlank() }.joinToString(" · ")
+        val (newItem, message) = writeMetadataCopy(track, existing.copy(comment = updatedComment))
+        WatermarkResult(
+            mode = "EMBED · LAYER A",
+            fileName = newItem?.displayName ?: track.displayName,
+            payload = payload,
+            detected = true,
+            confidence = 1.0,
+            strengthDb = 0.0,
+            outputPath = newItem?.filePath,
+            outputSha256 = newItem?.sha256,
+            details = "$message — Tag: $marker"
+        )
+    }
+
+    suspend fun detectMetadataWatermark(
+        track: AudioTrackItem,
+        expectedPayload: String
+    ): WatermarkResult = withContext(Dispatchers.IO) {
+        val existing = readExistingMetadata(track)
+        val needle = "UAO-WM:$expectedPayload"
+        val matched = existing.comment.contains(needle, ignoreCase = false)
+        WatermarkResult(
+            mode = "DETECT · LAYER A",
+            fileName = track.displayName,
+            payload = expectedPayload,
+            detected = matched,
+            confidence = if (matched) 1.0 else 0.0,
+            strengthDb = 0.0,
+            details = if (matched) "Found metadata watermark tag \"$needle\"." else "Tag \"$needle\" not present in RIFF INFO comment."
+        )
+    }
+
+    suspend fun embedAudibleWatermarkCue(
+        track: AudioTrackItem,
+        payload: String,
+        isCancelled: () -> Boolean = { false }
+    ): WatermarkResult = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val target = storage.createUniqueOutputFile("${base}_wm_audible.wav")
+        val temp = storage.createTempFile("wm_aud", "wav")
+        try {
+            withDecodedWav(src, isCancelled) { wav, _, _ ->
+                val header = WavCodec.readHeader(wav)
+                val sr = header.sampleRate
+                val ch = header.channels
+                val cueFrames = (sr * 0.22).toInt().coerceAtLeast(1024)
+                val totalFrames = header.totalFrames
+                val cueStart = (totalFrames - cueFrames - sr / 5).coerceAtLeast(0L)
+                val gainLin = FftProcessor.dbToLinear(-24.0)
+                WavCodec.StreamingWavWriter(temp, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+                    val outBuf = DoubleArray(1024 * ch)
+                    WavCodec.streamFrames(wav, chunkFrames = 1024) { _, data, framesRead, offset ->
+                        if (isCancelled()) throw InterruptedException("Audible watermark cue canceled")
+                        for (f in 0 until framesRead) {
+                            val frameIdx = offset + f
+                            val cueDelta = frameIdx - cueStart
+                            var chime = 0.0
+                            if (cueDelta in 0 until cueFrames) {
+                                val t = cueDelta.toDouble() / cueFrames.toDouble()
+                                val env = kotlin.math.sin(t * Math.PI)
+                                val freq = if (t < 0.5) 880.0 else 1320.0
+                                chime = env * gainLin * kotlin.math.sin(2.0 * Math.PI * freq * cueDelta / sr)
+                            }
+                            val idx = f * ch
+                            for (c in 0 until ch) {
+                                outBuf[idx + c] = (data[idx + c] + chime).coerceIn(-1.0, 1.0)
+                            }
+                        }
+                        writer.writeInterleaved(outBuf, framesRead)
+                        true
+                    }
+                }
+            }
+            PathSecurity.atomicCommit(temp, target, storage.dataRoot)
+            val qa = AudioQualityVerifier.verifyWavOutput(src, hashBefore, target)
+            if (!qa.sourceIntegrityOk) throw SecurityException("Source integrity mismatch after audible cue")
+            val indexed = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+            persistReport(
+                ModuleType.WATERMARK, track.displayName, track.filePath, indexed.displayName, indexed.filePath,
+                "SUCCESS", "Audible ID cue (-24 dB tail chime) embedded on copy.",
+                JSONObject().apply { put("mode", "EMBED_AUDIBLE_CUE"); put("payload", payload); put("qaPassed", qa.passed) },
+                null, null
+            )
+            WatermarkResult(
+                mode = "EMBED · LAYER B",
+                fileName = target.name,
+                payload = payload,
+                detected = true,
+                confidence = 1.0,
+                strengthDb = -24.0,
+                outputPath = target.absolutePath,
+                outputSha256 = indexed.sha256,
+                details = "Subtle -24 dB audible chime added near tail on new copy (original untouched)."
+            )
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    private fun ArtistProfile.toEntity() = ArtistProfileEntity(
+        id = id, profileName = profileName, artistName = artistName, stageName = stageName,
+        legalName = legalName, studio = studio, label = label, copyright = copyright,
+        rightsOwner = rightsOwner, country = country, city = city, year = year,
+        primaryGenre = primaryGenre, secondaryGenres = secondaryGenres, defaultAlbum = defaultAlbum,
+        composer = composer, producer = producer, masteringEngineer = masteringEngineer,
+        comment = comment, signature = signature, language = language,
+        defaultArtworkUri = defaultArtworkUri, musicBrainzArtistId = musicBrainzArtistId,
+        isDefault = isDefault, isReferencePreset = isReferencePreset,
+        updatedAt = System.currentTimeMillis()
     )
 }

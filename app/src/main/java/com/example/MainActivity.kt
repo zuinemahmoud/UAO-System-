@@ -27,9 +27,9 @@ import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
 
 private enum class TopTab(val label: String, val icon: ImageVector) {
+    DASHBOARD("Home", Icons.Default.Dashboard),
     LIBRARY("Library", Icons.Default.LibraryMusic),
-    MODULES("Modules", Icons.Default.GridView),
-    BATCH("Batch", Icons.Default.PlaylistPlay),
+    MODULES("Tools", Icons.Default.GridView),
     REPORTS("History", Icons.Default.History),
     SETTINGS("Settings", Icons.Default.Settings)
 }
@@ -62,10 +62,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val watchedFolders by viewModel.watchedFolders.collectAsStateWithLifecycle()
+    val artistProfiles by viewModel.artistProfiles.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(TopTab.LIBRARY) }
+    var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -148,7 +149,6 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val openModule: (ModuleType) -> Unit = { mod ->
                             when (mod) {
-                                ModuleType.BATCH -> { activeModule = null; currentTab = TopTab.BATCH }
                                 ModuleType.REPORTS -> { activeModule = null; currentTab = TopTab.REPORTS }
                                 else -> activeModule = mod
                             }
@@ -166,7 +166,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onRunAnalyze = { viewModel.analyzeSelected(activeTrack) },
                                     onPlay = { activeTrack?.let { viewModel.playFile(it.filePath, it.displayName, "A") } },
-                                    onOpenNextModule = openModule
+                                    onOpenNextModule = openModule,
+                                    playback = playback,
+                                    storage = viewModel.repository.storage,
+                                    onMessage = viewModel::showMessage
                                 )
                                 ModuleType.CLEANING -> CleanScreen(
                                     track = activeTrack,
@@ -242,7 +245,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onToggleLoudnessMatch = viewModel::toggleLoudnessMatchAb,
                                     onRunCompare = viewModel::runCompare,
                                     onSwitchSlot = viewModel::switchCompareSlot,
-                                    onBack = { activeModule = null }
+                                    onBack = { activeModule = null },
+                                    playback = playback,
+                                    onSeek = viewModel::seekPlayback
                                 )
                                 ModuleType.METADATA -> MetadataScreen(
                                     track = activeTrack,
@@ -278,6 +283,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onStrengthChange = viewModel::updateWatermarkStrength,
                                     onEmbed = viewModel::runWatermarkEmbed,
                                     onDetect = viewModel::runWatermarkDetect,
+                                    onEmbedLayer = viewModel::runWatermarkEmbedLayer,
+                                    onDetectLayer = viewModel::runWatermarkDetectLayer,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
                                 )
@@ -304,10 +311,42 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onExportUri = { uri -> viewModel.exportPresetsToUri(context, uri) },
                                     onBack = { activeModule = null }
                                 )
+                                ModuleType.BATCH -> BatchScreen(
+                                    activeTrack = activeTrack,
+                                    pipelineConfig = uiState.pipelineConfig,
+                                    queue = uiState.batchQueue,
+                                    selectedModule = uiState.batchModule,
+                                    isRunning = uiState.activeJob.running,
+                                    aiState = aiState,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.BATCH, q) },
+                                    onClearAi = viewModel::clearAiState,
+                                    onPipelineConfigChange = viewModel::updatePipelineConfig,
+                                    onRunPipeline = viewModel::runPipeline,
+                                    onSelectModule = viewModel::setBatchModule,
+                                    onLoadSelection = viewModel::buildBatchQueueFromSelection,
+                                    onRunBatch = viewModel::runBatchQueue,
+                                    onCancel = viewModel::cancelActiveJob,
+                                    onBack = { activeModule = null }
+                                )
                                 else -> {}
                             }
                         } else {
                             when (currentTab) {
+                                TopTab.DASHBOARD -> DashboardScreen(
+                                    tracks = tracks,
+                                    activeTrack = activeTrack,
+                                    reports = reports,
+                                    storageUsage = uiState.storageUsage,
+                                    profiles = artistProfiles,
+                                    playlistCount = playlists.size,
+                                    prefs = prefs,
+                                    availability = uiState.engineAvailability,
+                                    darkTheme = darkTheme,
+                                    onToggleTheme = viewModel::toggleDarkTheme,
+                                    onOpenLibrary = { currentTab = TopTab.LIBRARY },
+                                    onOpenModule = openModule,
+                                    onOpenReports = { currentTab = TopTab.REPORTS }
+                                )
                                 TopTab.LIBRARY -> LibraryScreen(
                                     tracks = tracks,
                                     uiState = uiState,
@@ -326,7 +365,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onClearMulti = viewModel::clearMultiSelect,
                                     onSendToBatch = {
                                         viewModel.buildBatchQueueFromSelection()
-                                        currentTab = TopTab.BATCH
+                                        activeModule = ModuleType.BATCH
                                     },
                                     onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
                                     onDeleteTrack = viewModel::deleteTrack,
@@ -342,28 +381,21 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onSelectPlaylist = viewModel::selectPlaylistFilter,
                                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                                     onRunHealthScan = viewModel::runLibraryHealthScan,
-                                    onDismissHealthScan = viewModel::clearHealthSummary
+                                    onDismissHealthScan = viewModel::clearHealthSummary,
+                                    artistProfiles = artistProfiles,
+                                    preferences = prefs,
+                                    onSaveArtistProfile = viewModel::saveArtistProfile,
+                                    onDuplicateArtistProfile = viewModel::duplicateArtistProfile,
+                                    onSetDefaultArtistProfile = viewModel::setDefaultArtistProfile,
+                                    onDeleteArtistProfile = viewModel::deleteArtistProfile,
+                                    onLoadQuickTagPreview = viewModel::previewQuickTag,
+                                    onApplyQuickTag = viewModel::applyQuickTag,
+                                    onSaveSetupConfig = viewModel::saveSetupConfig
                                 )
                                 TopTab.MODULES -> ModulesHubScreen(
                                     activeTrack = activeTrack,
                                     onOpenModule = openModule,
                                     onChangeTrack = { currentTab = TopTab.LIBRARY }
-                                )
-                                TopTab.BATCH -> BatchScreen(
-                                    activeTrack = activeTrack,
-                                    pipelineConfig = uiState.pipelineConfig,
-                                    queue = uiState.batchQueue,
-                                    selectedModule = uiState.batchModule,
-                                    isRunning = uiState.activeJob.running,
-                                    aiState = aiState,
-                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.BATCH, q) },
-                                    onClearAi = viewModel::clearAiState,
-                                    onPipelineConfigChange = viewModel::updatePipelineConfig,
-                                    onRunPipeline = viewModel::runPipeline,
-                                    onSelectModule = viewModel::setBatchModule,
-                                    onLoadSelection = viewModel::buildBatchQueueFromSelection,
-                                    onRunBatch = viewModel::runBatchQueue,
-                                    onCancel = viewModel::cancelActiveJob
                                 )
                                 TopTab.REPORTS -> ReportsScreen(
                                     reports = reports,

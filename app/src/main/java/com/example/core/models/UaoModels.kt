@@ -139,7 +139,8 @@ data class MasterParams(
     val matchReferenceName: String? = null,
     val matchReferenceSpectrumDb: List<Double>? = null,
     val matchStrength: Float = 0.5f,
-    val outputBitDepth: Int = 24
+    val outputBitDepth: Int = 24,
+    val useMfthReferenceChain: Boolean = false
 )
 
 enum class EnhanceProfile(
@@ -215,6 +216,12 @@ enum class WatermarkStrength(val label: String, val gainDb: Double, val descript
     DISCREET("Discret", -32.0, "Quasi inaudible, master acoustique"),
     STANDARD("Standard", -26.0, "Bon équilibre transparence / détection"),
     ROBUST("Robuste", -19.0, "Résistance accrue à la compression AAC")
+}
+
+enum class WatermarkLayer(val shortLabel: String, val label: String, val description: String) {
+    A_METADATA("A · Meta", "A · Metadata Tag", "Non-audible RIFF INFO copyright/owner tag written to a new WAV copy."),
+    B_AUDIBLE("B · Audible", "B · Audible ID Cue", "Subtle -24 dB tail sine chime cue on a new WAV copy (for demo/approval stems)."),
+    C_DIGITAL("C · Digital", "C · Digital BPSK", "Phase-invariant I/Q 16.2 kHz spread-spectrum watermark embed & detect.")
 }
 
 data class WatermarkResult(

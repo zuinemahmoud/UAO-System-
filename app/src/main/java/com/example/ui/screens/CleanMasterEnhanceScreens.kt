@@ -164,6 +164,64 @@ fun MasterScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            // Mastering Engine Selector: Universal UAO-V9 Pro vs Optional Protected MFTH Studio Chain
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("MASTERING ENGINE MODE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !params.useMfthReferenceChain,
+                            onClick = { onParamsChange(params.copy(useMfthReferenceChain = false)) },
+                            label = { Text("UAO-V9 Pro (Universal)", maxLines = 1) },
+                            modifier = Modifier.weight(1f).testTag("master_mode_uaov9")
+                        )
+                        FilterChip(
+                            selected = params.useMfthReferenceChain,
+                            onClick = {
+                                onParamsChange(
+                                    params.copy(
+                                        useMfthReferenceChain = true,
+                                        presetName = com.example.core.dsp.MfthReferenceChain.PROFILE_NAME,
+                                        targetLufs = com.example.core.dsp.MfthReferenceChain.TARGET_LUFS.toFloat(),
+                                        ceilingDbtp = com.example.core.dsp.MfthReferenceChain.TRUE_PEAK_DBTP.toFloat(),
+                                        highPassHz = com.example.core.dsp.MfthReferenceChain.HIGHPASS_HZ.toFloat()
+                                    )
+                                )
+                            },
+                            label = { Text("MFTH Studio Ref", maxLines = 1) },
+                            modifier = Modifier.weight(1f).testTag("master_mode_mfth")
+                        )
+                    }
+                }
+            }
+            if (params.useMfthReferenceChain) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, PeakAmber, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("PROTECTED MFTH STUDIO REFERENCE CHAIN", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
+                            Text(
+                                com.example.core.dsp.MfthReferenceChain.FFMPEG_FILTER_STRING,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Locked 3-stage transparent streaming chain: HPF 24 Hz → Compressor (thr 0.85, ratio 1.15, atk 25 ms, rel 180 ms) → Two-pass BS.1770-4 (-13 LUFS / -1.15 dBTP). Zero extra EQ, saturation, exciter, widening, multiband, or soft-clipper.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Output Bit Depth:", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                FilterChip(selected = params.outputBitDepth == 16, onClick = { onParamsChange(params.copy(outputBitDepth = 16)) }, label = { Text("16-bit") })
+                                FilterChip(selected = params.outputBitDepth == 24, onClick = { onParamsChange(params.copy(outputBitDepth = 24)) }, label = { Text("24-bit") })
+                            }
+                        }
+                    }
+                }
+            } else {
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -321,6 +379,7 @@ fun MasterScreen(
                     }
                 }
             }
+            }
             item {
                 Button(
                     onClick = { track?.let(onPreviewAndRun) },
@@ -329,7 +388,7 @@ fun MasterScreen(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Preview Plan & Master V9 Pro")
+                    Text(if (params.useMfthReferenceChain) "Preview Plan & Master (MFTH Ref)" else "Preview Plan & Master V9 Pro")
                 }
             }
             if (outcome != null) {

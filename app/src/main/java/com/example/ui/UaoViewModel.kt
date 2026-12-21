@@ -99,6 +99,9 @@ class UaoViewModel(
     val watchedFolders: StateFlow<List<WatchedFolderEntity>> = repository.watchedFoldersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val artistProfiles: StateFlow<List<ArtistProfile>> = repository.artistProfilesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val preferences: StateFlow<UaoPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UaoPreferences())
 
@@ -113,6 +116,12 @@ class UaoViewModel(
     init {
         viewModelScope.launch {
             repository.seedDefaultPresetsIfEmpty()
+            repository.seedDefaultArtistProfilesIfEmpty()
+            com.example.core.batch.BatchExecutionManager.loadCheckpoint(repository.storage.tempDir)?.let { cp ->
+                if (cp.items.any { it.status == BatchItemStatus.PENDING || it.status == BatchItemStatus.RUNNING }) {
+                    _uiState.update { it.copy(batchModule = cp.module, batchQueue = cp.items) }
+                }
+            }
             refreshStorageUsage()
         }
         // Poll playback position gently while playing
@@ -286,6 +295,12 @@ class UaoViewModel(
                 val finalText = UaoAiService.streamAdvice(prompt) { partial ->
                     _aiState.value = AiUiState.Streaming(partial, module.id)
                 }
+                com.example.core.ai.AiUsageTracker.record(
+                    repository.storage.appContext,
+                    com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id,
+                    prompt.length,
+                    finalText.length
+                )
                 _aiState.value = AiUiState.Success(text = finalText, moduleId = module.id)
             } catch (e: CancellationException) {
                 throw e
@@ -308,6 +323,12 @@ class UaoViewModel(
                     goalPrompt = trimmed,
                     baseParams = _uiState.value.masterParams,
                     analysis = _uiState.value.latestAnalysis
+                )
+                com.example.core.ai.AiUsageTracker.record(
+                    repository.storage.appContext,
+                    com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id,
+                    trimmed.length,
+                    rationale.length
                 )
                 _aiState.value = AiUiState.Success(
                     text = rationale,
@@ -488,6 +509,23 @@ class UaoViewModel(
 
     fun planMastering(track: AudioTrackItem): ProcessingPlan {
         val p = _uiState.value.masterParams
+        if (p.useMfthReferenceChain) {
+            return ProcessingPlan(
+                module = ModuleType.MASTER,
+                title = "Confirm MFTH Studio Protected Plan",
+                inputName = track.displayName,
+                inputSha256 = track.sha256,
+                outputDirectory = "UAO-DATA/OUTPUT/",
+                outputFileName = "${PathSecurity.sanitizeBaseName(track.displayName)}_master_mfth.wav",
+                steps = listOf(
+                    "High-pass filter at 24 Hz (Butterworth)",
+                    "Transparent stereo-linked compressor (threshold=0.85, ratio=1.15, attack=25 ms, release=180 ms)",
+                    "Two-pass BS.1770-4 linear loudness normalization (I=-13 LUFS, TP=-1.15 dBTP, LRA=11)",
+                    "Zero extra EQ, saturation, exciter, widening, multiband, or soft-clipper",
+                    "Post-render AudioQualityVerifier + source SHA-256 check (${p.outputBitDepth}-bit WAV)"
+                )
+            )
+        }
         return ProcessingPlan(
             module = ModuleType.MASTER,
             title = "Confirm UAO-V9 Mastering Plan",
@@ -506,9 +544,10 @@ class UaoViewModel(
                 if (p.saturationDrive > 0.01f) add("Tape harmonic saturation (${(p.saturationDrive * 100).toInt()}%)")
                 add("Two-pass BS.1770-4 gain staging → ${"%.1f".format(p.targetLufs)} LUFS")
                 add("${if (p.softClipEnabled) "Soft clipper + " else ""}4× oversampled true-peak limiter (${"%.1f".format(p.ceilingDbtp)} dBTP, ${p.outputBitDepth}-bit WAV)")
+                add("Post-render AudioQualityVerifier + source SHA-256 check")
             },
             warnings = listOf(
-                "Clean-room UAO-V9 Pro Android DSP chain (private MFTH V9 scripts were not accessible in this environment)."
+                "Clean-room UAO-V9 Pro Android DSP chain (optional MFTH Studio Protected Chain available in Mode selector)."
             )
         )
     }
@@ -654,18 +693,50 @@ class UaoViewModel(
     }
 
     fun runWatermarkEmbed(track: AudioTrackItem, payload: String, strengthDb: Double) {
-        runManagedJob("08 · Watermark Embed") {
-            val res = repository.embedWatermark(track, payload, strengthDb, { cancelFlag.get() }) { p ->
-                setProgress(p, "Embedding spread-spectrum watermark…")
-            }
-            _uiState.update { it.copy(latestWatermark = res, snackbarMessage = "Embedded watermark into ${res.fileName}") }
-        }
+        runWatermarkEmbedLayer(track, WatermarkLayer.C_DIGITAL, payload, strengthDb)
     }
 
     fun runWatermarkDetect(track: AudioTrackItem, payload: String) {
-        runManagedJob("08 · Watermark Detect") {
-            setProgress(0.4f, "Correlating watermark signature…")
-            val res = repository.detectWatermark(track, payload, { cancelFlag.get() })
+        runWatermarkDetectLayer(track, WatermarkLayer.C_DIGITAL, payload)
+    }
+
+    fun runWatermarkEmbedLayer(track: AudioTrackItem, layer: WatermarkLayer, payload: String, strengthDb: Double) {
+        runManagedJob("08 · Watermark (${layer.shortLabel})") {
+            val res = when (layer) {
+                WatermarkLayer.A_METADATA -> {
+                    setProgress(0.45f, "Writing RIFF INFO tag copy…")
+                    repository.embedMetadataWatermark(track, payload)
+                }
+                WatermarkLayer.B_AUDIBLE -> {
+                    setProgress(0.45f, "Rendering subtle -24 dB tail ID cue…")
+                    repository.embedAudibleWatermarkCue(track, payload) { cancelFlag.get() }
+                }
+                WatermarkLayer.C_DIGITAL -> {
+                    repository.embedWatermark(track, payload, strengthDb, { cancelFlag.get() }) { p ->
+                        setProgress(p, "Embedding spread-spectrum watermark…")
+                    }
+                }
+            }
+            _uiState.update { it.copy(latestWatermark = res, snackbarMessage = "Embedded ${layer.shortLabel} into ${res.fileName}") }
+        }
+    }
+
+    fun runWatermarkDetectLayer(track: AudioTrackItem, layer: WatermarkLayer, payload: String) {
+        runManagedJob("08 · Watermark Detect (${layer.shortLabel})") {
+            setProgress(0.4f, "Checking ${layer.label}…")
+            val res = when (layer) {
+                WatermarkLayer.A_METADATA -> repository.detectMetadataWatermark(track, payload)
+                WatermarkLayer.B_AUDIBLE -> WatermarkResult(
+                    mode = "DETECT · LAYER B",
+                    fileName = track.displayName,
+                    payload = payload,
+                    detected = false,
+                    confidence = 0.0,
+                    strengthDb = -24.0,
+                    details = "Audible cue is verified by listening near the end of the track."
+                )
+                WatermarkLayer.C_DIGITAL -> repository.detectWatermark(track, payload, { cancelFlag.get() })
+            }
             _uiState.update {
                 it.copy(
                     latestWatermark = res,
@@ -764,6 +835,10 @@ class UaoViewModel(
                     mutable[i] = item.copy(status = BatchItemStatus.FAILED, progress = 0f, message = e.message ?: "Error")
                 }
                 _uiState.update { it.copy(batchQueue = mutable.toList()) }
+                com.example.core.batch.BatchExecutionManager.saveCheckpoint(repository.storage.tempDir, module, mutable)
+            }
+            if (!cancelFlag.get() && failed == 0) {
+                com.example.core.batch.BatchExecutionManager.clearCheckpoint(repository.storage.tempDir)
             }
             repository.persistReport(
                 ModuleType.BATCH, "${mutable.size} track(s)", "", "", "",
@@ -983,6 +1058,89 @@ class UaoViewModel(
 
     fun clearHealthSummary() = _uiState.update { it.copy(healthSummary = null) }
 
+    // --- Phase 3: Artist Profiles, Quick Tag & Setup Assistant ---
+    fun saveArtistProfile(profile: ArtistProfile) = viewModelScope.launch {
+        repository.saveArtistProfile(profile)
+        _uiState.update { it.copy(snackbarMessage = "Profile \"${profile.profileName.ifBlank { "Untitled" }}\" saved") }
+    }
+
+    fun duplicateArtistProfile(profile: ArtistProfile) = viewModelScope.launch {
+        repository.duplicateArtistProfile(profile)
+        _uiState.update { it.copy(snackbarMessage = "Duplicated \"${profile.profileName}\"") }
+    }
+
+    fun setDefaultArtistProfile(id: Long?) = viewModelScope.launch {
+        repository.setDefaultArtistProfile(id)
+        val msg = if (id == null) "Default Quick Tag profile cleared" else "Default Quick Tag profile updated"
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun deleteArtistProfile(id: Long) = viewModelScope.launch {
+        repository.deleteArtistProfile(id)
+        _uiState.update { it.copy(snackbarMessage = "Profile deleted (audio files untouched)") }
+    }
+
+    suspend fun previewQuickTag(
+        tracks: List<AudioTrackItem>,
+        profile: ArtistProfile,
+        overwriteExisting: Boolean
+    ): List<QuickTagPreviewItem> = repository.previewQuickTag(tracks, profile, overwriteExisting)
+
+    fun applyQuickTag(
+        tracks: List<AudioTrackItem>,
+        profile: ArtistProfile,
+        overwriteExisting: Boolean
+    ) {
+        if (tracks.isEmpty()) return
+        runManagedJob("Quick Tag") {
+            setProgress(0.3f, "Writing tags to new copies (${profile.profileName})…")
+            val count = repository.applyQuickTag(tracks, profile, overwriteExisting)
+            refreshStorageUsage()
+            _uiState.update {
+                it.copy(
+                    selectedMultiIds = emptySet(),
+                    snackbarMessage = "Quick Tag complete: $count copy/sidecar file(s) written (originals untouched)"
+                )
+            }
+        }
+    }
+
+    fun saveSetupConfig(
+        userName: String,
+        studio: String,
+        rightsOwner: String,
+        copyright: String,
+        country: String,
+        year: String,
+        language: String,
+        alsoCreateProfile: Boolean
+    ) = viewModelScope.launch {
+        settingsStore.saveSetupConfig(userName, studio, rightsOwner, copyright, country, year, language)
+        if (alsoCreateProfile && (userName.isNotBlank() || studio.isNotBlank())) {
+            val profileLabel = studio.trim().ifBlank { userName.trim() }
+            repository.saveArtistProfile(
+                ArtistProfile(
+                    profileName = profileLabel,
+                    artistName = userName.trim(),
+                    stageName = userName.trim(),
+                    studio = studio.trim(),
+                    rightsOwner = rightsOwner.trim(),
+                    copyright = copyright.trim(),
+                    country = country.trim(),
+                    year = year.trim(),
+                    language = language.trim().ifBlank { "fr" },
+                    isDefault = false,
+                    isReferencePreset = false
+                )
+            )
+        }
+        _uiState.update { it.copy(snackbarMessage = "Setup saved locally") }
+    }
+
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
     fun toggleDarkTheme() = viewModelScope.launch {
         settingsStore.setDarkTheme(!preferences.value.darkTheme)
     }
@@ -1002,19 +1160,15 @@ class UaoViewModel(
     fun switchCompareSlot(slot: String, track: AudioTrackItem) {
         val cmp = _uiState.value.compareResult
         val gainDb = if (_uiState.value.loudnessMatchAb && cmp != null) {
-            val lufsList = listOfNotNull(
-                cmp.trackA.lufsIntegrated,
-                cmp.trackB.lufsIntegrated,
-                cmp.trackC?.lufsIntegrated
-            ).filter { it > -70.0 }
-            val refMin = lufsList.minOrNull() ?: 0.0
-            val activeLufs = when (slot) {
-                "A" -> cmp.trackA.lufsIntegrated
-                "B" -> cmp.trackB.lufsIntegrated
-                "C" -> cmp.trackC?.lufsIntegrated ?: refMin
-                else -> refMin
+            val gains = AudioComparator.loudnessMatchGainsDb(
+                listOf(cmp.trackA.lufsIntegrated, cmp.trackB.lufsIntegrated, cmp.trackC?.lufsIntegrated)
+            )
+            when (slot) {
+                "A" -> gains.getOrElse(0) { 0f }
+                "B" -> gains.getOrElse(1) { 0f }
+                "C" -> gains.getOrElse(2) { 0f }
+                else -> 0f
             }
-            if (activeLufs > -70.0) (refMin - activeLufs).toFloat().coerceIn(-18f, 0f) else 0f
         } else 0f
         audioPlayer.switchSlot(slot, track.filePath, track.displayName, gainDb)
     }

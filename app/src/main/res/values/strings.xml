@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">UAO System</string>
+    <string name="nav_dashboard">Home</string>
     <string name="nav_library">Library</string>
     <string name="nav_modules">Modules</string>
+    <string name="nav_tools">Tools</string>
     <string name="nav_batch">Batch</string>
     <string name="nav_reports">History</string>
     <string name="nav_settings">Settings</string>
@@ -24,4 +26,15 @@
     <string name="cd_delete">Delete item</string>
     <string name="cd_select_file">Select audio file</string>
     <string name="cd_theme_toggle">Toggle light or dark studio theme</string>
+    <string name="action_export_txt">Export TXT</string>
+    <string name="action_share_txt">Share TXT</string>
+    <string name="profiles_title">Artists &amp; Profiles</string>
+    <string name="setup_assistant_title">Setup Assistant (uao setup)</string>
+    <string name="quick_tag_title">QUICK TAG (non-destructive)</string>
+    <string name="ai_vault_title">AI Provider Manager &amp; Keystore Vault</string>
+    <string name="watermark_layer_a">A · Metadata</string>
+    <string name="watermark_layer_b">B · Audible</string>
+    <string name="watermark_layer_c">C · Digital</string>
+    <string name="master_mode_universal">UAO-V9 Pro (Universal)</string>
+    <string name="master_mode_mfth">MFTH Studio Ref (Protected)</string>
 </resources>
