@@ -84,7 +84,8 @@ fun DashboardScreen(
     onToggleTheme: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenModule: (ModuleType) -> Unit,
-    onOpenReports: () -> Unit
+    onOpenReports: () -> Unit,
+    onOpenAutopilot: () -> Unit = {}
 ) {
     val metrics = remember(tracks, reports, storageUsage, profiles.size, playlistCount) {
         DashboardMetricsCalculator.compute(tracks, reports, storageUsage, profiles.size, playlistCount)
@@ -165,6 +166,49 @@ fun DashboardScreen(
                         accentColor = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier.weight(1f).clickable { onOpenLibrary() }
                     )
+                }
+            }
+
+            // V5.0 UAO Intelligent Auto Launch Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                        .clickable { onOpenAutopilot() }
+                        .testTag("dashboard_autopilot_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "UAO Intelligent Auto",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "UAO Intelligent Auto (V5.0)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                "Autopilot · Quality Guardian · DIN Proof & PDF · AI Companion",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
 

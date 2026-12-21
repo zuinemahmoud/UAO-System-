@@ -29,7 +29,8 @@ import com.example.ui.components.StudioTopHeader
 fun ModulesHubScreen(
     activeTrack: AudioTrackItem?,
     onOpenModule: (ModuleType) -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    onOpenAutopilot: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
@@ -50,6 +51,30 @@ fun ModulesHubScreen(
                     onChangeTrack = onChangeTrack,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                        .clickable { onOpenAutopilot() }
+                        .testTag("hub_autopilot_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("UAO Intelligent Auto · AI Companion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("Measure -> Decide -> Act -> Guardian Verify -> DIN Report", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f))
+                        }
+                        Icon(Icons.Default.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
             }
             items(ModuleType.entries, key = { it.id }) { module ->
                 ModuleRackCard(

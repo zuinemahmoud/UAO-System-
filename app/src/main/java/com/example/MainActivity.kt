@@ -77,8 +77,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
 
     var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
+    var showAutopilot by remember { mutableStateOf(false) }
     val workspaceMode = when {
-        activeModule != null -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
+        showAutopilot || activeModule != null -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
         currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY -> com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY
         else -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
     }
@@ -93,9 +94,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
         }
     }
 
-    // Back handling for secondary module screens
-    BackHandler(enabled = activeModule != null) {
-        activeModule = null
+    // Back handling for Autopilot & secondary module screens
+    BackHandler(enabled = showAutopilot || activeModule != null) {
+        if (showAutopilot) showAutopilot = false else activeModule = null
     }
 
     val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
@@ -114,11 +115,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         windowInsets = WindowInsets.navigationBars
                     ) {
                         TopTab.entries.forEach { tab ->
-                            val selected = activeModule == null && currentTab == tab
+                            val selected = !showAutopilot && activeModule == null && currentTab == tab
                             val label = stringResource(tab.labelRes)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
+                                    showAutopilot = false
                                     activeModule = null
                                     currentTab = tab
                                     if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
@@ -140,11 +142,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                 if (useRail) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         TopTab.entries.forEach { tab ->
-                            val selected = activeModule == null && currentTab == tab
+                            val selected = !showAutopilot && activeModule == null && currentTab == tab
                             val label = stringResource(tab.labelRes)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
+                                    showAutopilot = false
                                     activeModule = null
                                     currentTab = tab
                                     if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
@@ -172,6 +175,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                             FilterChip(
                                 selected = workspaceMode == com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY,
                                 onClick = {
+                                    showAutopilot = false
                                     activeModule = null
                                     if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
                                         currentTab = TopTab.LIBRARY
@@ -183,6 +187,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                             FilterChip(
                                 selected = workspaceMode == com.example.core.models.AppWorkspaceMode.STUDIO_EDITING,
                                 onClick = {
+                                    showAutopilot = false
                                     activeModule = null
                                     if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
                                         currentTab = TopTab.MODULES
@@ -208,7 +213,34 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         }
 
                         val currentModule = activeModule
-                        if (currentModule != null) {
+                        if (showAutopilot) {
+                            AutopilotAndDinScreen(
+                                activeTrack = activeTrack,
+                                prefs = uiState.autopilotPrefs,
+                                steps = uiState.autopilotSteps,
+                                isRunning = uiState.activeJob.running,
+                                resumableCheckpoint = uiState.resumableCheckpoint,
+                                latestResult = uiState.latestDinResult,
+                                companionHistory = uiState.companionHistory,
+                                availability = uiState.engineAvailability,
+                                storage = viewModel.repository.storage,
+                                onUpdatePrefs = viewModel::updateAutopilotPrefs,
+                                onRunAutopilot = { t -> viewModel.runAutopilot(t) },
+                                onPauseAutopilot = viewModel::pauseAutopilot,
+                                onCancelAutopilot = viewModel::cancelAutopilot,
+                                onResumeAutopilot = viewModel::resumeAutopilot,
+                                onAskCompanion = viewModel::askCompanion,
+                                onApplyCompanionCommand = { cmd ->
+                                    viewModel.applyCompanionCommand(cmd) {
+                                        showAutopilot = false
+                                        activeModule = ModuleType.COMPARE
+                                    }
+                                },
+                                onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                onChangeTrack = { showAutopilot = false; currentTab = TopTab.LIBRARY },
+                                onBack = { showAutopilot = false }
+                            )
+                        } else if (currentModule != null) {
                             when (currentModule) {
                                 ModuleType.ANALYZE -> AnalyzeScreen(
                                     track = activeTrack,
@@ -223,7 +255,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenNextModule = openModule,
                                     playback = playback,
                                     storage = viewModel.repository.storage,
-                                    onMessage = viewModel::showMessage
+                                    onMessage = viewModel::showMessage,
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ANALYZE, activeTrack) }
                                 )
                                 ModuleType.CLEANING -> CleanScreen(
                                     track = activeTrack,
@@ -240,7 +274,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                             viewModel.runCleaning(t)
                                         }
                                     },
-                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.CLEANING, activeTrack) }
                                 )
                                 ModuleType.MASTER -> MasterScreen(
                                     track = activeTrack,
@@ -262,7 +298,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                             viewModel.runMastering(t)
                                         }
                                     },
-                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.MASTER, activeTrack) }
                                 )
                                 ModuleType.ENHANCE -> EnhanceScreen(
                                     track = activeTrack,
@@ -280,7 +318,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                             viewModel.runEnhance(t)
                                         }
                                     },
-                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ENHANCE, activeTrack) }
                                 )
                                 ModuleType.COMPARE -> CompareScreen(
                                     tracks = tracks,
@@ -301,7 +341,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onSwitchSlot = viewModel::switchCompareSlot,
                                     onBack = { activeModule = null },
                                     playback = playback,
-                                    onSeek = viewModel::seekPlayback
+                                    onSeek = viewModel::seekPlayback,
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.COMPARE, activeTrack) }
                                 )
                                 ModuleType.METADATA -> MetadataScreen(
                                     track = activeTrack,
@@ -312,7 +354,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onDraftChange = viewModel::updateMetadataDraft,
                                     onSaveCopy = viewModel::saveMetadataCopy,
                                     onBack = { activeModule = null },
-                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.METADATA, activeTrack) }
                                 )
                                 ModuleType.FINGERPRINT -> FingerprintScreen(
                                     track = activeTrack,
@@ -325,7 +369,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onClearAi = viewModel::clearAiState,
                                     onRunFingerprint = viewModel::runFingerprint,
                                     onBack = { activeModule = null },
-                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.FINGERPRINT, activeTrack) }
                                 )
                                 ModuleType.WATERMARK -> WatermarkScreen(
                                     track = activeTrack,
@@ -340,7 +386,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onEmbedLayer = viewModel::runWatermarkEmbedLayer,
                                     onDetectLayer = viewModel::runWatermarkDetectLayer,
                                     onBack = { activeModule = null },
-                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.WATERMARK, activeTrack) }
                                 )
                                 ModuleType.EXPORT -> ExportScreen(
                                     track = activeTrack,
@@ -351,7 +399,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onParamsChange = viewModel::updateExportParams,
                                     onRunExport = viewModel::runExport,
                                     onBack = { activeModule = null },
-                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    contextualAutoSuggestion = uiState.contextualAutoBanner,
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.EXPORT, activeTrack) }
                                 )
                                 ModuleType.PRESETS -> PresetsScreen(
                                     presets = presets,
@@ -380,7 +430,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onLoadSelection = viewModel::buildBatchQueueFromSelection,
                                     onRunBatch = viewModel::runBatchQueue,
                                     onCancel = viewModel::cancelActiveJob,
-                                    onBack = { activeModule = null }
+                                    onBack = { activeModule = null },
+                                    albumAutoPlan = uiState.albumAutoPlan,
+                                    onRunAlbumAuto = viewModel::runAlbumBatchAuto
                                 )
                                 ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
                                     track = activeTrack,
@@ -463,7 +515,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     track = activeTrack,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
-                                    onMessage = viewModel::showMessage
+                                    onMessage = viewModel::showMessage,
+                                    defaultProfile = artistProfiles.firstOrNull { it.isDefault } ?: artistProfiles.firstOrNull()
                                 )
                                 else -> {}
                             }
@@ -482,7 +535,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onToggleTheme = viewModel::toggleDarkTheme,
                                     onOpenLibrary = { currentTab = TopTab.LIBRARY },
                                     onOpenModule = openModule,
-                                    onOpenReports = { currentTab = TopTab.REPORTS }
+                                    onOpenReports = { currentTab = TopTab.REPORTS },
+                                    onOpenAutopilot = { showAutopilot = true }
                                 )
                                 TopTab.LIBRARY -> LibraryScreen(
                                     tracks = tracks,
@@ -532,7 +586,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 TopTab.MODULES -> ModulesHubScreen(
                                     activeTrack = activeTrack,
                                     onOpenModule = openModule,
-                                    onChangeTrack = { currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { currentTab = TopTab.LIBRARY },
+                                    onOpenAutopilot = { showAutopilot = true }
                                 )
                                 TopTab.REPORTS -> ReportsScreen(
                                     reports = reports,
@@ -540,7 +595,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     aiState = aiState,
                                     onAskAi = { q -> viewModel.askModuleAi(ModuleType.REPORTS, q) },
                                     onClearAi = viewModel::clearAiState,
-                                    onDeleteReport = viewModel::deleteReport
+                                    onDeleteReport = viewModel::deleteReport,
+                                    latestDin = uiState.latestDinResult?.din,
+                                    onOpenAutopilot = { showAutopilot = true }
                                 )
                                 TopTab.SETTINGS -> SettingsScreen(
                                     prefs = prefs,

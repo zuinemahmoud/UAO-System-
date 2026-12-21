@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.ai.AiUiState
 import com.example.core.ai.UaoAiService
 import com.example.core.audio.MediaDecoder
+import com.example.core.autopilot.*
 import com.example.core.dsp.AudioComparator
 import com.example.core.library.LibraryHealthSummary
 import com.example.core.models.*
@@ -69,6 +70,15 @@ data class UaoUiState(
     val healthSummary: LibraryHealthSummary? = null,
     val storageUsage: Map<String, Long> = emptyMap(),
     val engineAvailability: EngineAvailability = EngineAvailability(),
+    val autopilotPrefs: AutopilotPreferences = AutopilotPreferences(),
+    val autopilotSteps: List<AutopilotPlanStep> = emptyList(),
+    val autopilotControl: PauseControlState = PauseControlState.RUNNING,
+    val resumableCheckpoint: AutopilotCheckpoint? = null,
+    val latestDinResult: AutopilotExecutionResult? = null,
+    val dinHistory: List<DinReport> = emptyList(),
+    val companionHistory: List<CompanionResponse> = emptyList(),
+    val contextualAutoBanner: ContextualAutoSuggestion? = null,
+    val albumAutoPlan: AlbumBatchAutoPlan? = null,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -122,6 +132,9 @@ class UaoViewModel(
                 if (cp.items.any { it.status == BatchItemStatus.PENDING || it.status == BatchItemStatus.RUNNING }) {
                     _uiState.update { it.copy(batchModule = cp.module, batchQueue = cp.items) }
                 }
+            }
+            AutopilotJobStore.loadCheckpoint(repository.storage.tempDir)?.let { apCp ->
+                _uiState.update { it.copy(resumableCheckpoint = apCp) }
             }
             refreshStorageUsage()
         }
@@ -1199,6 +1212,262 @@ class UaoViewModel(
                 refreshStorageUsage()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    // --- V5.0 Intelligent Audio Autopilot, Contextual Auto & AI Companion ---
+    private var autopilotControlRef = PauseControlState.RUNNING
+
+    fun updateAutopilotPrefs(prefs: AutopilotPreferences) {
+        _uiState.update { it.copy(autopilotPrefs = prefs) }
+    }
+
+    fun pauseAutopilot() {
+        autopilotControlRef = PauseControlState.PAUSED
+        _uiState.update { it.copy(autopilotControl = PauseControlState.PAUSED, snackbarMessage = "Pause requested — saving checkpoint after current stage…") }
+    }
+
+    fun cancelAutopilot() {
+        autopilotControlRef = PauseControlState.CANCELED
+        cancelActiveJob()
+        _uiState.update { it.copy(autopilotControl = PauseControlState.CANCELED) }
+    }
+
+    fun resumeAutopilot() {
+        val cp = _uiState.value.resumableCheckpoint ?: AutopilotJobStore.loadCheckpoint(repository.storage.tempDir)
+        if (cp == null) {
+            _uiState.update { it.copy(errorMessage = "No interrupted Autopilot checkpoint found.") }
+            return
+        }
+        val track = tracks.value.firstOrNull { it.id == cp.trackId } ?: selectedTrack()
+        if (track == null) {
+            _uiState.update { it.copy(errorMessage = "Original track for checkpoint (${cp.trackName}) is missing from Library.") }
+            return
+        }
+        val goal = AutopilotGoal.entries.firstOrNull { it.id == cp.goalId } ?: _uiState.value.autopilotPrefs.goal
+        val prefs = _uiState.value.autopilotPrefs.copy(level = cp.automationLevel, goal = goal)
+        runAutopilot(track, overridePrefs = prefs, resumeCheckpoint = cp)
+    }
+
+    fun runAutopilot(
+        track: AudioTrackItem,
+        overridePrefs: AutopilotPreferences? = null,
+        resumeCheckpoint: AutopilotCheckpoint? = null,
+        albumTargetLufs: Float? = null
+    ) {
+        val prefs = overridePrefs ?: _uiState.value.autopilotPrefs
+        autopilotControlRef = PauseControlState.RUNNING
+        _uiState.update {
+            it.copy(
+                autopilotPrefs = prefs,
+                autopilotControl = PauseControlState.RUNNING,
+                autopilotSteps = emptyList()
+            )
+        }
+        runManagedJob("UAO Autopilot V5 (${prefs.goal.label})") {
+            val result = AutopilotOrchestrator.runTrackAutopilot(
+                repository = repository,
+                track = track,
+                prefs = prefs,
+                allTracks = tracks.value,
+                existingMetadata = _uiState.value.metadataDraft,
+                hasExistingCover = _uiState.value.metadataDraft.artworkUri.isNotBlank(),
+                availability = _uiState.value.engineAvailability,
+                lowRamMode = preferences.value.lowRamMode,
+                albumTargetLufs = albumTargetLufs,
+                resumeCheckpoint = resumeCheckpoint,
+                controlState = {
+                    if (cancelFlag.get()) PauseControlState.CANCELED else autopilotControlRef
+                },
+                onStepUpdate = { steps, progress, stage ->
+                    setProgress(progress, stage)
+                    _uiState.update { st -> st.copy(autopilotSteps = steps) }
+                }
+            )
+            val updatedCheckpoint = AutopilotJobStore.loadCheckpoint(repository.storage.tempDir)
+            _uiState.update {
+                it.copy(
+                    latestDinResult = result,
+                    dinHistory = (listOf(result.din) + it.dinHistory).take(25),
+                    autopilotSteps = result.plan.steps,
+                    resumableCheckpoint = updatedCheckpoint,
+                    latestAnalysis = result.din.afterMetrics ?: result.din.beforeMetrics,
+                    snackbarMessage = when (result.din.finalStatus) {
+                        "COMPLETED_NO_OP" -> "Autopilot: Track clean — no processing needed (source preserved)."
+                        "PAUSED" -> "Autopilot paused safely with checkpoint."
+                        "NEEDS_VALIDATION" -> "Autopilot finished with validation warning — check DIN."
+                        else -> "Autopilot ${result.din.finalStatus}: DIN ready."
+                    }
+                )
+            }
+        }
+    }
+
+    fun askCompanion(query: String) {
+        if (query.isBlank()) return
+        val cp = _uiState.value.resumableCheckpoint ?: AutopilotJobStore.loadCheckpoint(repository.storage.tempDir)
+        val resp = UaoAiCompanionEngine.parseAndRespond(
+            rawQuery = query,
+            activeTrack = selectedTrack(),
+            latestDin = _uiState.value.latestDinResult?.din,
+            hasResumableCheckpoint = cp != null
+        )
+        _uiState.update {
+            it.copy(
+                companionHistory = (it.companionHistory + resp).takeLast(12),
+                resumableCheckpoint = cp
+            )
+        }
+    }
+
+    fun applyCompanionCommand(
+        command: CompanionCommand,
+        onNavigateCompare: () -> Unit = {}
+    ) {
+        val track = selectedTrack()
+        when {
+            command.resumeJob -> resumeAutopilot()
+            command.openCompare -> {
+                val outTrack = _uiState.value.latestDinResult?.finalOutputTrack
+                if (track != null && outTrack != null) {
+                    _uiState.update { it.copy(compareTrackAId = track.id, compareTrackBId = outTrack.id, loudnessMatchAb = true) }
+                }
+                onNavigateCompare()
+            }
+            command.runAlbumBatch -> runAlbumBatchAuto()
+            command.autopilotPrefs != null -> {
+                if (track == null) {
+                    _uiState.update { it.copy(errorMessage = "Select or import an audio track in Library first.") }
+                } else {
+                    runAutopilot(track, overridePrefs = command.autopilotPrefs)
+                }
+            }
+        }
+    }
+
+    fun clearContextualAutoBanner() = _uiState.update { it.copy(contextualAutoBanner = null) }
+
+    fun runContextualAutoForModule(module: ModuleType, track: AudioTrackItem?) {
+        if (module == ModuleType.BATCH) {
+            runAlbumBatchAuto()
+            return
+        }
+        if (module == ModuleType.COMPARE) {
+            val cmp = _uiState.value.compareResult
+            if (cmp != null) {
+                val s = ContextualAutoEngine.suggestForCompare(cmp)
+                _uiState.update { it.copy(contextualAutoBanner = s, snackbarMessage = s.rationale) }
+            } else {
+                runCompare()
+            }
+            return
+        }
+        if (track == null) {
+            _uiState.update { it.copy(errorMessage = "Select or import a track first.") }
+            return
+        }
+        runManagedJob("Auto · ${module.shortTitle}") {
+            setProgress(0.2f, "Analyzing ${track.displayName} for ${module.shortTitle}…")
+            val analysis = if (_uiState.value.latestAnalysis?.filePath == track.filePath) {
+                _uiState.value.latestAnalysis!!
+            } else {
+                repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+            }
+            val defaultProfile = artistProfiles.value.firstOrNull { it.isDefault } ?: artistProfiles.value.firstOrNull()
+            val suggestion = when (module) {
+                ModuleType.ANALYZE -> ContextualAutoEngine.suggestForAnalyze(track, analysis)
+                ModuleType.CLEANING -> ContextualAutoEngine.suggestForCleaning(track, analysis)
+                ModuleType.ENHANCE -> ContextualAutoEngine.suggestForEnhance(track, analysis)
+                ModuleType.MASTER -> ContextualAutoEngine.suggestForMastering(track, analysis)
+                ModuleType.METADATA -> ContextualAutoEngine.suggestForMetadata(track, _uiState.value.metadataDraft, defaultProfile)
+                ModuleType.WATERMARK -> ContextualAutoEngine.suggestForWatermark(analysis, _uiState.value.exportParams.format)
+                ModuleType.EXPORT -> ContextualAutoEngine.suggestForConvertOrExport(track)
+                ModuleType.FINGERPRINT -> {
+                    val (fp, fpFile) = repository.generateFingerprint(track, isCancelled = { cancelFlag.get() })
+                    val dupes = tracks.value.filter { it.id != track.id && it.sha256 == track.sha256 }
+                    _uiState.update { it.copy(latestFingerprint = fp, latestFingerprintFile = fpFile.absolutePath) }
+                    ContextualAutoSuggestion(
+                        module = ModuleType.FINGERPRINT,
+                        title = "Auto Fingerprint Complete (${fp.compactCode})",
+                        rationale = if (dupes.isEmpty()) "Signature saved (${fp.peakCount} peaks); no SHA-256 duplicates in library."
+                        else "Duplicate(s) detected: ${dupes.joinToString { d -> d.displayName }}",
+                        shouldProcess = true
+                    )
+                }
+                else -> ContextualAutoEngine.suggestForAnalyze(track, analysis)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    latestAnalysis = analysis,
+                    contextualAutoBanner = suggestion,
+                    cleanParams = suggestion.cleanParams ?: state.cleanParams,
+                    enhanceParams = suggestion.enhanceParams ?: state.enhanceParams,
+                    masterParams = suggestion.masterParams ?: state.masterParams,
+                    exportParams = suggestion.exportParams ?: state.exportParams,
+                    metadataDraft = suggestion.metadataDraft ?: state.metadataDraft,
+                    watermarkStrength = suggestion.watermarkStrength ?: state.watermarkStrength,
+                    snackbarMessage = suggestion.title
+                )
+            }
+        }
+    }
+
+    fun runAlbumBatchAuto() {
+        val ids = _uiState.value.selectedMultiIds
+        val targetTracks = if (ids.isNotEmpty()) tracks.value.filter { it.id in ids } else tracks.value
+        if (targetTracks.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Import or select tracks in Library first.") }
+            return
+        }
+        runManagedJob("Album Batch Auto") {
+            setProgress(0.15f, "Scanning ${targetTracks.size} track(s) for album coherence…")
+            val plan = withContext(Dispatchers.IO) {
+                ContextualAutoEngine.planAlbumBatchAuto(targetTracks)
+            }
+            val queue = plan.items.map { item ->
+                BatchQueueItem(
+                    trackId = item.track.id,
+                    displayName = item.track.displayName,
+                    status = if (item.isCleanNoOp) BatchItemStatus.COMPLETED else BatchItemStatus.PENDING,
+                    progress = if (item.isCleanNoOp) 1f else 0f,
+                    message = item.summary
+                )
+            }.toMutableList()
+            _uiState.update {
+                it.copy(
+                    albumAutoPlan = plan,
+                    batchQueue = queue.toList(),
+                    snackbarMessage = plan.summary
+                )
+            }
+            var ok = 0
+            for (i in queue.indices) {
+                if (cancelFlag.get()) break
+                val itemPlan = plan.items[i]
+                if (itemPlan.isCleanNoOp) continue
+                queue[i] = queue[i].copy(status = BatchItemStatus.RUNNING, progress = 0.2f, message = "Autopilot executing…")
+                _uiState.update { it.copy(batchQueue = queue.toList()) }
+                setProgress(0.25f + (i.toFloat() / queue.size.coerceAtLeast(1)) * 0.7f, "Album track ${i + 1}/${queue.size}: ${itemPlan.track.displayName}")
+                val res = AutopilotOrchestrator.runTrackAutopilot(
+                    repository = repository,
+                    track = itemPlan.track,
+                    prefs = _uiState.value.autopilotPrefs.copy(goal = AutopilotGoal.ALBUM_PREPARE),
+                    allTracks = tracks.value,
+                    availability = _uiState.value.engineAvailability,
+                    lowRamMode = preferences.value.lowRamMode,
+                    albumTargetLufs = plan.targetAlbumLufs,
+                    controlState = { if (cancelFlag.get()) PauseControlState.CANCELED else PauseControlState.RUNNING }
+                )
+                ok++
+                queue[i] = queue[i].copy(
+                    status = BatchItemStatus.COMPLETED,
+                    progress = 1f,
+                    outputPath = res.finalOutputTrack?.filePath,
+                    message = "DIN ${res.din.finalStatus} (${res.din.executedSteps.size} ran, ${res.din.skippedSteps.size} skipped)"
+                )
+                _uiState.update { it.copy(batchQueue = queue.toList(), latestDinResult = res) }
+            }
+            _uiState.update { it.copy(snackbarMessage = "Album Auto done: $ok processed, ${plan.skippedCleanCount} clean track(s) skipped.") }
         }
     }
 

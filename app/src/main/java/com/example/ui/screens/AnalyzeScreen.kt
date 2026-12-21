@@ -50,7 +50,9 @@ fun AnalyzeScreen(
     onOpenNextModule: (ModuleType) -> Unit,
     playback: PlaybackState = PlaybackState(),
     storage: UaoStorageManager? = null,
-    onMessage: (String) -> Unit = {}
+    onMessage: (String) -> Unit = {},
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val txtExporter = rememberLauncherForActivityResult(
@@ -94,6 +96,13 @@ fun AnalyzeScreen(
         ) {
             item {
                 ActiveTrackBanner(track = track, onChangeTrack = onChangeTrack)
+            }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Analyze",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.ANALYZE },
+                    onRunAuto = onContextualAuto
+                )
             }
 
             item {

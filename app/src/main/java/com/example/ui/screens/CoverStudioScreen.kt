@@ -58,7 +58,8 @@ fun CoverStudioScreen(
     track: AudioTrackItem?,
     storage: UaoStorageManager,
     onBack: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    defaultProfile: com.example.core.models.ArtistProfile? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -210,6 +211,20 @@ fun CoverStudioScreen(
                         Text(if (exporting) "Exporting…" else "Export 1080px")
                     }
                 }
+            }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Cover Studio",
+                    onRunAuto = {
+                        val (t, a, s) = com.example.core.autopilot.ContextualAutoEngine.suggestCoverFields(
+                            track, title, artist, defaultProfile
+                        )
+                        title = t
+                        artist = a
+                        subtitle = s
+                        onMessage("Auto typography proposed (existing artwork preserved untouched)")
+                    }
+                )
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

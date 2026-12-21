@@ -45,7 +45,9 @@ fun ExportScreen(
     onParamsChange: (ExportParams) -> Unit,
     onRunExport: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "09 · Export / Convert", subtitle = "REAL WAV & MEDIACODEC AAC + POST-EXPORT VERIFY", onBack = onBack)
@@ -55,6 +57,13 @@ fun ExportScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Convert & Export",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.EXPORT },
+                    onRunAuto = onContextualAuto
+                )
+            }
             item {
                 Text("OUTPUT FORMAT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
@@ -242,7 +251,9 @@ fun BatchScreen(
     onLoadSelection: () -> Unit,
     onRunBatch: () -> Unit,
     onCancel: () -> Unit,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    albumAutoPlan: com.example.core.autopilot.AlbumBatchAutoPlan? = null,
+    onRunAlbumAuto: () -> Unit = {}
 ) {
     val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
     Column(modifier = Modifier.fillMaxSize()) {
@@ -252,6 +263,20 @@ fun BatchScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Album Batch Auto",
+                    suggestion = albumAutoPlan?.let {
+                        com.example.core.autopilot.ContextualAutoSuggestion(
+                            module = ModuleType.BATCH,
+                            title = "Album Coherence (${"%.1f".format(it.targetAlbumLufs)} LUFS · ${it.skippedCleanCount} skipped)",
+                            rationale = it.summary,
+                            shouldProcess = it.trackCount > it.skippedCleanCount
+                        )
+                    },
+                    onRunAuto = onRunAlbumAuto
+                )
+            }
             // Automated Pipeline runner card
             item {
                 Surface(
@@ -493,7 +518,9 @@ fun ReportsScreen(
     aiState: AiUiState,
     onAskAi: (String) -> Unit,
     onClearAi: () -> Unit,
-    onDeleteReport: (Long) -> Unit
+    onDeleteReport: (Long) -> Unit,
+    latestDin: com.example.core.autopilot.DinReport? = null,
+    onOpenAutopilot: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var viewedReport by remember { mutableStateOf<OperationReportEntity?>(null) }
@@ -506,6 +533,24 @@ fun ReportsScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (latestDin != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                            .clickable { onOpenAutopilot() }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("LATEST DIN · ${latestDin.dinId} (${latestDin.finalStatus})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("${latestDin.sourceFileName} · ${latestDin.executedSteps.size} executed, ${latestDin.skippedSteps.size} skipped", style = MaterialTheme.typography.bodySmall)
+                            Text("Tap to inspect DIN Summary, Technical Dossier & PDF", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                }
+            }
             if (reports.isEmpty()) {
                 item {
                     EmptyStatePanel(

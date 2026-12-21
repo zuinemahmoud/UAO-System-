@@ -56,7 +56,9 @@ fun CompareScreen(
     onSwitchSlot: (String, AudioTrackItem) -> Unit,
     onBack: () -> Unit,
     playback: PlaybackState = PlaybackState(),
-    onSeek: (Int) -> Unit = {}
+    onSeek: (Int) -> Unit = {},
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val trackA = tracks.firstOrNull { it.id == selectedAId } ?: tracks.firstOrNull()
     val trackB = tracks.firstOrNull { it.id == selectedBId } ?: tracks.getOrNull(1)
@@ -69,6 +71,13 @@ fun CompareScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Compare A/B/C",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.COMPARE },
+                    onRunAuto = onContextualAuto
+                )
+            }
             item { TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA) }
             item { TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB) }
             item {
@@ -266,7 +275,9 @@ fun MetadataScreen(
     onDraftChange: (MetadataDraft) -> Unit,
     onSaveCopy: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val photoPicker = rememberLauncherForActivityResult(
@@ -302,6 +313,13 @@ fun MetadataScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Metadata",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.METADATA },
+                    onRunAuto = onContextualAuto
+                )
+            }
             artworkBitmap?.let { bmp ->
                 item {
                     Image(
@@ -398,7 +416,9 @@ fun FingerprintScreen(
     onClearAi: () -> Unit,
     onRunFingerprint: (AudioTrackItem) -> Unit,
     onBack: () -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val exactDuplicates = remember(track, allTracks) {
@@ -413,6 +433,13 @@ fun FingerprintScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Fingerprint",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.FINGERPRINT },
+                    onRunAuto = onContextualAuto
+                )
+            }
             if (exactDuplicates.isNotEmpty()) {
                 item {
                     Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -503,7 +530,9 @@ fun WatermarkScreen(
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onEmbedLayer: (AudioTrackItem, WatermarkLayer, String, Double) -> Unit = { t, _, p, s -> onEmbed(t, p, s) },
-    onDetectLayer: (AudioTrackItem, WatermarkLayer, String) -> Unit = { t, _, p -> onDetect(t, p) }
+    onDetectLayer: (AudioTrackItem, WatermarkLayer, String) -> Unit = { t, _, p -> onDetect(t, p) },
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     var payload by remember { mutableStateOf("UAO-OWNER-2026") }
     var selectedLayer by remember { mutableStateOf(WatermarkLayer.C_DIGITAL) }
@@ -516,6 +545,13 @@ fun WatermarkScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Watermark",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.WATERMARK },
+                    onRunAuto = onContextualAuto
+                )
+            }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("WATERMARK LAYER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)

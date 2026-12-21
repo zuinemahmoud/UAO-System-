@@ -35,7 +35,9 @@ fun CleanScreen(
     onChangeTrack: () -> Unit,
     onParamsChange: (CleanParams) -> Unit,
     onPreviewAndRun: (AudioTrackItem) -> Unit,
-    onPlayOutput: (String, String) -> Unit
+    onPlayOutput: (String, String) -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
@@ -46,6 +48,13 @@ fun CleanScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Cleaning",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.CLEANING },
+                    onRunAuto = onContextualAuto
+                )
+            }
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -167,7 +176,9 @@ fun MasterScreen(
     onChangeTrack: () -> Unit,
     onParamsChange: (MasterParams) -> Unit,
     onPreviewAndRun: (AudioTrackItem) -> Unit,
-    onPlayOutput: (String, String) -> Unit
+    onPlayOutput: (String, String) -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     var refExpanded by remember { mutableStateOf(false) }
     val isExpert = isExpertExperience()
@@ -180,6 +191,13 @@ fun MasterScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Master V9",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.MASTER },
+                    onRunAuto = onContextualAuto
+                )
+            }
             // Mastering Engine Selector: Universal UAO-V9 Pro vs Optional Protected MFTH Studio Chain
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -483,7 +501,9 @@ fun EnhanceScreen(
     onChangeTrack: () -> Unit,
     onParamsChange: (EnhanceParams) -> Unit,
     onPreviewAndRun: (AudioTrackItem) -> Unit,
-    onPlayOutput: (String, String) -> Unit
+    onPlayOutput: (String, String) -> Unit,
+    contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
+    onContextualAuto: () -> Unit = {}
 ) {
     val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
@@ -494,6 +514,13 @@ fun EnhanceScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Enhance",
+                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.ENHANCE },
+                    onRunAuto = onContextualAuto
+                )
+            }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("GENRE / SOUND PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
