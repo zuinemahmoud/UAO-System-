@@ -184,20 +184,46 @@ data class EnhanceParams(
     val limiterCeilingDb: Float = -1.0f
 )
 
-enum class ExportFormat(val label: String, val extension: String, val supportedNatively: Boolean, val note: String) {
-    WAV_16("WAV 16-bit PCM", "wav", true, "Lossless PCM (universal)"),
-    WAV_24("WAV 24-bit PCM", "wav", true, "Studio master PCM"),
-    AAC_M4A("AAC (.m4a)", "m4a", true, "Android MediaCodec hardware/SW"),
-    FLAC("FLAC (optional)", "flac", false, "Requires FFmpeg/libFLAC native bundle"),
-    MP3("MP3 (optional)", "mp3", false, "Requires LAME/FFmpeg native bundle")
+/**
+ * Four real export quality tiers mapped to genuine codec parameters (V4.4 Rule C).
+ * Lossless PCM never promises higher audio resolution from compression.
+ */
+enum class ExportQualityLevel(
+    val label: String,
+    val aacBitrateKbps: Int,
+    val wavBitDepthHint: Int,
+    val note: String
+) {
+    NORMAL("Normal", 128, 16, "AAC 128 kbps · WAV 16-bit PCM"),
+    HIGH("High", 192, 16, "AAC 192 kbps · WAV 16-bit PCM"),
+    VERY_HIGH("Very High", 256, 24, "AAC 256 kbps · WAV 24-bit PCM"),
+    MAXIMUM("Maximum", 320, 24, "AAC 320 kbps · WAV 24-bit PCM")
+}
+
+enum class ExportFormat(
+    val label: String,
+    val extension: String,
+    val supportedNatively: Boolean,
+    val lossless: Boolean,
+    val note: String
+) {
+    WAV_16("WAV 16-bit PCM", "wav", true, true, "Lossless PCM (universal, source rate preserved)"),
+    WAV_24("WAV 24-bit PCM", "wav", true, true, "Lossless studio PCM (source rate preserved)"),
+    AAC_M4A("AAC (.m4a)", "m4a", true, false, "Android MediaCodec AAC-LC (lossy)"),
+    FLAC("FLAC (optional)", "flac", false, true, "Requires libFLAC BSD-3 native module (not bundled)"),
+    MP3("MP3 (optional)", "mp3", false, false, "Requires LAME LGPL native module (not bundled)"),
+    OGG_VORBIS("OGG Vorbis (optional)", "ogg", false, false, "Requires libvorbis BSD-3 native module (not bundled)"),
+    OPUS("Opus (optional)", "opus", false, false, "Requires libopus BSD-3 native module (not bundled)")
 }
 
 data class ExportParams(
     val format: ExportFormat = ExportFormat.WAV_24,
+    val qualityLevel: ExportQualityLevel = ExportQualityLevel.VERY_HIGH,
+    val preserveSourceSampleRate: Boolean = true,
     val sampleRate: Int = 44100,
     val channels: Int = 2, // 1 = mono, 2 = stereo
-    val bitrateKbps: Int = 256, // AAC
-    val dither: Boolean = true,
+    val bitrateKbps: Int = 256, // AAC real target bitrate
+    val dither: Boolean = true, // Applied strictly when reducing bit depth to 16-bit PCM
     val verifyAfterExport: Boolean = true
 )
 

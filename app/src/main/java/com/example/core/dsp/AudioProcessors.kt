@@ -294,9 +294,12 @@ object AudioWatermarker {
 }
 
 /**
- * Module 9 — EXPORT / CONVERSION
- * Real streaming WAV (16/24-bit, mono/stereo, linear resampling) & Android MediaCodec AAC-M4A.
- * Always verifies the output file container after writing.
+ * Module 9 — EXPORT / CONVERSION (V4.4 High-Quality Pipeline)
+ * - Preserves source sample rate by default (never silently upsamples 44.1 kHz -> 96/192 kHz).
+ * - Bit-perfect byte-for-byte WAV passthrough when format/rate/channels/depth match the source.
+ * - Single final quantization with TPDF dithering STRICTLY on reduction to 16-bit PCM.
+ * - Non-dithered intermediate WAV (24-bit when source > 16-bit) before MediaCodec AAC encode.
+ * - Band-limited windowed Hann-sinc anti-aliasing resampler whenever sample rate conversion is needed.
  */
 object AudioConverter {
 
@@ -312,70 +315,160 @@ object AudioConverter {
             throw UnsupportedOperationException("${params.format.label} requires an optional external encoder (${params.format.note}).")
         }
 
-        val targetWav = if (params.format == ExportFormat.AAC_M4A) {
-            tempWavForAac ?: throw IllegalStateException("Temp WAV required for AAC encoding")
-        } else outputFile
-
         val header = WavCodec.readHeader(inputWav)
         val inSr = header.sampleRate
         val inCh = header.channels
-        val outSr = params.sampleRate.coerceIn(16000, 96000)
+        val inBits = header.bitsPerSample
+        val outSr = if (params.preserveSourceSampleRate) inSr else params.sampleRate.coerceIn(16000, 96000)
         val outCh = params.channels.coerceIn(1, 2)
-        val outBits = if (params.format == ExportFormat.WAV_24) 24 else 16
-        val ratio = inSr.toDouble() / outSr.toDouble()
-        val totalFrames = header.totalFrames.coerceAtLeast(1L)
+        val isAac = params.format == ExportFormat.AAC_M4A
+        val outBits = when {
+            isAac -> if (inBits > 16) 24 else 16 // Clean non-dithered temp WAV for lossy AAC encode
+            params.format == ExportFormat.WAV_24 -> 24
+            else -> 16
+        }
+        val effectiveAacBitrate = params.bitrateKbps.coerceIn(64, 320)
 
-        // Streaming linear resampler & channel matrix
-        var carryFrame = DoubleArray(inCh)
-        var hasCarry = false
-        var posInChunk = 0.0
-        val outBuf = DoubleArray(2048 * outCh)
-        var outFill = 0
+        // Rule A (V4.4): True bit-perfect passthrough when no transformation is needed.
+        val isUntransformedWav = !isAac &&
+            header.audioFormat == 1 &&
+            outSr == inSr &&
+            outCh == inCh &&
+            outBits == inBits
 
-        WavCodec.StreamingWavWriter(targetWav, outSr, outCh, outBits, dither = params.dither && outBits == 16).use { writer ->
-            WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, data, framesRead, framesOffset ->
-                if (isCancelled()) throw InterruptedException("Export canceled")
-                while (posInChunk < framesRead - 1) {
-                    val idx0 = posInChunk.toInt()
-                    val frac = posInChunk - idx0
-                    val s0L = if (idx0 < 0 && hasCarry) carryFrame[0] else data[idx0.coerceAtLeast(0) * inCh]
-                    val s1L = data[(idx0 + 1).coerceIn(0, framesRead - 1) * inCh]
-                    val l = s0L + (s1L - s0L) * frac
-
-                    val r = if (inCh >= 2) {
-                        val s0R = if (idx0 < 0 && hasCarry) carryFrame[1] else data[idx0.coerceAtLeast(0) * inCh + 1]
-                        val s1R = data[(idx0 + 1).coerceIn(0, framesRead - 1) * inCh + 1]
-                        s0R + (s1R - s0R) * frac
-                    } else l
-
-                    if (outCh == 1) {
-                        outBuf[outFill] = ((l + r) * 0.5).coerceIn(-1.0, 1.0)
-                    } else {
-                        outBuf[outFill * 2] = l.coerceIn(-1.0, 1.0)
-                        outBuf[outFill * 2 + 1] = r.coerceIn(-1.0, 1.0)
-                    }
-                    outFill++
-                    if (outFill >= 2048) {
-                        writer.writeInterleaved(outBuf, outFill)
-                        outFill = 0
-                    }
-                    posInChunk += ratio
-                }
-                for (c in 0 until inCh) carryFrame[c] = data[(framesRead - 1) * inCh + c]
-                hasCarry = true
-                posInChunk -= framesRead
-                val scale = if (params.format == ExportFormat.AAC_M4A) 0.45f else 0.95f
-                onProgress(scale * (framesOffset + framesRead).toFloat() / totalFrames.toFloat())
-                true
-            }
-            if (outFill > 0) writer.writeInterleaved(outBuf, outFill)
+        if (isUntransformedWav) {
+            WavCodec.copyWavBitPerfect(
+                inputWav = inputWav,
+                outputWav = outputFile,
+                isCancelled = isCancelled,
+                onProgress = { p -> onProgress(p * 0.95f) }
+            )
+            val verified = MediaDecoder.probe(outputFile)
+            onProgress(1f)
+            return "Bit-perfect ${verified.format} · ${outBits}-bit · ${verified.sampleRate} Hz · ${verified.channels}ch · ${verified.durationMs} ms"
         }
 
-        if (params.format == ExportFormat.AAC_M4A) {
+        val targetWav = if (isAac) {
+            tempWavForAac ?: throw IllegalStateException("Temp WAV required for AAC encoding")
+        } else outputFile
+
+        // Rule A (V4.4): Apply TPDF dither STRICTLY when reducing bit depth to 16-bit PCM.
+        val applyTpdf = !isAac && outBits == 16 && inBits > 16 && params.dither
+
+        if (outSr == inSr) {
+            // Exact sample-rate path (no resampling, channel matrix only if needed + single quantization)
+            val totalFrames = header.totalFrames.coerceAtLeast(1L)
+            val outBuf = DoubleArray(2048 * outCh)
+            WavCodec.StreamingWavWriter(targetWav, outSr, outCh, outBits, dither = applyTpdf).use { writer ->
+                WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, data, framesRead, framesOffset ->
+                    if (isCancelled()) throw InterruptedException("Export canceled")
+                    for (f in 0 until framesRead) {
+                        val baseIn = f * inCh
+                        val l = data[baseIn]
+                        val r = if (inCh >= 2) data[baseIn + 1] else l
+                        if (outCh == 1) {
+                            outBuf[f] = ((l + r) * 0.5).coerceIn(-1.0, 1.0)
+                        } else {
+                            outBuf[f * 2] = l.coerceIn(-1.0, 1.0)
+                            outBuf[f * 2 + 1] = r.coerceIn(-1.0, 1.0)
+                        }
+                    }
+                    writer.writeInterleaved(outBuf, framesRead)
+                    val scale = if (isAac) 0.45f else 0.95f
+                    onProgress(scale * (framesOffset + framesRead).toFloat() / totalFrames.toFloat())
+                    true
+                }
+            }
+        } else {
+            // Rule E (V4.4): Windowed Hann-sinc anti-aliasing resampler (offline quality)
+            val stepRatio = inSr.toDouble() / outSr.toDouble()
+            val outFrames = kotlin.math.ceil(header.totalFrames.toDouble() / stepRatio).toLong().coerceAtLeast(1L)
+            val lastFrame = (header.totalFrames - 1L).coerceAtLeast(0L)
+            val halfTaps = if (stepRatio > 1.02) kotlin.math.min(20, kotlin.math.max(10, kotlin.math.ceil(5.0 * stepRatio).toInt())) else 8
+            val cutoff = if (stepRatio > 1.02) (0.90 / stepRatio) else 1.0
+            val span = halfTaps.toDouble()
+
+            val windowFrames = 4096
+            val rawBuf = ByteArray(windowFrames * header.blockAlign)
+            val sampleBuf = DoubleArray(windowFrames * inCh)
+            var winStart = -1L
+            var winValid = 0
+
+            java.io.RandomAccessFile(inputWav, "r").use { raf ->
+                fun ensureWindow(lo: Long, hi: Long): Boolean {
+                    if (winStart >= 0L && lo >= winStart && hi < winStart + winValid) return true
+                    val newStart = lo.coerceIn(0L, lastFrame)
+                    val toRead = kotlin.math.min(windowFrames.toLong(), header.totalFrames - newStart).toInt().coerceAtLeast(0)
+                    if (toRead <= 0) return false
+                    raf.seek(header.dataOffset + newStart * header.blockAlign)
+                    val bytesToRead = toRead * header.blockAlign
+                    val gotBytes = raf.read(rawBuf, 0, bytesToRead)
+                    if (gotBytes <= 0) return false
+                    val framesGot = gotBytes / header.blockAlign
+                    decodeRawChunk(rawBuf, framesGot * inCh, header, sampleBuf)
+                    winStart = newStart
+                    winValid = framesGot
+                    return framesGot > 0
+                }
+
+                val outBuf = DoubleArray(2048 * outCh)
+                var outFill = 0
+                WavCodec.StreamingWavWriter(targetWav, outSr, outCh, outBits, dither = applyTpdf).use { writer ->
+                    val scale = if (isAac) 0.45f else 0.95f
+                    for (outIdx in 0L until outFrames) {
+                        if ((outIdx and 1023L) == 0L) {
+                            if (isCancelled()) throw InterruptedException("Export canceled")
+                            onProgress(scale * (outIdx.toFloat() / outFrames.toFloat()))
+                        }
+                        val srcPos = outIdx.toDouble() * stepRatio
+                        val center = kotlin.math.floor(srcPos).toLong()
+                        val lo = (center - halfTaps + 1L).coerceAtLeast(0L)
+                        val hi = (center + halfTaps).coerceAtMost(lastFrame)
+                        if (!ensureWindow(lo, hi)) break
+
+                        var sumL = 0.0
+                        var sumR = 0.0
+                        var wSum = 0.0
+                        for (k in lo..hi) {
+                            val dx = srcPos - k.toDouble()
+                            val sincArg = dx * cutoff
+                            val sinc = if (kotlin.math.abs(sincArg) < 1e-7) 1.0 else kotlin.math.sin(kotlin.math.PI * sincArg) / (kotlin.math.PI * sincArg)
+                            val normWin = (dx / span).coerceIn(-1.0, 1.0)
+                            val hann = 0.5 * (1.0 + kotlin.math.cos(kotlin.math.PI * normWin))
+                            val w = sinc * hann
+                            val rIdx = (k - winStart).toInt().coerceIn(0, (winValid - 1).coerceAtLeast(0))
+                            val sL = sampleBuf[rIdx * inCh]
+                            val sR = if (inCh >= 2) sampleBuf[rIdx * inCh + 1] else sL
+                            sumL += sL * w
+                            sumR += sR * w
+                            wSum += w
+                        }
+                        val inv = if (kotlin.math.abs(wSum) > 1e-9) 1.0 / wSum else 0.0
+                        val l = (sumL * inv).coerceIn(-1.0, 1.0)
+                        val r = (sumR * inv).coerceIn(-1.0, 1.0)
+
+                        if (outCh == 1) {
+                            outBuf[outFill] = ((l + r) * 0.5).coerceIn(-1.0, 1.0)
+                        } else {
+                            outBuf[outFill * 2] = l
+                            outBuf[outFill * 2 + 1] = r
+                        }
+                        outFill++
+                        if (outFill >= 2048) {
+                            writer.writeInterleaved(outBuf, outFill)
+                            outFill = 0
+                        }
+                    }
+                    if (outFill > 0) writer.writeInterleaved(outBuf, outFill)
+                }
+            }
+        }
+
+        if (isAac) {
             MediaDecoder.encodeWavToAacM4a(
                 wavFile = targetWav,
                 targetM4a = outputFile,
-                bitrateKbps = params.bitrateKbps,
+                bitrateKbps = effectiveAacBitrate,
                 isCancelled = isCancelled,
                 onProgress = { p -> onProgress(0.45f + 0.50f * p) }
             )
@@ -383,8 +476,60 @@ object AudioConverter {
 
         // Verify actual output container
         val verified = MediaDecoder.probe(outputFile)
+        val ditherNote = if (applyTpdf) " · TPDF 16-bit" else ""
+        val srcNote = if (outSr != inSr) " · Hann-sinc SRC" else " · source SR preserved"
         onProgress(1f)
-        return "Verified ${verified.format} · ${verified.codec} · ${verified.sampleRate} Hz · ${verified.channels}ch · ${verified.durationMs} ms"
+        return "Verified ${verified.format} · ${verified.codec} · ${verified.sampleRate} Hz · ${verified.channels}ch · ${verified.durationMs} ms$srcNote$ditherNote"
+    }
+
+    private fun decodeRawChunk(src: ByteArray, sampleCount: Int, header: WavCodec.WavHeader, dst: DoubleArray) {
+        when {
+            header.audioFormat == 3 && header.bitsPerSample == 32 -> {
+                var off = 0
+                for (i in 0 until sampleCount) {
+                    val bits = (src[off].toInt() and 0xFF) or
+                        ((src[off + 1].toInt() and 0xFF) shl 8) or
+                        ((src[off + 2].toInt() and 0xFF) shl 16) or
+                        ((src[off + 3].toInt() and 0xFF) shl 24)
+                    val v = java.lang.Float.intBitsToFloat(bits).toDouble()
+                    dst[i] = if (v.isFinite()) v else 0.0
+                    off += 4
+                }
+            }
+            header.bitsPerSample == 8 -> {
+                for (i in 0 until sampleCount) dst[i] = ((src[i].toInt() and 0xFF) - 128) / 128.0
+            }
+            header.bitsPerSample == 16 -> {
+                var off = 0
+                for (i in 0 until sampleCount) {
+                    val lo = src[off].toInt() and 0xFF
+                    val hi = src[off + 1].toInt()
+                    dst[i] = ((hi shl 8) or lo) / 32768.0
+                    off += 2
+                }
+            }
+            header.bitsPerSample == 24 -> {
+                var off = 0
+                for (i in 0 until sampleCount) {
+                    val b0 = src[off].toInt() and 0xFF
+                    val b1 = src[off + 1].toInt() and 0xFF
+                    val b2 = src[off + 2].toInt()
+                    dst[i] = ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+                    off += 3
+                }
+            }
+            header.bitsPerSample == 32 -> {
+                var off = 0
+                for (i in 0 until sampleCount) {
+                    val v = (src[off].toInt() and 0xFF) or
+                        ((src[off + 1].toInt() and 0xFF) shl 8) or
+                        ((src[off + 2].toInt() and 0xFF) shl 16) or
+                        (src[off + 3].toInt() shl 24)
+                    dst[i] = v / 2147483648.0
+                    off += 4
+                }
+            }
+        }
     }
 }
 

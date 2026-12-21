@@ -1,11 +1,14 @@
 package com.example.core.qa
 
+import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
+import com.example.core.dsp.AudioAnalyzer
 import com.example.core.security.PathSecurity
+import org.json.JSONObject
 import java.io.File
 
 /**
- * Post-processing Quality Control module (Master Spec section 21).
+ * Post-processing Quality Control module (Master Spec section 21 & V4.4 Rule D).
  * Verifies output existence, non-empty size, container readability, duration,
  * channels, and confirms the original source file remains byte-identical (SHA-256).
  */
@@ -23,6 +26,66 @@ data class QualityCheckReport(
     val errors: List<String>,
     val warnings: List<String>
 )
+
+/**
+ * Detailed post-encode/decode verification report (V4.4 Rule D).
+ * Measures the REAL encoded file (decoded back when lossy) rather than trusting limiter targets.
+ */
+data class ExportVerificationReport(
+    val passed: Boolean,
+    val format: String,
+    val codec: String,
+    val sampleRate: Int,
+    val bitDepth: Int,
+    val channels: Int,
+    val bitrateKbps: Int,
+    val durationMs: Long,
+    val fileSizeBytes: Long,
+    val lufsIntegrated: Double,
+    val lufsShortTermMax: Double,
+    val loudnessRangeLu: Double,
+    val samplePeakDbfs: Double,
+    val truePeakDbtp: Double,
+    val rmsDbfs: Double,
+    val clippingSamples: Long,
+    val stereoCorrelation: Double,
+    val outputSha256: String,
+    val sourceIntegrityOk: Boolean,
+    val errors: List<String>,
+    val warnings: List<String>
+) {
+    fun formatSummary(): String {
+        val status = if (passed) "PASS" else "FAIL"
+        val warnSuffix = if (warnings.isNotEmpty()) " · ${warnings.size} warning(s)" else ""
+        return "[$status] $format/$codec · ${sampleRate} Hz · ${bitDepth}b · ${bitrateKbps} kbps · " +
+            "${"%.1f".format(lufsIntegrated)} LUFS · TP ${"%.2f".format(truePeakDbtp)} dBTP · " +
+            "Clip $clippingSamples · Corr ${"%.2f".format(stereoCorrelation)}$warnSuffix"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("passed", passed)
+        put("format", format)
+        put("codec", codec)
+        put("sampleRate", sampleRate)
+        put("bitDepth", bitDepth)
+        put("channels", channels)
+        put("bitrateKbps", bitrateKbps)
+        put("durationMs", durationMs)
+        put("fileSizeBytes", fileSizeBytes)
+        put("lufsIntegrated", lufsIntegrated)
+        put("lufsShortTermMax", lufsShortTermMax)
+        put("loudnessRangeLu", loudnessRangeLu)
+        put("samplePeakDbfs", samplePeakDbfs)
+        put("truePeakDbtp", truePeakDbtp)
+        put("rmsDbfs", rmsDbfs)
+        put("clippingSamples", clippingSamples)
+        put("stereoCorrelation", stereoCorrelation)
+        put("outputSha256", outputSha256)
+        put("sourceIntegrityOk", sourceIntegrityOk)
+        put("warnings", warnings.joinToString(" | "))
+        put("errors", errors.joinToString(" | "))
+    }
+}
 
 object AudioQualityVerifier {
 
@@ -92,6 +155,92 @@ object AudioQualityVerifier {
             outputSha256 = outSha,
             sourceIntegrityOk = sourceIntegrityOk,
             sourceSha256After = sourceShaAfter,
+            errors = errors,
+            warnings = warnings
+        )
+    }
+
+    /**
+     * Post-encode/decode verification (V4.4 Rule D):
+     * - For WAV outputs, measures directly via [AudioAnalyzer.analyzeWav].
+     * - For lossy outputs (e.g. AAC .m4a), decodes to [tempDecodeWav] first to detect real
+     *   codec-induced clipping and inter-sample true-peak overshoots.
+     */
+    fun verifyExportPostDecode(
+        sourceFile: File,
+        sourceSha256Before: String,
+        outputFile: File,
+        tempDecodeWav: File? = null
+    ): ExportVerificationReport {
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        val srcShaAfter = if (sourceFile.exists() && sourceFile.isFile) PathSecurity.sha256(sourceFile) else ""
+        val srcOk = sourceSha256Before.isBlank() || srcShaAfter == sourceSha256Before
+        if (!srcOk) errors.add("Source SHA-256 changed after export")
+
+        val exists = outputFile.exists() && outputFile.isFile && outputFile.length() > 0L
+        if (!exists) {
+            errors.add("Exported file is missing or empty")
+            return ExportVerificationReport(
+                passed = false, format = "?", codec = "?", sampleRate = 0, bitDepth = 0,
+                channels = 0, bitrateKbps = 0, durationMs = 0L, fileSizeBytes = 0L,
+                lufsIntegrated = -99.0, lufsShortTermMax = -99.0, loudnessRangeLu = 0.0,
+                samplePeakDbfs = -99.0, truePeakDbtp = -99.0, rmsDbfs = -99.0,
+                clippingSamples = 0L, stereoCorrelation = 0.0, outputSha256 = "",
+                sourceIntegrityOk = srcOk, errors = errors, warnings = warnings
+            )
+        }
+
+        val probe = MediaDecoder.probe(outputFile)
+        val outSha = PathSecurity.sha256(outputFile)
+        val isWav = WavCodec.isWavFile(outputFile)
+        val decodedFile = if (isWav) outputFile else {
+            val tmp = tempDecodeWav ?: error("tempDecodeWav required for lossy post-decode verification")
+            MediaDecoder.decodeToTempWav(outputFile, tmp) { false }
+            tmp
+        }
+
+        val analysis = AudioAnalyzer.analyzeWav(
+            wavFile = decodedFile,
+            originalFile = outputFile,
+            containerInfo = probe,
+            isLossyDecoded = !isWav
+        )
+
+        if (analysis.clippingSamples > 0L) {
+            warnings.add("Post-encode clipping detected: ${analysis.clippingSamples} clipped sample(s)")
+        }
+        if (analysis.truePeakDbtp > -0.1) {
+            warnings.add("Inter-sample True Peak overshoot: ${"%.2f".format(analysis.truePeakDbtp)} dBTP (> -0.1 dBTP)")
+        }
+        if (probe.channels >= 2 && analysis.stereoCorrelation < 0.0) {
+            warnings.add("Negative stereo phase correlation (${"%.2f".format(analysis.stereoCorrelation)})")
+        }
+        if (probe.durationMs <= 0L) {
+            errors.add("Exported duration is zero")
+        }
+
+        return ExportVerificationReport(
+            passed = errors.isEmpty(),
+            format = probe.format,
+            codec = probe.codec,
+            sampleRate = probe.sampleRate,
+            bitDepth = probe.bitDepth,
+            channels = probe.channels,
+            bitrateKbps = probe.bitrateKbps,
+            durationMs = probe.durationMs,
+            fileSizeBytes = outputFile.length(),
+            lufsIntegrated = analysis.lufsIntegrated,
+            lufsShortTermMax = analysis.lufsShortTermMax,
+            loudnessRangeLu = analysis.loudnessRangeLu,
+            samplePeakDbfs = analysis.samplePeakDbfs,
+            truePeakDbtp = analysis.truePeakDbtp,
+            rmsDbfs = analysis.rmsDbfs,
+            clippingSamples = analysis.clippingSamples,
+            stereoCorrelation = analysis.stereoCorrelation,
+            outputSha256 = outSha,
+            sourceIntegrityOk = srcOk,
             errors = errors,
             warnings = warnings
         )

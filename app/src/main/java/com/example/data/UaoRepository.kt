@@ -619,29 +619,57 @@ class UaoRepository(
         onProgress: (Float) -> Unit
     ): Pair<AudioTrackItem, String> = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val srcShaBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
-        val target = storage.createUniqueOutputFile("${base}_${params.sampleRate / 1000}k.${params.format.extension}")
+        val targetSrLabel = if (params.preserveSourceSampleRate && track.sampleRate > 0) track.sampleRate else params.sampleRate
+        val target = storage.createUniqueOutputFile("${base}_${targetSrLabel / 1000}k.${params.format.extension}")
         val tempOut = storage.createTempFile("exp_out", params.format.extension)
         val tempAacWav = if (params.format == ExportFormat.AAC_M4A) storage.createTempFile("exp_aac_src", "wav") else null
+        val tempDecodeWav = if (params.format == ExportFormat.AAC_M4A && params.verifyAfterExport) storage.createTempFile("exp_verify_dec", "wav") else null
         try {
-            val verifyMsg = withDecodedWav(src, isCancelled) { wav, _, _ ->
+            val convertMsg = withDecodedWav(src, isCancelled) { wav, _, _ ->
                 AudioConverter.convertWav(wav, tempOut, tempAacWav, params, isCancelled, onProgress)
             }
             PathSecurity.atomicCommit(tempOut, target, storage.dataRoot)
+
+            val verifyReport = if (params.verifyAfterExport) {
+                try {
+                    AudioQualityVerifier.verifyExportPostDecode(
+                        sourceFile = src,
+                        sourceSha256Before = srcShaBefore,
+                        outputFile = target,
+                        tempDecodeWav = tempDecodeWav
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+
+            val summaryMsg = if (verifyReport != null) {
+                "$convertMsg | ${verifyReport.formatSummary()}"
+            } else convertMsg
+
             val newItem = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
             persistReport(
                 ModuleType.EXPORT, track.displayName, track.filePath, target.name, target.absolutePath,
-                "SUCCESS", verifyMsg,
+                if (verifyReport == null || verifyReport.passed) "SUCCESS" else "FAILED",
+                summaryMsg,
                 JSONObject().apply {
-                    put("format", params.format.label); put("sampleRate", params.sampleRate)
-                    put("channels", params.channels); put("bitrateKbps", params.bitrateKbps)
+                    put("format", params.format.label)
+                    put("qualityLevel", params.qualityLevel.label)
+                    put("preserveSourceSampleRate", params.preserveSourceSampleRate)
+                    put("sampleRate", verifyReport?.sampleRate ?: targetSrLabel)
+                    put("channels", params.channels)
+                    put("bitrateKbps", verifyReport?.bitrateKbps ?: params.bitrateKbps)
+                    if (verifyReport != null) put("verification", verifyReport.toJson())
                 },
                 null, null
             )
-            newItem to verifyMsg
+            newItem to summaryMsg
         } finally {
             if (tempOut.exists()) tempOut.delete()
             tempAacWav?.delete()
+            tempDecodeWav?.delete()
         }
     }
 

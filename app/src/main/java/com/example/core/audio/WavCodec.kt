@@ -276,6 +276,7 @@ object WavCodec {
 
     /**
      * Streaming WAV writer supporting 16-bit and 24-bit PCM with optional TPDF dither
+     * (applied STRICTLY on 16-bit PCM reduction — never on 24-bit output)
      * and optional RIFF LIST/INFO metadata chunk appended cleanly.
      */
     class StreamingWavWriter(
@@ -341,12 +342,9 @@ object WavCodec {
                     byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
                 }
             } else {
+                // Rule A (V4.4): Never apply TPDF dither on 24-bit PCM output.
                 for (i in 0 until sampleCount) {
-                    var s = samples[i].coerceIn(-1.0, 1.0)
-                    if (dither) {
-                        val tpdf = (rng.nextDouble() - rng.nextDouble()) / 8388608.0
-                        s = (s + tpdf).coerceIn(-1.0, 1.0)
-                    }
+                    val s = samples[i].coerceIn(-1.0, 1.0)
                     val v = (s * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
                     byteBuf[off++] = (v and 0xFF).toByte()
                     byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
@@ -385,6 +383,77 @@ object WavCodec {
                 raf.write(bb.array())
             }
         }
+    }
+
+    /**
+     * Bit-perfect streaming WAV passthrough copy (zero float conversion, zero resampling, zero dithering).
+     * Preserves source PCM payload byte-for-byte, copying existing RIFF LIST/INFO tags if [overrideMetadata] is null.
+     */
+    fun copyWavBitPerfect(
+        inputWav: File,
+        outputWav: File,
+        overrideMetadata: MetadataDraft? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
+    ): WavHeader {
+        val header = readHeader(inputWav)
+        val meta = overrideMetadata ?: if (header.metadata.isNotEmpty()) {
+            MetadataDraft(
+                title = header.metadata["title"].orEmpty(),
+                artist = header.metadata["artist"].orEmpty(),
+                album = header.metadata["album"].orEmpty(),
+                genre = header.metadata["genre"].orEmpty(),
+                year = header.metadata["year"].orEmpty(),
+                trackNumber = header.metadata["trackNumber"].orEmpty(),
+                comment = header.metadata["comment"].orEmpty()
+            )
+        } else null
+        val infoChunk = meta?.let { buildInfoChunk(it) } ?: ByteArray(0)
+
+        outputWav.parentFile?.mkdirs()
+        val dataBytes = header.dataSize
+        val padByte = if (dataBytes % 2L == 1L) 1L else 0L
+        val riffSize = (36L + dataBytes + padByte + infoChunk.size).coerceAtMost(0xFFFFFFFFL).toInt()
+        val byteRate = header.sampleRate * header.blockAlign
+
+        BufferedOutputStream(FileOutputStream(outputWav), 32 * 1024).use { out ->
+            val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            hdr.put("RIFF".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(riffSize)
+            hdr.put("WAVE".toByteArray(Charsets.US_ASCII))
+            hdr.put("fmt ".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(16)
+            hdr.putShort(header.audioFormat.toShort())
+            hdr.putShort(header.channels.toShort())
+            hdr.putInt(header.sampleRate)
+            hdr.putInt(byteRate)
+            hdr.putShort(header.blockAlign.toShort())
+            hdr.putShort(header.bitsPerSample.toShort())
+            hdr.put("data".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(dataBytes.coerceAtMost(0xFFFFFFFFL).toInt())
+            out.write(hdr.array())
+
+            val buf = ByteArray(16 * 1024)
+            var remaining = dataBytes
+            val total = dataBytes.coerceAtLeast(1L).toFloat()
+            RandomAccessFile(inputWav, "r").use { raf ->
+                raf.seek(header.dataOffset)
+                while (remaining > 0L) {
+                    if (isCancelled()) throw InterruptedException("Export canceled")
+                    val ask = minOf(buf.size.toLong(), remaining).toInt()
+                    val got = raf.read(buf, 0, ask)
+                    if (got <= 0) break
+                    out.write(buf, 0, got)
+                    remaining -= got
+                    onProgress(0.95f * (1f - remaining.toFloat() / total))
+                }
+            }
+            if (padByte == 1L) out.write(0)
+            if (infoChunk.isNotEmpty()) out.write(infoChunk)
+            out.flush()
+        }
+        onProgress(1f)
+        return header
     }
 
     fun buildInfoChunk(draft: MetadataDraft): ByteArray {

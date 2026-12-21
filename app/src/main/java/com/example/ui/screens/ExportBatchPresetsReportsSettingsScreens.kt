@@ -91,26 +91,113 @@ fun ExportScreen(
                     modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("SAMPLE RATE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(22050, 44100, 48000, 96000).forEach { sr ->
+                        Text("QUALITY LEVEL (REAL CODEC PARAMETERS)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ExportQualityLevel.entries.forEach { level ->
                                 FilterChip(
-                                    selected = params.sampleRate == sr,
-                                    onClick = { onParamsChange(params.copy(sampleRate = sr)) },
-                                    label = { Text("${sr / 1000}k") },
-                                    modifier = Modifier.weight(1f)
+                                    selected = params.qualityLevel == level,
+                                    onClick = {
+                                        val nextFormat = if (params.format.lossless && params.format.supportedNatively) {
+                                            if (level.wavBitDepthHint == 24) ExportFormat.WAV_24 else ExportFormat.WAV_16
+                                        } else params.format
+                                        onParamsChange(
+                                            params.copy(
+                                                qualityLevel = level,
+                                                format = nextFormat,
+                                                bitrateKbps = level.aacBitrateKbps
+                                            )
+                                        )
+                                    },
+                                    label = { Text(level.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.weight(1f).testTag("export_quality_${level.name.lowercase()}")
                                 )
                             }
                         }
+                        Text(params.qualityLevel.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (params.format.lossless && params.format.supportedNatively) {
+                            Text(
+                                "Lossless PCM: matching source parameters uses bit-perfect passthrough. Compression never increases audio resolution.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NominalGreen
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Preserve source sample rate", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (track != null && track.sampleRate > 0) "Source: ${track.sampleRate} Hz (no unnecessary SRC)" else "Recommended (avoids artificial upsampling)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = params.preserveSourceSampleRate,
+                                onCheckedChange = { onParamsChange(params.copy(preserveSourceSampleRate = it)) },
+                                modifier = Modifier.testTag("export_preserve_sr_switch")
+                            )
+                        }
+
+                        if (!params.preserveSourceSampleRate) {
+                            Text("MANUAL SAMPLE RATE (HANN-SINC SRC)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(22050, 44100, 48000, 96000).forEach { sr ->
+                                    FilterChip(
+                                        selected = params.sampleRate == sr,
+                                        onClick = { onParamsChange(params.copy(sampleRate = sr)) },
+                                        label = { Text("${sr / 1000}k") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            if (track != null && track.sampleRate > 0 && params.sampleRate > track.sampleRate) {
+                                Text(
+                                    "Warning: upsampling ${track.sampleRate} Hz → ${params.sampleRate} Hz does not add real audio detail.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PeakAmber
+                                )
+                            }
+                        }
+
                         Text("CHANNELS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = params.channels == 1, onClick = { onParamsChange(params.copy(channels = 1)) }, label = { Text("Mono") }, modifier = Modifier.weight(1f))
                             FilterChip(selected = params.channels == 2, onClick = { onParamsChange(params.copy(channels = 2)) }, label = { Text("Stereo") }, modifier = Modifier.weight(1f))
                         }
+
                         if (params.format == ExportFormat.AAC_M4A) {
-                            LabeledSlider("AAC Bitrate", "${params.bitrateKbps} kbps", params.bitrateKbps.toFloat(), 96f..320f) {
+                            LabeledSlider("AAC-LC Target Bitrate", "${params.bitrateKbps} kbps", params.bitrateKbps.toFloat(), 96f..320f) {
                                 onParamsChange(params.copy(bitrateKbps = it.toInt()))
                             }
+                        } else if (params.format == ExportFormat.WAV_16) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("TPDF Dither (bit-depth reduction only)", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Applied only when reducing 24/32-bit to 16-bit PCM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = params.dither, onCheckedChange = { onParamsChange(params.copy(dither = it)) })
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Post-decode QA verification", style = MaterialTheme.typography.bodyMedium)
+                                Text("Checks real LUFS, True Peak, clipping & SHA-256", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = params.verifyAfterExport, onCheckedChange = { onParamsChange(params.copy(verifyAfterExport = it)) })
                         }
                     }
                 }
