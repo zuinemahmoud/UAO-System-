@@ -512,10 +512,15 @@ fun SettingsScreen(
     availability: EngineAvailability,
     onToggleDarkTheme: () -> Unit,
     onToggleLowRam: (Boolean) -> Unit,
-    onClearTemp: () -> Unit
+    onClearTemp: () -> Unit,
+    onSelectThemeId: (com.example.ui.theme.UaoThemeId) -> Unit = { onToggleDarkTheme() },
+    onSelectExperienceMode: (com.example.data.prefs.UiExperienceMode) -> Unit = {}
 ) {
+    val activeTheme = com.example.ui.theme.UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
+    val activeMode = com.example.data.prefs.UiExperienceMode.fromId(prefs.uiExperienceMode)
+
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "Settings & System", subtitle = "STORAGE · PRIVACY · ENGINE AUDIT STATUS")
+        StudioTopHeader(title = "Settings & System", subtitle = "THEMES · MODES · STORAGE · PRIVACY")
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -528,18 +533,41 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("APPEARANCE & PERFORMANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Dark Studio Theme", style = MaterialTheme.typography.titleSmall)
-                                Text("Switch between obsidian console and daylight studio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("THEME MANAGER (WCAG AA)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(com.example.ui.theme.UaoThemeId.entries) { tid ->
+                                FilterChip(
+                                    selected = activeTheme == tid,
+                                    onClick = { onSelectThemeId(tid) },
+                                    label = { Text(tid.label) },
+                                    modifier = Modifier.testTag("theme_chip_${tid.name.lowercase()}")
+                                )
                             }
-                            Switch(checked = prefs.darkTheme, onCheckedChange = { onToggleDarkTheme() })
                         }
+                        Text("EXPERIENCE LEVEL (INDEPENDENT FROM WORKSPACE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            com.example.data.prefs.UiExperienceMode.entries.forEach { m ->
+                                FilterChip(
+                                    selected = activeMode == m,
+                                    onClick = { onSelectExperienceMode(m) },
+                                    label = { Text(m.label) },
+                                    modifier = Modifier.weight(1f).testTag("exp_mode_${m.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Text(
+                            if (activeMode == com.example.data.prefs.UiExperienceMode.NORMAL) {
+                                "Normal: simplified essentials, presets, Library & Visualizer."
+                            } else {
+                                "Expert: full DSP sliders, EQ, comp, limiter, LIVE console & diagnostics."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Low-RAM Streaming Mode", style = MaterialTheme.typography.titleSmall)
-                                Text("Uses 1024-frame buffers for modest Android devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Uses 1024-frame buffers for Galaxy A05s (4 GB RAM)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(checked = prefs.lowRamMode, onCheckedChange = onToggleLowRam)
                         }

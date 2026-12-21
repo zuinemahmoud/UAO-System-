@@ -463,36 +463,68 @@ object AudioEditorEngine {
             val sampleBuf = DoubleArray(windowFrames * header.channels)
             var winStartFrame = -1L
             var winValidFrames = 0
+            // Band-limited windowed-sinc kernel half-width (anti-aliasing for downsampling)
+            val halfTaps = if (stepRatio > 1.02) min(16, max(8, kotlin.math.ceil(4.0 * stepRatio).toInt())) else 4
+            val cutoff = if (stepRatio > 1.02) (0.90 / stepRatio) else 1.0
 
-            private fun ensureWindowCovers(i0: Long, i1: Long): Boolean {
-                if (winStartFrame >= 0L && i0 >= winStartFrame && i1 < winStartFrame + winValidFrames) {
+            private fun ensureWindowCovers(iStart: Long, iEnd: Long): Boolean {
+                if (winStartFrame >= 0L && iStart >= winStartFrame && iEnd < winStartFrame + winValidFrames) {
                     return true
                 }
-                val newStart = i0.coerceIn(0L, max(0L, header.totalFrames - 1L))
+                val newStart = iStart.coerceIn(0L, max(0L, header.totalFrames - 1L))
                 val got = decodeFrameChunk(raf, header, newStart, windowFrames, rawBuf, sampleBuf)
                 winStartFrame = newStart
                 winValidFrames = got
                 return got > 0
             }
 
-            fun samplePairAt(relOutFrame: Long): Pair<Double, Double> {
+            /** Zero-allocation stereo resampled frame writer into [outLr] (`outLr[0] = L, outLr[1] = R`). */
+            fun sampleStereoInto(relOutFrame: Long, outLr: DoubleArray) {
                 val srcPos = relOutFrame.toDouble() * stepRatio
                 val lastFrame = max(0L, header.totalFrames - 1L)
-                val i0 = srcPos.toLong().coerceIn(0L, lastFrame)
-                val i1 = min(lastFrame, i0 + 1L)
-                val frac = (srcPos - i0.toDouble()).coerceIn(0.0, 1.0)
-                if (!ensureWindowCovers(i0, i1)) return 0.0 to 0.0
-
-                val idx0 = (i0 - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
-                val idx1 = (i1 - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
+                val center = kotlin.math.floor(srcPos).toLong()
                 val ch = header.channels
-                val l0 = sampleBuf[idx0 * ch]
-                val l1 = sampleBuf[idx1 * ch]
-                val r0 = if (ch >= 2) sampleBuf[idx0 * ch + 1] else l0
-                val r1 = if (ch >= 2) sampleBuf[idx1 * ch + 1] else l1
-                val l = (l0 + (l1 - l0) * frac) * gainLin
-                val r = (r0 + (r1 - r0) * frac) * gainLin
-                return l to r
+
+                if (kotlin.math.abs(stepRatio - 1.0) < 1e-6) {
+                    val idx = center.coerceIn(0L, lastFrame)
+                    if (!ensureWindowCovers(idx, idx)) {
+                        outLr[0] = 0.0; outLr[1] = 0.0; return
+                    }
+                    val r = (idx - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
+                    val l = sampleBuf[r * ch] * gainLin
+                    val rr = (if (ch >= 2) sampleBuf[r * ch + 1] else sampleBuf[r * ch]) * gainLin
+                    outLr[0] = l
+                    outLr[1] = rr
+                    return
+                }
+
+                val lo = (center - halfTaps + 1L).coerceAtLeast(0L)
+                val hi = (center + halfTaps).coerceAtMost(lastFrame)
+                if (!ensureWindowCovers(lo, hi)) {
+                    outLr[0] = 0.0; outLr[1] = 0.0; return
+                }
+
+                var sumL = 0.0
+                var sumR = 0.0
+                var wSum = 0.0
+                val span = halfTaps.toDouble()
+                for (k in lo..hi) {
+                    val dx = srcPos - k.toDouble()
+                    val sincArg = dx * cutoff
+                    val sinc = if (abs(sincArg) < 1e-7) 1.0 else sin(PI * sincArg) / (PI * sincArg)
+                    val normWin = (dx / span).coerceIn(-1.0, 1.0)
+                    val hann = 0.5 * (1.0 + cos(PI * normWin))
+                    val w = sinc * hann
+                    val r = (k - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
+                    val sL = sampleBuf[r * ch]
+                    val sR = if (ch >= 2) sampleBuf[r * ch + 1] else sL
+                    sumL += sL * w
+                    sumR += sR * w
+                    wSum += w
+                }
+                val inv = if (abs(wSum) > 1e-9) (gainLin / wSum) else 0.0
+                outLr[0] = sumL * inv
+                outLr[1] = sumR * inv
             }
 
             fun close() {
@@ -536,6 +568,7 @@ object AudioEditorEngine {
             }
 
             val mixBuf = DoubleArray(chunk * 2)
+            val lrScratch = DoubleArray(2)
             var outPos = 0L
             WavCodec.StreamingWavWriter(outputWav, outSr, 2, bitDepth.coerceIn(16, 24)).use { writer ->
                 while (outPos < totalOutFrames) {
@@ -549,10 +582,10 @@ object AudioEditorEngine {
                         val endF = min(take.toLong(), layerEnd - outPos).toInt()
                         for (f in startF until endF) {
                             val relOut = (outPos + f) - ol.startOutFrame
-                            val (lIn, rIn) = ol.samplePairAt(relOut)
+                            ol.sampleStereoInto(relOut, lrScratch)
                             val dIdx = f * 2
-                            mixBuf[dIdx] += lIn * ol.panL
-                            mixBuf[dIdx + 1] += rIn * ol.panR
+                            mixBuf[dIdx] += lrScratch[0] * ol.panL
+                            mixBuf[dIdx + 1] += lrScratch[1] * ol.panR
                         }
                     }
                     // Gentle soft-clip ceiling to avoid harsh digital wrap when layers sum hot

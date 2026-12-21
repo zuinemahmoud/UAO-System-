@@ -34,7 +34,7 @@ fun ModulesHubScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "Studio & DSP Tools",
-            subtitle = "22 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE"
+            subtitle = "25 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE"
         )
 
         LazyVerticalGrid(
@@ -160,4 +160,7 @@ private fun moduleIcon(module: ModuleType): ImageVector = when (module) {
     ModuleType.HELP_ABOUT -> Icons.Default.MenuBook
     ModuleType.MIDI_STUDIO -> Icons.Default.Piano
     ModuleType.PROJECT_MANAGER -> Icons.Default.FolderOpen
+    ModuleType.LIVE_CONSOLE -> Icons.Default.SettingsInputComponent
+    ModuleType.VISUALIZER_STUDIO -> Icons.Default.ShowChart
+    ModuleType.COVER_STUDIO -> Icons.Default.Image
 }

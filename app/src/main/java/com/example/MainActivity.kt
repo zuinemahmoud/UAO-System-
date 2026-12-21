@@ -46,7 +46,10 @@ class MainActivity : ComponentActivity() {
                 factory = UaoViewModel.Factory(app.repository, app.settingsStore, app.audioPlayer)
             )
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-            UaoSystemTheme(darkTheme = prefs.darkTheme) {
+            UaoSystemTheme(
+                darkTheme = prefs.darkTheme,
+                themeId = com.example.ui.theme.UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
+            ) {
                 UaoSystemApp(viewModel = viewModel, darkTheme = prefs.darkTheme)
             }
         }
@@ -439,6 +442,24 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onBack = { activeModule = null },
                                     onMessage = viewModel::showMessage
                                 )
+                                ModuleType.LIVE_CONSOLE -> LiveConsoleScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.VISUALIZER_STUDIO -> VisualizerStudioScreen(
+                                    track = activeTrack,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                )
+                                ModuleType.COVER_STUDIO -> CoverStudioScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onMessage = viewModel::showMessage
+                                )
                                 else -> {}
                             }
                         } else {
@@ -522,7 +543,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     availability = uiState.engineAvailability,
                                     onToggleDarkTheme = viewModel::toggleDarkTheme,
                                     onToggleLowRam = viewModel::setLowRamMode,
-                                    onClearTemp = viewModel::clearTempStorage
+                                    onClearTemp = viewModel::clearTempStorage,
+                                    onSelectThemeId = viewModel::setThemeId,
+                                    onSelectExperienceMode = viewModel::setUiExperienceMode
                                 )
                             }
                         }

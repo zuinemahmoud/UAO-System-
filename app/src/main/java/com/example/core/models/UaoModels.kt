@@ -30,7 +30,10 @@ enum class ModuleType(
     SOUNDCLOUD("soundcloud", "19", "SoundCloud", "Cloud", "Official links, playlists & saved references (no bypass)"),
     HELP_ABOUT("help_about", "20", "Wiki & About", "Help", "User guide, searchable Wiki, licenses & MFTH Studio identity"),
     MIDI_STUDIO("midi_studio", "21", "MIDI Studio", "MIDI", "Piano roll, .mid export/import, key estimate & WAV synth"),
-    PROJECT_MANAGER("project_manager", "22", "Projects", "Projects", "Session manager with version snapshots, restore & JSON export");
+    PROJECT_MANAGER("project_manager", "22", "Projects", "Projects", "Session manager with version snapshots, restore & JSON export"),
+    LIVE_CONSOLE("live_console", "23", "LIVE Console", "LIVE", "Real-time PCM DSP chain (Gain/EQ/Comp/Sat/Limiter) & presets"),
+    VISUALIZER_STUDIO("visualizer", "24", "Visualizer Studio", "Visuals", "Spectrum, Oscilloscope, Vectorscope, Peak/RMS & Corr meters"),
+    COVER_STUDIO("cover_studio", "25", "Cover Studio", "Covers", "Photo Picker crop/zoom, typography overlay & PNG export");
 }
 
 enum class LibrarySort(val label: String) {

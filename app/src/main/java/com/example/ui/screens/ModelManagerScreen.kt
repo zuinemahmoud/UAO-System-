@@ -276,6 +276,43 @@ fun ModelManagerScreen(
                     }
                 }
             }
+            item {
+                Text(
+                    "Note: Heavy stem separation (Demucs) and local LLMs (LiteRT-LM) are deferred until runtime integration & Galaxy A05s 4 GB RAM measurements are completed.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val deferredModels = ModelCatalog.entries.filter { !ModelCatalog.isSpecSelectable(it) }
+            if (deferredModels.isNotEmpty()) {
+                item {
+                    Text(
+                        "DEFERRED MODELS (NON-SELECTABLE · NO DOWNLOAD)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PeakAmber
+                    )
+                }
+                items(deferredModels, key = { "def_${it.id}" }) { dm ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(dm.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                Text("DEFERRED", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
+                            }
+                            Text(
+                                "File: ~${dm.sizeMb} MiB (< 900 MiB) · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB · Temp: ~${dm.tempStorageMb} MB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(dm.runtimeStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
         }
     }
 }

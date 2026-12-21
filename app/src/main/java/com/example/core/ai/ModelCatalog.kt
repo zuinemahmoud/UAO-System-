@@ -112,14 +112,15 @@ object ModelCatalog {
             runtimeStatus = "Downloadable on demand · SHA-256 pinned · LiteRT CPU/GPU",
             selectable = true
         ),
-        // Optional Local LLMs strictly < 900 MiB download size (not pre-bundled)
+        // Local LLMs strictly < 900 MiB file size are DEFERRED (selectable = false) until LiteRT-LM runtime
+        // is genuinely integrated, sources verified, and RAM measured on Galaxy A05s (4 GB RAM).
         LocalModelSpec(
             id = "gemma3_1b_q4",
-            name = "Gemma 3 1B (INT4 candidate)",
+            name = "Gemma 3 1B (INT4 — Deferred)",
             developer = "Google",
             family = "Gemma 3 / LiteRT-LM",
             category = ModelCategory.LLM,
-            sizeMb = 530, // file size only; RAM during inference is substantially higher
+            sizeMb = 530, // file size only; peak inference RAM far exceeds file size
             ramLoadEstimateMb = 900,
             ramInferenceEstimateMb = 1450,
             tempStorageMb = 650,
@@ -127,14 +128,14 @@ object ModelCatalog {
             license = "Gemma Terms",
             sourceUrl = "https://github.com/google-ai-edge/LiteRT-LM",
             fileName = "gemma3-1b-it-int4.task",
-            compatibility = RamCompatibility.CAUTION,
-            tasks = "Optional text presets, scripts & lyrics (never required for MIDI/synth)",
-            runtimeStatus = "Experimental candidate · LiteRT-LM runtime not bundled · Verify size < 900 MiB",
-            selectable = true
+            compatibility = RamCompatibility.DEFERRED,
+            tasks = "Deferred — optional text/lyrics/scripts (never required for DSP or MIDI)",
+            runtimeStatus = "DEFERRED · LiteRT-LM runtime NOT integrated · Not tested on Galaxy A05s 4 GB RAM",
+            selectable = false
         ),
         LocalModelSpec(
             id = "llama32_1b_q4",
-            name = "Llama 3.2 1B (INT4 candidate)",
+            name = "Llama 3.2 1B (INT4 — Deferred)",
             developer = "Meta",
             family = "Llama 3.2 / LiteRT-LM",
             category = ModelCategory.LLM,
@@ -146,10 +147,10 @@ object ModelCatalog {
             license = "Llama 3.2 Community",
             sourceUrl = "https://github.com/google-ai-edge/LiteRT-LM",
             fileName = "llama32-1b-int4.task",
-            compatibility = RamCompatibility.CAUTION,
-            tasks = "Optional lightweight text orchestration & summaries",
-            runtimeStatus = "Experimental candidate · LiteRT-LM runtime not bundled · Verify size < 900 MiB",
-            selectable = true
+            compatibility = RamCompatibility.DEFERRED,
+            tasks = "Deferred — optional lightweight text summaries & scripts",
+            runtimeStatus = "DEFERRED · LiteRT-LM runtime NOT integrated · Not tested on Galaxy A05s 4 GB RAM",
+            selectable = false
         )
     )
 

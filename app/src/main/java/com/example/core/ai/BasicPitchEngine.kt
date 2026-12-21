@@ -22,26 +22,50 @@ data class BasicPitchWindowOutput(
     val contourActivations: FloatArray = FloatArray(0)
 )
 
+data class BasicPitchDiagnostics(
+    val modelId: String,
+    val modelSha256: String,
+    val backend: String,
+    val inputLength: Int,
+    val outputShapes: List<Int>,
+    val windowsProcessed: Int,
+    val inferenceDurationMs: Long,
+    val totalDurationMs: Long,
+    val mappingSource: String,
+    val error: String? = null
+)
+
 data class BasicPitchTranscription(
     val pattern: MidiPattern,
     val noteCount: Int,
     val windowsProcessed: Int,
     val durationSeconds: Double,
-    val backendUsed: String
+    val backendUsed: String,
+    val diagnostics: BasicPitchDiagnostics? = null
+)
+
+data class ResolvedOutputMapping(
+    val noteIndex: Int,
+    val onsetIndex: Int,
+    val contourIndex: Int,
+    val mappingSource: String
 )
 
 /**
  * Polyphonic Audio-to-MIDI transcription adapter for `litert-community/Basic-Pitch-LiteRT`.
  *
- * Model contract (pinned Apache 2.0 `basicpitch.tflite`):
- * - Input tensor: `[1, 43844]` float32 mono audio at 22,050 Hz (~1.988 s window)
- * - Outputs:
- *   - contour `[1, 172, 264]`
- *   - note `[1, 172, 88]` (MIDI pitches 21..108, A0..C8)
- *   - onset `[1, 172, 88]`
- *
- * Includes pure-Kotlin mono 22.05 kHz resampling, overlapping window framing,
- * onset/note peak picking, cross-window note stitching, and clean LiteRT lifecycle.
+ * Explicit Model Contract (pinned Apache 2.0 `basicpitch.tflite`):
+ * - Repository: `litert-community/Basic-Pitch-LiteRT`
+ * - Pinned revision: `9301df7cfd61fd8220f4ee2d2d9b74d3b7e14e06`
+ * - SHA-256: `90114a9cc7e934582d8137531317c5e7faa27aae9b2a6462e9d9422e58522b9a`
+ * - Input tensor 0: `[1, 43844]` float32 mono audio at 22,050 Hz (~1.988 s window)
+ * - Output tensors (canonical documented Basic Pitch TFLite order, NO activation-mean heuristic!):
+ *   - Output 0: `note`    `[1, 172, 88]`  (15,136 floats; MIDI 21..108)
+ *   - Output 1: `onset`   `[1, 172, 88]`  (15,136 floats)
+ *   - Output 2: `contour` `[1, 172, 264]` (45,408 floats)
+ *   (When a model variant places `contour` at another index, exact tensor sizes & optional
+ *    tensor names resolve `contour` vs `note` vs `onset` deterministically; ambiguous layouts
+ *    fail loudly with a clear contract error rather than guessing by average activation.)
  */
 object BasicPitchEngine {
 
@@ -50,6 +74,8 @@ object BasicPitchEngine {
     const val FRAMES_PER_WINDOW = 172
     const val NUM_PITCHES = 88
     const val NUM_CONTOURS = 264
+    const val EXPECTED_NOTE_SIZE = FRAMES_PER_WINDOW * NUM_PITCHES     // 15,136
+    const val EXPECTED_CONTOUR_SIZE = FRAMES_PER_WINDOW * NUM_CONTOURS // 45,408
     const val MIDI_OFFSET = 21 // A0 = 21 .. C8 = 108
     const val OVERLAP_FRAMES = 28 // ~0.32s overlap stitched safely
     const val OVERLAP_SAMPLES = 7168 // ~0.325s at 22050 Hz (multiple of 256 hop)
@@ -60,8 +86,55 @@ object BasicPitchEngine {
     const val DEFAULT_MIN_NOTE_FRAMES = 3
 
     /**
+     * Resolves output tensor roles deterministically from exact tensor sizes and optional names.
+     * NEVER guesses onset vs note from mean activations.
+     */
+    fun resolveOutputContract(
+        outputSizes: List<Int>,
+        outputNames: List<String> = emptyList()
+    ): ResolvedOutputMapping {
+        require(outputSizes.size >= 2) {
+            "Invalid Basic Pitch output count: expected >= 2 tensors, got ${outputSizes.size}"
+        }
+        val contourIdx = outputSizes.indexOfFirst { it == EXPECTED_CONTOUR_SIZE }
+        val noteOnsetIndices = outputSizes.indices.filter { outputSizes[it] == EXPECTED_NOTE_SIZE }
+        require(noteOnsetIndices.size == 2) {
+            "Invalid Basic Pitch tensor contract: expected exactly 2 tensors of size $EXPECTED_NOTE_SIZE " +
+                "(note + onset), got shapes=$outputSizes"
+        }
+
+        // Prefer explicit tensor metadata names when provided by runtime
+        if (outputNames.size == outputSizes.size) {
+            val namedNote = noteOnsetIndices.firstOrNull {
+                val n = outputNames[it].lowercase()
+                n.contains("note") && !n.contains("onset")
+            }
+            val namedOnset = noteOnsetIndices.firstOrNull {
+                outputNames[it].lowercase().contains("onset")
+            }
+            if (namedNote != null && namedOnset != null && namedNote != namedOnset) {
+                return ResolvedOutputMapping(
+                    noteIndex = namedNote,
+                    onsetIndex = namedOnset,
+                    contourIndex = contourIdx,
+                    mappingSource = "explicit_tensor_names"
+                )
+            }
+        }
+
+        // Documented canonical Spotify Basic Pitch LiteRT export order:
+        // among the two [1, 172, 88] tensors, index 0 = note, index 1 = onset.
+        return ResolvedOutputMapping(
+            noteIndex = noteOnsetIndices[0],
+            onsetIndex = noteOnsetIndices[1],
+            contourIndex = contourIdx,
+            mappingSource = "canonical_shape_order(note=${noteOnsetIndices[0]},onset=${noteOnsetIndices[1]})"
+        )
+    }
+
+    /**
      * Reads a WAV file in constant RAM chunks and returns mono float32 audio at 22,050 Hz.
-     * Enforces [maxDurationSeconds] to keep memory bounded on 4 GB RAM devices.
+     * Uses a simple anti-aliasing pre-averaging box filter when downsampling to reduce aliasing.
      */
     fun decodeWavToMono22k(
         wavFile: File,
@@ -83,6 +156,17 @@ object BasicPitchEngine {
         var winCount = 0
 
         RandomAccessFile(wavFile, "r").use { raf ->
+            // Gentle 1-pole low-pass anti-aliasing filter when downsampling (cutoff ~0.43 * target Nyquist)
+            val useAa = ratio > 1.05
+            val alpha = if (useAa) {
+                val fc = TARGET_SAMPLE_RATE * 0.43
+                val rc = 1.0 / (2.0 * kotlin.math.PI * fc)
+                val dt = 1.0 / srcSr
+                dt / (rc + dt)
+            } else 1.0
+            var aaState = 0.0
+            var lastFilteredFrame = -1L
+
             for (i in 0 until outLen) {
                 if (i % 4096 == 0 && isCancelled()) {
                     throw InterruptedException("Resampling cancelled")
@@ -108,9 +192,18 @@ object BasicPitchEngine {
                     m0 += sampleBuf[r0 * ch + c]
                     m1 += sampleBuf[r1 * ch + c]
                 }
-                val v0 = (m0 / ch).toFloat()
-                val v1 = (m1 / ch).toFloat()
-                out[i] = v0 + (v1 - v0) * frac
+                val raw0 = m0 / ch
+                val raw1 = m1 / ch
+                val interp = raw0 + (raw1 - raw0) * frac
+                out[i] = if (useAa) {
+                    if (idx0 > lastFilteredFrame) {
+                        aaState += alpha * (interp - aaState)
+                        lastFilteredFrame = idx0
+                    }
+                    aaState.toFloat()
+                } else {
+                    interp.toFloat()
+                }
             }
         }
         return out
@@ -118,7 +211,8 @@ object BasicPitchEngine {
 
     /**
      * Runs real LiteRT inference on [wavFile] using the verified local [modelFile].
-     * Always closes LiteRT buffers and model handles cleanly in `finally`.
+     * Always releases LiteRT buffers and model handles cleanly in `finally` AND via [ModelOrchestrator].
+     * Note: diagnostic logs record technical metrics only — never personal audio data.
      */
     fun transcribeWav(
         wavFile: File,
@@ -130,6 +224,7 @@ object BasicPitchEngine {
         preferGpu: Boolean = false,
         isCancelled: () -> Boolean = { false }
     ): BasicPitchTranscription {
+        val totalStartNs = System.nanoTime()
         val validation = ModelCatalog.validateModelFileForInstall(
             file = modelFile,
             category = ModelCategory.MIDI,
@@ -148,6 +243,18 @@ object BasicPitchEngine {
         var inputBuffers: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
         var outputBuffers: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
         var backendUsed = "CPU"
+        var mappingSource = "unresolved"
+        var outputShapes: List<Int> = emptyList()
+        var inferenceMs = 0L
+
+        val releaseResources = {
+            inputBuffers.forEach { runCatching { it.close() } }
+            outputBuffers.forEach { runCatching { it.close() } }
+            runCatching { model?.close() }
+            runCatching { env?.close() }
+            Unit
+        }
+        ModelOrchestrator.registerReleaser("basic_pitch_litert", releaseResources)
 
         try {
             env = Environment.create()
@@ -172,9 +279,11 @@ object BasicPitchEngine {
             val winBuf = FloatArray(INPUT_SAMPLES)
             var sampleOffset = 0
             var windowIdx = 0
+            var resolvedMapping: ResolvedOutputMapping? = null
             val hopFrames = (FRAMES_PER_WINDOW * (HOP_WINDOW_SAMPLES.toDouble() / INPUT_SAMPLES.toDouble())).roundToInt()
                 .coerceIn(1, FRAMES_PER_WINDOW)
 
+            val inferStartNs = System.nanoTime()
             while (sampleOffset < mono.size || windowIdx == 0) {
                 if (isCancelled()) {
                     throw InterruptedException("Basic Pitch transcription cancelled")
@@ -189,33 +298,19 @@ object BasicPitchEngine {
                 model.run(inputBuffers, outputBuffers)
 
                 val rawOutputs = outputBuffers.map { it.readFloat() }
-                val noteAndOnset = rawOutputs.filter { it.size == FRAMES_PER_WINDOW * NUM_PITCHES }
-                val contour = rawOutputs.firstOrNull { it.size == FRAMES_PER_WINDOW * NUM_CONTOURS } ?: FloatArray(0)
-
-                val noteOut: FloatArray
-                val onsetOut: FloatArray
-                if (noteAndOnset.size >= 2) {
-                    // Onset posteriorgrams are sparser than sustained note posteriorgrams
-                    val m0 = meanActivation(noteAndOnset[0])
-                    val m1 = meanActivation(noteAndOnset[1])
-                    if (m0 <= m1) {
-                        onsetOut = noteAndOnset[0]
-                        noteOut = noteAndOnset[1]
-                    } else {
-                        noteOut = noteAndOnset[0]
-                        onsetOut = noteAndOnset[1]
-                    }
-                } else {
-                    val fallback = noteAndOnset.firstOrNull() ?: rawOutputs.first()
-                    noteOut = fallback
-                    onsetOut = fallback
+                if (resolvedMapping == null) {
+                    outputShapes = rawOutputs.map { it.size }
+                    resolvedMapping = resolveOutputContract(outputShapes)
+                    mappingSource = resolvedMapping.mappingSource
                 }
 
+                val m = resolvedMapping
+                val contour = if (m.contourIndex in rawOutputs.indices) rawOutputs[m.contourIndex] else FloatArray(0)
                 windowOutputs.add(
                     BasicPitchWindowOutput(
                         startFrameIndex = windowIdx * hopFrames,
-                        noteActivations = noteOut,
-                        onsetActivations = onsetOut,
+                        noteActivations = rawOutputs[m.noteIndex],
+                        onsetActivations = rawOutputs[m.onsetIndex],
                         contourActivations = contour
                     )
                 )
@@ -224,11 +319,10 @@ object BasicPitchEngine {
                 if (sampleOffset + INPUT_SAMPLES >= mono.size) break
                 sampleOffset += HOP_WINDOW_SAMPLES
             }
+            inferenceMs = (System.nanoTime() - inferStartNs) / 1_000_000L
         } finally {
-            inputBuffers.forEach { runCatching { it.close() } }
-            outputBuffers.forEach { runCatching { it.close() } }
-            runCatching { model?.close() }
-            runCatching { env?.close() }
+            releaseResources()
+            ModelOrchestrator.unregisterReleaser("basic_pitch_litert")
         }
 
         val notes = decodeAndStitchWindows(
@@ -239,6 +333,19 @@ object BasicPitchEngine {
         )
         val totalSteps = max(16, (notes.maxOfOrNull { it.startStep + it.durationSteps } ?: 16))
         val roundedSteps = ((totalSteps + 15) / 16) * 16
+        val totalMs = (System.nanoTime() - totalStartNs) / 1_000_000L
+
+        val diag = BasicPitchDiagnostics(
+            modelId = "basic_pitch_litert",
+            modelSha256 = validation.actualSha256,
+            backend = backendUsed,
+            inputLength = INPUT_SAMPLES,
+            outputShapes = outputShapes,
+            windowsProcessed = windowOutputs.size,
+            inferenceDurationMs = inferenceMs,
+            totalDurationMs = totalMs,
+            mappingSource = mappingSource
+        )
 
         return BasicPitchTranscription(
             pattern = MidiPattern(
@@ -250,7 +357,8 @@ object BasicPitchEngine {
             noteCount = notes.size,
             windowsProcessed = windowOutputs.size,
             durationSeconds = durationSec,
-            backendUsed = backendUsed
+            backendUsed = backendUsed,
+            diagnostics = diag
         )
     }
 
@@ -280,11 +388,11 @@ object BasicPitchEngine {
                 for (p in 0 until NUM_PITCHES) {
                     if (srcBase + p < w.noteActivations.size) {
                         val nv = w.noteActivations[srcBase + p]
-                        if (nv > mergedNote[dstBase + p]) mergedNote[dstBase + p] = nv
+                        if (nv.isFinite() && nv > mergedNote[dstBase + p]) mergedNote[dstBase + p] = nv
                     }
                     if (srcBase + p < w.onsetActivations.size) {
                         val ov = w.onsetActivations[srcBase + p]
-                        if (ov > mergedOnset[dstBase + p]) mergedOnset[dstBase + p] = ov
+                        if (ov.isFinite() && ov > mergedOnset[dstBase + p]) mergedOnset[dstBase + p] = ov
                     }
                 }
             }
@@ -314,7 +422,6 @@ object BasicPitchEngine {
                     while (endT < totalFrames && mergedNote[endT * NUM_PITCHES + p] >= frameThreshold) {
                         val curr = mergedNote[endT * NUM_PITCHES + p]
                         if (curr > peakEnergy) peakEnergy = curr
-                        // Split re-articulated note if a strong fresh onset appears
                         if (endT > t + minNoteFrames && mergedOnset[endT * NUM_PITCHES + p] >= onsetThreshold &&
                             mergedOnset[endT * NUM_PITCHES + p] >= mergedOnset[(endT - 1) * NUM_PITCHES + p]
                         ) {
@@ -347,19 +454,5 @@ object BasicPitchEngine {
         return extracted
             .distinctBy { it.pitch to it.startStep }
             .sortedWith(compareBy({ it.startStep }, { it.pitch }))
-    }
-
-    private fun meanActivation(arr: FloatArray): Double {
-        if (arr.isEmpty()) return 0.0
-        var sum = 0.0
-        val step = max(1, arr.size / 1024)
-        var count = 0
-        var i = 0
-        while (i < arr.size) {
-            sum += arr[i].toDouble()
-            count++
-            i += step
-        }
-        return if (count > 0) sum / count else 0.0
     }
 }

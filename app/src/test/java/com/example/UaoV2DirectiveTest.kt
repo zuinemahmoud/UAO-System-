@@ -43,12 +43,18 @@ class UaoV2DirectiveTest {
         assertFalse(ModelCatalog.isLlmSizeMbAllowed(900))
         assertTrue(ModelCatalog.isLlmSizeMbAllowed(899))
 
-        // Every listed LLM entry is strictly < 900 MiB and separates file/RAM/temp estimates
-        ModelCatalog.filterByCategory(ModelCategory.LLM).forEach { m ->
+        // Every listed LLM entry is strictly < 900 MiB, separates file/RAM/temp estimates,
+        // and (as of V4.2) is marked DEFERRED & non-selectable until LiteRT-LM runtime is integrated.
+        val llmEntries = ModelCatalog.entries.filter { it.category == ModelCategory.LLM }
+        assertTrue("Expected deferred LLM catalog entries", llmEntries.isNotEmpty())
+        assertTrue("No LLM may be selectable without LiteRT-LM runtime", ModelCatalog.filterByCategory(ModelCategory.LLM).isEmpty())
+        llmEntries.forEach { m ->
             assertTrue("${m.id} must be < 900 MiB", m.sizeMb < 900)
             assertTrue("${m.id} load RAM must be reported separately", m.ramLoadEstimateMb > 0)
             assertTrue("${m.id} inference RAM must be >= load RAM", m.ramInferenceEstimateMb >= m.ramLoadEstimateMb)
             assertTrue("${m.id} temp disk must be > 0", m.tempStorageMb > 0)
+            assertEquals("${m.id} must be DEFERRED", RamCompatibility.DEFERRED, m.compatibility)
+            assertFalse("${m.id} must not be selectable", m.selectable)
         }
 
         // Basic Pitch pinned revision & SHA-256 present

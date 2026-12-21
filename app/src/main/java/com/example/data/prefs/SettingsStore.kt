@@ -8,8 +8,20 @@ import kotlinx.coroutines.flow.map
 
 private val Context.uaoDataStore by preferencesDataStore(name = "uao_preferences")
 
+enum class UiExperienceMode(val label: String) {
+    NORMAL("Normal"),
+    EXPERT("Expert");
+
+    companion object {
+        fun fromId(raw: String?): UiExperienceMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NORMAL
+    }
+}
+
 data class UaoPreferences(
     val darkTheme: Boolean = true,
+    val themeId: String = "DARK_STUDIO",
+    val uiExperienceMode: String = "NORMAL",
     val lowRamMode: Boolean = true,
     val defaultTargetLufs: Float = -14.0f,
     val defaultCeilingDbtp: Float = -1.0f,
@@ -28,6 +40,8 @@ class SettingsStore(private val context: Context) {
 
     private object Keys {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val THEME_ID = stringPreferencesKey("theme_id")
+        val UI_EXPERIENCE_MODE = stringPreferencesKey("ui_experience_mode")
         val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode")
         val DEFAULT_TARGET_LUFS = floatPreferencesKey("default_target_lufs")
         val DEFAULT_CEILING_DBTP = floatPreferencesKey("default_ceiling_dbtp")
@@ -43,8 +57,12 @@ class SettingsStore(private val context: Context) {
     }
 
     val preferencesFlow: Flow<UaoPreferences> = context.uaoDataStore.data.map { prefs ->
+        val legacyDark = prefs[Keys.DARK_THEME] ?: true
+        val resolvedTheme = prefs[Keys.THEME_ID] ?: if (legacyDark) "DARK_STUDIO" else "LIGHT_STUDIO"
         UaoPreferences(
-            darkTheme = prefs[Keys.DARK_THEME] ?: true,
+            darkTheme = legacyDark,
+            themeId = resolvedTheme,
+            uiExperienceMode = prefs[Keys.UI_EXPERIENCE_MODE] ?: "NORMAL",
             lowRamMode = prefs[Keys.LOW_RAM_MODE] ?: true,
             defaultTargetLufs = prefs[Keys.DEFAULT_TARGET_LUFS] ?: -14.0f,
             defaultCeilingDbtp = prefs[Keys.DEFAULT_CEILING_DBTP] ?: -1.0f,
@@ -61,7 +79,23 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.uaoDataStore.edit { it[Keys.DARK_THEME] = enabled }
+        context.uaoDataStore.edit {
+            it[Keys.DARK_THEME] = enabled
+            it[Keys.THEME_ID] = if (enabled) "DARK_STUDIO" else "LIGHT_STUDIO"
+        }
+    }
+
+    suspend fun setThemeId(themeId: String, isDark: Boolean) {
+        context.uaoDataStore.edit {
+            it[Keys.THEME_ID] = themeId
+            it[Keys.DARK_THEME] = isDark
+        }
+    }
+
+    suspend fun setUiExperienceMode(mode: UiExperienceMode) {
+        context.uaoDataStore.edit {
+            it[Keys.UI_EXPERIENCE_MODE] = mode.name
+        }
     }
 
     suspend fun setLowRamMode(enabled: Boolean) {

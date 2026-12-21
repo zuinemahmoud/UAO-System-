@@ -34,9 +34,16 @@ data class UaoProject(
     val exportNames: List<String> = emptyList()
 )
 
+sealed class ProjectLoadResult {
+    data object Empty : ProjectLoadResult()
+    data class Loaded(val projects: List<UaoProject>) : ProjectLoadResult()
+    data class Corrupted(val reason: String, val backupFile: File?) : ProjectLoadResult()
+}
+
 /**
  * Local transactional JSON-backed Music Project Manager with non-destructive version snapshots.
- * Uses AndroidX [AtomicFile] exclusively — never falls back to overwriting a valid target file directly.
+ * Uses AndroidX [AtomicFile] exclusively — never falls back to overwriting a valid target file directly,
+ * and NEVER silently treats corrupted JSON as an empty library.
  */
 object ProjectStore {
 
@@ -81,11 +88,29 @@ object ProjectStore {
         }
     }
 
-    fun loadAll(projectsDir: File): List<UaoProject> {
-        val text = readAtomicText(File(projectsDir, FILE_NAME)) ?: return emptyList()
+    fun loadAllDetailed(projectsDir: File): ProjectLoadResult {
+        val target = File(projectsDir, FILE_NAME)
+        val backup = File("${target.absolutePath}.bak")
+        if (!target.exists() && !backup.exists()) return ProjectLoadResult.Empty
+        val text = try {
+            val bytes = AtomicFile(target).readFully()
+            if (bytes.isEmpty()) {
+                return ProjectLoadResult.Corrupted(
+                    reason = "Projects file is empty (0 bytes)",
+                    backupFile = preserveCorruptCopy(target)
+                )
+            }
+            String(bytes, Charsets.UTF_8)
+        } catch (e: IOException) {
+            return ProjectLoadResult.Corrupted(
+                reason = "Read error: ${e.message ?: "IO failure"}",
+                backupFile = preserveCorruptCopy(target)
+            )
+        }
+
         return try {
             val arr = JSONArray(text)
-            buildList {
+            val parsed = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val snapsArr = o.optJSONArray("snapshots") ?: JSONArray()
@@ -128,17 +153,51 @@ object ProjectStore {
                     )
                 }
             }.sortedByDescending { it.updatedAt }
-        } catch (_: Exception) {
-            emptyList()
+            ProjectLoadResult.Loaded(parsed)
+        } catch (e: Exception) {
+            ProjectLoadResult.Corrupted(
+                reason = "Corrupted JSON: ${e.message ?: "Parse error"}",
+                backupFile = preserveCorruptCopy(target)
+            )
         }
     }
 
-    fun saveAll(projectsDir: File, projects: List<UaoProject>) {
+    private fun preserveCorruptCopy(target: File): File? {
+        if (!target.exists() || target.length() <= 0L) return null
+        return try {
+            val bak = PathSecurity.uniqueNonOverwritingFile(
+                target.parentFile ?: return null,
+                "${FILE_NAME}.${System.currentTimeMillis()}.corrupt.bak"
+            )
+            target.copyTo(bak, overwrite = false)
+            bak
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun loadAll(projectsDir: File): List<UaoProject> = when (val res = loadAllDetailed(projectsDir)) {
+        is ProjectLoadResult.Loaded -> res.projects
+        is ProjectLoadResult.Empty -> emptyList()
+        is ProjectLoadResult.Corrupted -> emptyList()
+    }
+
+    fun saveAll(projectsDir: File, projects: List<UaoProject>, allowOverwriteCorrupt: Boolean = false) {
+        val target = File(projectsDir, FILE_NAME)
+        if (!allowOverwriteCorrupt && target.exists()) {
+            val status = loadAllDetailed(projectsDir)
+            if (status is ProjectLoadResult.Corrupted) {
+                throw IllegalStateException(
+                    "Refusing to overwrite corrupted projects file (${status.reason}). " +
+                        "Recovery backup saved to: ${status.backupFile?.name ?: "none"}"
+                )
+            }
+        }
         val arr = JSONArray().apply {
             projects.forEach { p -> put(toJsonObject(p)) }
         }
         val payload = arr.toString(2).toByteArray(Charsets.UTF_8)
-        writeAtomic(File(projectsDir, FILE_NAME)) { fos ->
+        writeAtomic(target) { fos ->
             fos.write(payload)
         }
     }

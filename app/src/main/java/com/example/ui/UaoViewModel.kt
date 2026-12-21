@@ -1146,6 +1146,14 @@ class UaoViewModel(
         settingsStore.setDarkTheme(!preferences.value.darkTheme)
     }
 
+    fun setThemeId(themeId: com.example.ui.theme.UaoThemeId) = viewModelScope.launch {
+        settingsStore.setThemeId(themeId.name, themeId.isDark)
+    }
+
+    fun setUiExperienceMode(mode: com.example.data.prefs.UiExperienceMode) = viewModelScope.launch {
+        settingsStore.setUiExperienceMode(mode)
+    }
+
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch {
         settingsStore.setLowRamMode(enabled)
     }

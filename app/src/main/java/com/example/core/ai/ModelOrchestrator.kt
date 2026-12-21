@@ -63,6 +63,16 @@ object ModelOrchestrator {
     private val _states = MutableStateFlow<Map<String, ModelRuntimeEntry>>(emptyMap())
     val states: StateFlow<Map<String, ModelRuntimeEntry>> = _states.asStateFlow()
 
+    private val resourceReleasers = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
+
+    fun registerReleaser(modelId: String, releaser: () -> Unit) {
+        resourceReleasers[modelId] = releaser
+    }
+
+    fun unregisterReleaser(modelId: String) {
+        resourceReleasers.remove(modelId)
+    }
+
     fun setProfile(next: OperatingProfile) {
         _profile.value = next
     }
@@ -99,9 +109,23 @@ object ModelOrchestrator {
         }
     }
 
+    /**
+     * Strict disk-space check: unknown or zero free space (<= 0 MB) is NEVER treated as sufficient.
+     */
+    fun checkDiskSpaceForInstall(spec: LocalModelSpec, freeMb: Long): Pair<Boolean, String?> {
+        val neededDiskMb = maxOf(spec.sizeMb.toLong() * 2L, spec.tempStorageMb.toLong(), 16L)
+        if (freeMb <= 0L) {
+            return false to "Available storage could not be verified (${freeMb} MB). Installation refused safely."
+        }
+        if (freeMb < neededDiskMb) {
+            return false to "Insufficient storage (${freeMb} MB free, need ~${neededDiskMb} MB incl. temp buffer)."
+        }
+        return true to null
+    }
+
     fun canLoadModel(spec: LocalModelSpec, availableRamMb: Long, lowMemory: Boolean = false): Pair<Boolean, String?> {
         if (!ModelCatalog.isSpecSelectable(spec)) {
-            return false to "Model excluded by policy (strict < ${ModelCatalog.MAX_LLM_MIB} MiB LLM cap)"
+            return false to "Model is deferred or excluded by strict < ${ModelCatalog.MAX_LLM_MIB} MiB policy"
         }
         if (lowMemory) {
             return false to "System reports low memory; close other apps before running ${spec.name}"
@@ -119,7 +143,17 @@ object ModelOrchestrator {
      * Refreshes local install status from [modelsDir] without triggering any network access.
      */
     fun refreshInstalledStates(modelsDir: File) {
-        ModelCatalog.selectableEntries.forEach { spec ->
+        ModelCatalog.entries.forEach { spec ->
+            if (!ModelCatalog.isSpecSelectable(spec)) {
+                updateState(spec.id) {
+                    it.copy(
+                        state = ModelInstallState.UNAVAILABLE,
+                        progress = 0f,
+                        message = spec.runtimeStatus
+                    )
+                }
+                return@forEach
+            }
             val file = resolveModelFile(modelsDir, spec)
             if (file.exists() && file.length() > 0L) {
                 val valid = ModelCatalog.validateModelFileForInstall(file, spec.category, spec.expectedSha256)
@@ -154,7 +188,7 @@ object ModelOrchestrator {
                         installedPath = null,
                         verifiedSha256 = null,
                         fileSizeBytes = 0L,
-                        message = if (spec.downloadUrl.isBlank()) "Manual SAF import only (no verified auto-download URL)" else "Not downloaded"
+                        message = if (spec.downloadUrl.isBlank()) "Deferred — runtime not integrated" else "Not downloaded"
                     )
                 }
             }
@@ -176,30 +210,33 @@ object ModelOrchestrator {
             try {
                 block()
             } finally {
-                _activeEngineId.value = null
-                updateState(modelId) { entry ->
-                    val restored = if (entry.installedPath != null) ModelInstallState.INSTALLED else ModelInstallState.AVAILABLE
-                    entry.copy(state = restored, message = "Idle (unloaded)")
-                }
+                unloadCurrent(modelId)
             }
         }
     }
 
+    /**
+     * Actually invokes any registered resource releaser callback before resetting state.
+     */
     fun unloadCurrent(modelId: String? = null) {
         val target = modelId ?: _activeEngineId.value ?: return
+        val releaser = resourceReleasers.remove(target)
+        if (releaser != null) {
+            runCatching { releaser() }
+        }
         if (_activeEngineId.value == target) {
             _activeEngineId.value = null
         }
         updateState(target) {
             val restored = if (it.installedPath != null) ModelInstallState.INSTALLED else ModelInstallState.AVAILABLE
-            it.copy(state = restored, message = "Unloaded")
+            it.copy(state = restored, message = if (releaser != null) "Unloaded (resources released)" else "Unloaded")
         }
     }
 
     /**
      * Downloads a model on demand into [modelsDir], enforcing:
      * - selectable & LLM < 900 MiB policy
-     * - free disk space >= max(sizeMb * 2, tempStorageMb)
+     * - strict free disk check (0 / unknown refused)
      * - cooperative cancellation
      * - SHA-256 verification before atomic move
      */
@@ -210,7 +247,7 @@ object ModelOrchestrator {
         cancelFlag: AtomicBoolean
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         if (!ModelCatalog.isSpecSelectable(spec)) {
-            val msg = "Model excluded by < ${ModelCatalog.MAX_LLM_MIB} MiB policy"
+            val msg = "Model excluded/deferred by policy"
             updateState(spec.id) { it.copy(state = ModelInstallState.INCOMPATIBLE, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
@@ -220,10 +257,10 @@ object ModelOrchestrator {
             return@withContext DownloadOutcome(false, error = msg)
         }
 
-        val neededDiskMb = maxOf(spec.sizeMb.toLong() * 2L, spec.tempStorageMb.toLong(), 16L)
         val freeMb = availableDiskMb(modelsDir)
-        if (freeMb in 1L until neededDiskMb) {
-            val msg = "Insufficient storage (${freeMb} MB free, need ~${neededDiskMb} MB)"
+        val (diskOk, diskMsg) = checkDiskSpaceForInstall(spec, freeMb)
+        if (!diskOk) {
+            val msg = diskMsg ?: "Insufficient storage"
             updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
