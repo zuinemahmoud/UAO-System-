@@ -131,6 +131,21 @@ class BiquadFilter(
             return BiquadFilter(b0, b1, b2, a1, a2)
         }
 
+        fun bandPass(sampleRate: Int, freqHz: Double, q: Double = 2.0): BiquadFilter {
+            val sr = sampleRate.coerceAtLeast(8000).toDouble()
+            val fc = freqHz.coerceIn(30.0, sr * 0.45)
+            val w0 = 2.0 * PI * fc / sr
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q.coerceIn(0.3, 20.0))
+            val a0 = 1.0 + alpha
+            val b0 = alpha / a0
+            val b1 = 0.0
+            val b2 = -alpha / a0
+            val a1 = (-2.0 * cosW0) / a0
+            val a2 = (1.0 - alpha) / a0
+            return BiquadFilter(b0, b1, b2, a1, a2)
+        }
+
         /**
          * ITU-R BS.1770-4 K-weighting stage 1 (pre-filter high shelf +4dB at ~1681 Hz).
          */

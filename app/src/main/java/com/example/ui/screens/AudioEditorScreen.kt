@@ -18,13 +18,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
 import com.example.core.dsp.AudioEditorEngine
 import com.example.core.dsp.EditorOpType
 import com.example.core.dsp.EditorProjectSnapshot
 import com.example.core.dsp.EditorStepRecord
+import com.example.core.dsp.MultitrackLayer
 import com.example.core.models.AudioTrackItem
 import com.example.core.qa.AudioQualityVerifier
 import com.example.core.security.PathSecurity
@@ -41,6 +44,7 @@ import java.io.File
 @Composable
 fun AudioEditorScreen(
     track: AudioTrackItem?,
+    allTracks: List<AudioTrackItem> = emptyList(),
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
@@ -61,6 +65,15 @@ fun AudioEditorScreen(
     var busy by remember { mutableStateOf(false) }
     var lastOutputPath by remember(track?.id) { mutableStateOf<String?>(null) }
     var lastOutputName by remember(track?.id) { mutableStateOf<String?>(null) }
+    var mixTrackBId by remember { mutableStateOf<Long?>(null) }
+    var mixGainA by remember { mutableFloatStateOf(0f) }
+    var mixGainB by remember { mutableFloatStateOf(0f) }
+    var mixPanA by remember { mutableFloatStateOf(-0.15f) }
+    var mixPanB by remember { mutableFloatStateOf(0.15f) }
+    var muteA by remember { mutableStateOf(false) }
+    var muteB by remember { mutableStateOf(false) }
+    var soloA by remember { mutableStateOf(false) }
+    var soloB by remember { mutableStateOf(false) }
 
     LaunchedEffect(track?.filePath) {
         val t = track ?: return@LaunchedEffect
@@ -287,6 +300,138 @@ fun AudioEditorScreen(
                         enabled = redoStack.isNotEmpty(),
                         modifier = Modifier.weight(1f)
                     ) { Text("Redo (${redoStack.size})") }
+                }
+            }
+
+            // Real Streamed 2-Track Multitrack Mixdown & Equal-Power Crossfade Join
+            item {
+                val otherTracks = allTracks.filter { it.id != track?.id }
+                val trackB = otherTracks.firstOrNull { it.id == mixTrackBId } ?: otherTracks.firstOrNull()
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.multitrack_mixdown_title), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        if (track == null || trackB == null) {
+                            Text("Import or generate at least 2 tracks in Library to enable real stereo mixdown & crossfade join.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text("Layer A: ${track.displayName}", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = muteA, onClick = { muteA = !muteA }, label = { Text("Mute A") })
+                                FilterChip(selected = soloA, onClick = { soloA = !soloA }, label = { Text("Solo A") })
+                            }
+                            Text("Gain A: ${"%.1f".format(mixGainA)} dB · Pan A: ${"%.2f".format(mixPanA)}", style = MaterialTheme.typography.labelSmall)
+                            Slider(value = mixGainA, onValueChange = { mixGainA = it }, valueRange = -18f..6f)
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(otherTracks.take(6)) { cand ->
+                                    FilterChip(
+                                        selected = cand.id == trackB.id,
+                                        onClick = { mixTrackBId = cand.id },
+                                        label = { Text(cand.displayName.take(14)) }
+                                    )
+                                }
+                            }
+                            Text("Layer B: ${trackB.displayName}", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = muteB, onClick = { muteB = !muteB }, label = { Text("Mute B") })
+                                FilterChip(selected = soloB, onClick = { soloB = !soloB }, label = { Text("Solo B") })
+                            }
+                            Text("Gain B: ${"%.1f".format(mixGainB)} dB · Pan B: ${"%.2f".format(mixPanB)}", style = MaterialTheme.typography.labelSmall)
+                            Slider(value = mixGainB, onValueChange = { mixGainB = it }, valueRange = -18f..6f)
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        if (busy) return@Button
+                                        busy = true
+                                        scope.launch {
+                                            try {
+                                                val out = withContext(Dispatchers.IO) {
+                                                    val srcA = File(track.filePath)
+                                                    val srcB = File(trackB.filePath)
+                                                    val hashA = PathSecurity.sha256(srcA)
+                                                    val inA = if (WavCodec.isWavFile(srcA)) srcA else storage.createTempFile("mix_a", "wav").also { MediaDecoder.decodeToTempWav(srcA, it) { false } }
+                                                    val inB = if (WavCodec.isWavFile(srcB)) srcB else storage.createTempFile("mix_b", "wav").also { MediaDecoder.decodeToTempWav(srcB, it) { false } }
+                                                    val target = storage.createUniqueOutputFile("${PathSecurity.sanitizeBaseName(track.displayName)}_mixdown.wav")
+                                                    val tmp = storage.createTempFile("mix_out", "wav")
+                                                    try {
+                                                        val sr = WavCodec.readHeader(inA).sampleRate
+                                                        AudioEditorEngine.mixTracksWav(
+                                                            listOf(
+                                                                MultitrackLayer(inA, track.displayName, mixGainA, mixPanA, muteA, soloA),
+                                                                MultitrackLayer(inB, trackB.displayName, mixGainB, mixPanB, muteB, soloB)
+                                                            ),
+                                                            tmp,
+                                                            sampleRate = sr
+                                                        )
+                                                        PathSecurity.atomicCommit(tmp, target, storage.dataRoot)
+                                                        val qa = AudioQualityVerifier.verifyWavOutput(srcA, hashA, target)
+                                                        if (!qa.sourceIntegrityOk) throw SecurityException("Source SHA-256 changed!")
+                                                        target
+                                                    } finally {
+                                                        if (inA != srcA && inA.exists()) inA.delete()
+                                                        if (inB != srcB && inB.exists()) inB.delete()
+                                                        tmp.delete()
+                                                    }
+                                                }
+                                                lastOutputPath = out.absolutePath
+                                                lastOutputName = out.name
+                                                onIndexOutputFile(out, track.id)
+                                                onMessage("Mixdown saved → ${out.name}")
+                                            } catch (e: Exception) {
+                                                onMessage("Mixdown error: ${e.message ?: "Failed"}")
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f).testTag("editor_mixdown_button")
+                                ) { Text("Mix A + B", maxLines = 1) }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        if (busy) return@OutlinedButton
+                                        busy = true
+                                        scope.launch {
+                                            try {
+                                                val out = withContext(Dispatchers.IO) {
+                                                    val srcA = File(track.filePath)
+                                                    val srcB = File(trackB.filePath)
+                                                    val inA = if (WavCodec.isWavFile(srcA)) srcA else storage.createTempFile("xf_a", "wav").also { MediaDecoder.decodeToTempWav(srcA, it) { false } }
+                                                    val inB = if (WavCodec.isWavFile(srcB)) srcB else storage.createTempFile("xf_b", "wav").also { MediaDecoder.decodeToTempWav(srcB, it) { false } }
+                                                    val target = storage.createUniqueOutputFile("${PathSecurity.sanitizeBaseName(track.displayName)}_xfade.wav")
+                                                    val tmp = storage.createTempFile("xf_out", "wav")
+                                                    try {
+                                                        AudioEditorEngine.crossfadeJoinWav(inA, inB, tmp, crossfadeMs = fadeMs.coerceIn(50, 3000))
+                                                        PathSecurity.atomicCommit(tmp, target, storage.dataRoot)
+                                                        target
+                                                    } finally {
+                                                        if (inA != srcA && inA.exists()) inA.delete()
+                                                        if (inB != srcB && inB.exists()) inB.delete()
+                                                        tmp.delete()
+                                                    }
+                                                }
+                                                lastOutputPath = out.absolutePath
+                                                lastOutputName = out.name
+                                                onIndexOutputFile(out, track.id)
+                                                onMessage("Crossfade join saved → ${out.name}")
+                                            } catch (e: Exception) {
+                                                onMessage("Crossfade error: ${e.message ?: "Failed"}")
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f).testTag("editor_crossfade_button")
+                                ) { Text("Crossfade Join", maxLines = 1) }
+                            }
+                        }
+                    }
                 }
             }
 

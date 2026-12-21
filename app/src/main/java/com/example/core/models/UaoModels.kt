@@ -28,7 +28,9 @@ enum class ModuleType(
     AI_CREATIVE("ai_creative", "17", "Scripts & Lyrics", "AI Write", "Safe workflow scripts & original lyrics (opt-in Gemini)"),
     MODEL_MANAGER("model_manager", "18", "Model Manager", "Models", "LiteRT-LM, Demucs, MIDI catalog, RAM check & SHA-256 verify", optionalToolNote = "External runtimes optional"),
     SOUNDCLOUD("soundcloud", "19", "SoundCloud", "Cloud", "Official links, playlists & saved references (no bypass)"),
-    HELP_ABOUT("help_about", "20", "Wiki & About", "Help", "User guide, searchable Wiki, licenses & MFTH Studio identity");
+    HELP_ABOUT("help_about", "20", "Wiki & About", "Help", "User guide, searchable Wiki, licenses & MFTH Studio identity"),
+    MIDI_STUDIO("midi_studio", "21", "MIDI Studio", "MIDI", "Piano roll, .mid export/import, key estimate & WAV synth"),
+    PROJECT_MANAGER("project_manager", "22", "Projects", "Projects", "Session manager with version snapshots, restore & JSON export");
 }
 
 enum class LibrarySort(val label: String) {

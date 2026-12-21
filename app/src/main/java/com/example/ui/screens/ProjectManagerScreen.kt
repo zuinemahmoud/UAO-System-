@@ -1,0 +1,221 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.models.AudioTrackItem
+import com.example.core.projects.ProjectStore
+import com.example.core.projects.UaoProject
+import com.example.core.storage.UaoStorageManager
+import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.StudioTopHeader
+import com.example.ui.theme.NominalGreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ProjectManagerScreen(
+    activeTrack: AudioTrackItem?,
+    storage: UaoStorageManager,
+    onBack: () -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var projects by remember { mutableStateOf(ProjectStore.loadAll(storage.projectsDir)) }
+    var showCreate by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<UaoProject?>(null) }
+    var newTitle by remember { mutableStateOf("") }
+    var newArtist by remember { mutableStateOf("") }
+    var newNotes by remember { mutableStateOf("") }
+    var newStyle by remember { mutableStateOf("UNIVERSAL") }
+    var newBpm by remember { mutableStateOf("120") }
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    fun persist(next: List<UaoProject>) {
+        projects = next.sortedByDescending { it.updatedAt }
+        ProjectStore.saveAll(storage.projectsDir, projects)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(
+            title = stringResource(R.string.projects_title),
+            subtitle = "NON-DESTRUCTIVE SESSIONS · VERSION SNAPSHOTS & JSON EXPORT",
+            onBack = onBack
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Button(
+                    onClick = {
+                        editingProject = null
+                        newTitle = activeTrack?.displayName?.substringBeforeLast('.') ?: "New Studio Session"
+                        newArtist = ""
+                        newNotes = ""
+                        newStyle = "UNIVERSAL"
+                        newBpm = "120"
+                        showCreate = true
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("project_create_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Project Session")
+                }
+            }
+            if (projects.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Default.FolderOpen,
+                        title = "No saved projects yet",
+                        subtitle = "Create a session linked to your active track to keep notes, BPM, mastering target, and immutable version snapshots (v1, v2, …)."
+                    )
+                }
+            } else {
+                items(projects, key = { it.id }) { p ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(p.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${if (p.artist.isNotBlank()) "${p.artist} · " else ""}${p.masteringStyle} · ${p.bpm} BPM · ${"%.1f".format(p.targetLufs)} LUFS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text("v${p.snapshots.size}", style = MaterialTheme.typography.labelMedium, color = NominalGreen)
+                            }
+                            if (p.linkedTrackName.isNotBlank()) {
+                                Text("Linked track: ${p.linkedTrackName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (p.notes.isNotBlank()) {
+                                Text(p.notes, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Updated ${fmt.format(Date(p.updatedAt))} · ${p.snapshots.size} snapshot(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                TextButton(onClick = {
+                                    val snapped = ProjectStore.createSnapshot(p)
+                                    persist(projects.map { if (it.id == p.id) snapped else it })
+                                    onMessage("Saved snapshot v${snapped.snapshots.last().version} for ${p.title}")
+                                }) { Text("Snapshot") }
+                                TextButton(onClick = {
+                                    editingProject = p
+                                    newTitle = p.title
+                                    newArtist = p.artist
+                                    newNotes = p.notes
+                                    newStyle = p.masteringStyle
+                                    newBpm = p.bpm.toString()
+                                    showCreate = true
+                                }) { Text("Edit") }
+                                TextButton(onClick = {
+                                    val dup = ProjectStore.duplicate(p)
+                                    persist(listOf(dup) + projects)
+                                    onMessage("Duplicated → ${dup.title}")
+                                }) { Text("Copy") }
+                                IconButton(onClick = {
+                                    val file = ProjectStore.exportSingleProjectJson(storage.projectsDir, p)
+                                    val intent = storage.buildShareIntent(file, "application/json")
+                                    context.startActivity(Intent.createChooser(intent, "Share Project JSON"))
+                                }) {
+                                    Icon(Icons.Default.Share, contentDescription = "Share project JSON", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = {
+                                    persist(projects.filterNot { it.id == p.id })
+                                    onMessage("Deleted project ${p.title}")
+                                }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete project", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (p.snapshots.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    p.snapshots.takeLast(4).forEach { s ->
+                                        AssistChip(
+                                            onClick = {
+                                                val restored = ProjectStore.restoreSnapshot(p, s.version)
+                                                persist(projects.map { if (it.id == p.id) restored else it })
+                                                onMessage("Restored ${s.label} (${s.masteringStyle}, ${s.bpm} BPM)")
+                                            },
+                                            label = { Text("Restore ${s.label}") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            title = { Text(if (editingProject == null) "New Project" else "Edit Project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text("Project Title") }, singleLine = true)
+                    OutlinedTextField(newArtist, { newArtist = it }, label = { Text("Artist / Studio") }, singleLine = true)
+                    OutlinedTextField(newStyle, { newStyle = it }, label = { Text("Mastering Style (e.g. UNIVERSAL)") }, singleLine = true)
+                    OutlinedTextField(newBpm, { newBpm = it.filter(Char::isDigit) }, label = { Text("BPM") }, singleLine = true)
+                    OutlinedTextField(newNotes, { newNotes = it }, label = { Text("Session Notes") }, maxLines = 3)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val bpmVal = newBpm.toIntOrNull()?.coerceIn(40, 240) ?: 120
+                    val existing = editingProject
+                    if (existing == null) {
+                        val created = UaoProject(
+                            title = newTitle.trim().ifBlank { "Untitled Project" },
+                            artist = newArtist.trim(),
+                            linkedTrackPath = activeTrack?.filePath ?: "",
+                            linkedTrackName = activeTrack?.displayName ?: "",
+                            notes = newNotes.trim(),
+                            masteringStyle = newStyle.trim().ifBlank { "UNIVERSAL" },
+                            bpm = bpmVal
+                        )
+                        persist(listOf(ProjectStore.createSnapshot(created, "v1")) + projects)
+                        onMessage("Created project ${created.title}")
+                    } else {
+                        val updated = existing.copy(
+                            title = newTitle.trim().ifBlank { existing.title },
+                            artist = newArtist.trim(),
+                            notes = newNotes.trim(),
+                            masteringStyle = newStyle.trim().ifBlank { existing.masteringStyle },
+                            bpm = bpmVal,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        persist(projects.map { if (it.id == existing.id) updated else it })
+                        onMessage("Updated project ${updated.title}")
+                    }
+                    showCreate = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
+        )
+    }
+}

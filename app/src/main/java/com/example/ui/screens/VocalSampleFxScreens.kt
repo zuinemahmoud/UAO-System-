@@ -72,6 +72,7 @@ fun VocalStudioScreen(
                                     compRatio = preset.compRatio,
                                     gateThresholdDb = preset.gateThresholdDb,
                                     echoMix = preset.echoMix,
+                                    reverbMix = preset.reverbMix,
                                     doubleTrackWidth = preset.doubleTrackWidth
                                 )
                             },
@@ -94,12 +95,17 @@ fun VocalStudioScreen(
                             Text("50 Hz Mains De-Hum Notch", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             Switch(checked = params.deHum50, onCheckedChange = { params = params.copy(deHum50 = it) })
                         }
-                        Text("De-Esser: ${(params.deEssAmount * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Text("De-Esser (6.8 kHz band-pass): ${(params.deEssAmount * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                         Slider(value = params.deEssAmount, onValueChange = { params = params.copy(deEssAmount = it) }, valueRange = 0f..0.9f)
-                        Text("Warmth (220 Hz): ${"%.1f".format(params.warmthDb)} dB · Presence (3.6 kHz): ${"%.1f".format(params.presenceDb)} dB", style = MaterialTheme.typography.bodySmall)
+                        Text("Warmth (220 Hz): ${"%.1f".format(params.warmthDb)} dB", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = params.warmthDb, onValueChange = { params = params.copy(warmthDb = it) }, valueRange = -3f..5f)
+                        Text("Presence (3.6 kHz): ${"%.1f".format(params.presenceDb)} dB", style = MaterialTheme.typography.bodySmall)
                         Slider(value = params.presenceDb, onValueChange = { params = params.copy(presenceDb = it) }, valueRange = -3f..5f)
-                        Text("Slap Echo Mix: ${(params.echoMix * 100).toInt()}% · Double-Track: ${(params.doubleTrackWidth * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Text("Slap Delay Mix: ${(params.echoMix * 100).toInt()}% (${params.delayMs.toInt()} ms)", style = MaterialTheme.typography.bodySmall)
                         Slider(value = params.echoMix, onValueChange = { params = params.copy(echoMix = it) }, valueRange = 0f..0.4f)
+                        Slider(value = params.delayMs, onValueChange = { params = params.copy(delayMs = it) }, valueRange = 50f..400f)
+                        Text("Diffuse Reverb Mix: ${(params.reverbMix * 100).toInt()}% · Double-Track: ${(params.doubleTrackWidth * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = params.reverbMix, onValueChange = { params = params.copy(reverbMix = it) }, valueRange = 0f..0.45f)
                         Slider(value = params.doubleTrackWidth, onValueChange = { params = params.copy(doubleTrackWidth = it) }, valueRange = 0f..0.5f)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Text("Normalize Output (-1 dBFS)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -150,10 +156,23 @@ fun VocalStudioScreen(
             }
             lastOut?.let { f ->
                 item {
-                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Preview Vocal Output")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { track?.let { onPlayOutput(it.filePath, "A · ${it.displayName}") } },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("A · Original")
+                        }
+                        Button(
+                            onClick = { onPlayOutput(f.absolutePath, "B · ${f.name}") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("B · Vocal")
+                        }
                     }
                 }
             }
@@ -272,6 +291,43 @@ fun SampleStudioScreen(
                             enabled = track != null && !busy,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Export Pitch-Shifted Sample WAV") }
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val t = track ?: return@OutlinedButton
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val out = withContext(Dispatchers.IO) {
+                                            val src = File(t.filePath)
+                                            val hashBefore = PathSecurity.sha256(src)
+                                            val target = storage.createUniqueOutputFile("${PathSecurity.sanitizeBaseName(t.displayName)}_loop.wav")
+                                            val inWav = if (WavCodec.isWavFile(src)) src else storage.createTempFile("smp_lin", "wav").also { MediaDecoder.decodeToTempWav(src, it) { false } }
+                                            val tmpOut = storage.createTempFile("smp_lout", "wav")
+                                            try {
+                                                SampleStudioEngine.exportLoopWithCrossfade(inWav, tmpOut, crossfadeMs = 80)
+                                                PathSecurity.atomicCommit(tmpOut, target, storage.dataRoot)
+                                                val qa = AudioQualityVerifier.verifyWavOutput(src, hashBefore, target)
+                                                if (!qa.sourceIntegrityOk) throw SecurityException("Source changed!")
+                                                target
+                                            } finally {
+                                                if (inWav != src && inWav.exists()) inWav.delete()
+                                                if (tmpOut.exists()) tmpOut.delete()
+                                            }
+                                        }
+                                        lastOut = out
+                                        onIndexOutputFile(out, t.id)
+                                        onMessage("Seamless loop saved: ${out.name}")
+                                    } catch (e: Exception) {
+                                        onMessage("Loop error: ${e.message ?: "Failed"}")
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            enabled = track != null && !busy,
+                            modifier = Modifier.fillMaxWidth().testTag("sample_loop_export_button")
+                        ) { Text("Export Seamless Crossfade Loop WAV") }
                     }
                 }
             }

@@ -39,4 +39,9 @@
     <string name="master_mode_mfth">MFTH Studio (محمي)</string>
     <string name="mode_listen_library">أ · استماع ومكتبة</string>
     <string name="mode_studio_editing">ب · ستوديو</string>
+    <string name="midi_studio_title">21 · ستوديو MIDI</string>
+    <string name="projects_title">22 · المشاريع</string>
+    <string name="multitrack_mixdown_title">مزج متعدد المسارات وتداخل</string>
+    <string name="preset_duplicate">نسخ</string>
+    <string name="preset_rename">إعادة تسمية</string>
 </resources>

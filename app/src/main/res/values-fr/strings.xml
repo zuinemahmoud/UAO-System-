@@ -39,4 +39,9 @@
     <string name="master_mode_mfth">MFTH Studio Réf. (Protégée)</string>
     <string name="mode_listen_library">A · Écoute &amp; Biblio</string>
     <string name="mode_studio_editing">B · Studio</string>
+    <string name="midi_studio_title">21 · Studio MIDI</string>
+    <string name="projects_title">22 · Projets</string>
+    <string name="multitrack_mixdown_title">MIXAGE MULTIPISTE &amp; FONDU ENCHAÎNÉ</string>
+    <string name="preset_duplicate">Dupliquer</string>
+    <string name="preset_rename">Renommer</string>
 </resources>

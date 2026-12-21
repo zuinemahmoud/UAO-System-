@@ -39,4 +39,9 @@
     <string name="master_mode_mfth">MFTH Studio Ref (Protected)</string>
     <string name="mode_listen_library">A · Library</string>
     <string name="mode_studio_editing">B · Studio</string>
+    <string name="midi_studio_title">21 · MIDI Studio</string>
+    <string name="projects_title">22 · Project Manager</string>
+    <string name="multitrack_mixdown_title">MULTITRACK MIXDOWN &amp; CROSSFADE</string>
+    <string name="preset_duplicate">Duplicate</string>
+    <string name="preset_rename">Rename</string>
 </resources>

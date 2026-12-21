@@ -376,6 +376,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
                                     track = activeTrack,
+                                    allTracks = tracks,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
@@ -422,6 +423,21 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 ModuleType.HELP_ABOUT -> HelpWikiAboutScreen(
                                     onBack = { activeModule = null }
+                                )
+                                ModuleType.MIDI_STUDIO -> MidiStudioScreen(
+                                    track = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
+                                    onIndexOutputFile = viewModel::indexOutputFile,
+                                    onMessage = viewModel::showMessage
+                                )
+                                ModuleType.PROJECT_MANAGER -> ProjectManagerScreen(
+                                    activeTrack = activeTrack,
+                                    storage = viewModel.repository.storage,
+                                    onBack = { activeModule = null },
+                                    onMessage = viewModel::showMessage
                                 )
                                 else -> {}
                             }

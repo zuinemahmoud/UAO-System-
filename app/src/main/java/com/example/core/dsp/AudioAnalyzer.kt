@@ -48,7 +48,7 @@ object AudioAnalyzer {
         var sumSamples = 0.0
         var clippingSamples = 0L
         var clippingEvents = 0
-        var inClip = false
+        val inClip = BooleanArray(ch)
 
         // Stereo correlation accumulators
         var sumLR = 0.0
@@ -116,12 +116,12 @@ object AudioAnalyzer {
 
                     if (absS >= CLIP_THRESHOLD) {
                         clippingSamples++
-                        if (!inClip) {
+                        if (!inClip[c]) {
                             clippingEvents++
-                            inClip = true
+                            inClip[c] = true
                         }
-                    } else if (c == 0) {
-                        inClip = false
+                    } else {
+                        inClip[c] = false
                     }
 
                     // 4x oversampled Catmull-Rom True Peak
@@ -249,6 +249,17 @@ object AudioAnalyzer {
         if (lufsStats.integrated < -24.0 && rmsDb > -70.0) issues.add("Quiet program level (${formatDb(lufsStats.integrated)} LUFS)")
         if (stereoCorrelation < 0.0) issues.add("Negative stereo phase correlation (${"%.2f".format(stereoCorrelation)})")
         if (silenceRegions.isNotEmpty()) issues.add("${silenceRegions.size} silence region(s) totaling ${totalSilenceMs} ms")
+        if (fftFrameCount > 0 && spectrumBandsDb.size == 10) {
+            val activeBands = spectrumBandsDb.filter { it > -65.0 }
+            if (activeBands.size >= 4) {
+                val avgDb = activeBands.average()
+                val maxIdx = spectrumBandsDb.indices.maxByOrNull { spectrumBandsDb[it] } ?: -1
+                if (maxIdx >= 0 && spectrumBandsDb[maxIdx] - avgDb > 12.0) {
+                    val bandLabels = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+                    issues.add("Spectral prominence around ${bandLabels[maxIdx]} (+${"%.1f".format(spectrumBandsDb[maxIdx] - avgDb)} dB vs mean)")
+                }
+            }
+        }
         if (issues.isEmpty()) issues.add("Nominal technical profile — no critical defects detected")
 
         val formatName = containerInfo?.format ?: "WAV"
