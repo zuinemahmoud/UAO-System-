@@ -16,10 +16,23 @@
 11. **11 · Presets** — Built-in & custom Room profiles serializing all V9 Pro & cleaning parameters, with SAF JSON import/export.
 12. **12 · Reports / History** — Local JSON audit logs with viewer, AI summary, and `FileProvider` sharing.
 
-## Build & Test
+## Project State & Verification
+- **App Version**: `1.0` (`versionCode = 1`, see `app/build.gradle.kts`)
+- **Repository / Commit State**: Standalone AI Studio Android workspace (no local `.git` history; not pushed to GitHub `zuinemahmoud/UAO-System` `main`, where commit `ac76f96` tracks the separate Python/Termux codebase — `uao/*.py` files are not present here).
+- **Audio Permissions**: Zero broad storage permissions — uses Android **Storage Access Framework (SAF)** and **Photo Picker**, keeping originals untouched.
+- **Automated Tests**: `15` JVM & Robolectric tests (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `ExampleRobolectricTest`).
+- **Integrity & Privacy**: Pre- and post-analysis SHA-256 verification on source audio; owner-only POSIX permissions (`0700` dirs / `0600` report JSONs) and Android Auto Backup / cloud extraction exclusions for `UAO-DATA/`.
+- **FFmpeg / FFprobe Status**: Linux host binaries exist inside the build container (`/usr/bin/ffmpeg`, `/usr/bin/ffprobe`), but **no Android FFmpeg/FFprobe NDK binaries are bundled in the APK**. Audio I/O uses pure-Kotlin streaming WAV + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.
+
+## Build APK & Test
 ```bash
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleDebug
+# Tests + APK debug reproductible -> dist/UAO.apk (+ dist/UAO.apk.sha256)
+bash scripts/build_apk.sh
+
+# Mode téléphone / Termux (mémoire réduite + copie vers Documents/UAO.apk)
+bash scripts/build_apk.sh --low-ram --copy-to-documents
+# Générer l'archive d'intégration GitHub (sous android/, sans toucher aux fichiers Python) -> dist/UAO-System-Android.zip
+bash scripts/package_android_zip.sh
 ```
 
-See `AI_CONTEXT.md` and `CAHIER_DES_CHARGES.md` for architecture, security rules, honest audit disclosures, and known limitations.
+See `INTEGRATION_GITHUB.md` for clean dual-tree integration into `zuinemahmoud/UAO-System`, `BUILD_ANDROID_TERMUX.md` for Termux compilation & install steps, and `AI_CONTEXT.md` / `CAHIER_DES_CHARGES.md` for architecture and audit disclosures.

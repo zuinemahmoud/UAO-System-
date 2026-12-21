@@ -6,10 +6,12 @@ Application Android professionnelle de traitement audio numérique, modulaire, l
 - **Confidentialité & IA opt-in** : tout le DSP audio, l'analyse, le fingerprint et le watermark restent 100 % locaux. La permission `INTERNET` est déclarée uniquement pour l'assistant Gemini IA optionnel (Firebase AI Logic + App Check) déclenché manuellement par l'utilisateur : seules les métriques techniques et métadonnées texte sont transmises, jamais les fichiers audio.
 - **Intégrité des fichiers** : originaux conservés intacts dans `UAO-DATA/MUSIC/`, résultats écrits de manière atomique via `UAO-DATA/TEMP/` vers `UAO-DATA/OUTPUT/`, vérification SHA-256 en streaming, protection contre la traversée de répertoires et les liens symboliques.
 
-## 2. Audit des dépôts GitHub
+## 2. État plateforme, version & audit GitHub
+- **Version Android** : `1.0` (`versionCode = 1`, `app/build.gradle.kts`).
+- **État du dépôt / commit** : cet espace de travail AI Studio contient le **projet Android natif autonome (Kotlin/Compose)** sans dossier `.git` local. Il n'est pas poussé sur GitHub `zuinemahmoud/UAO-System` branche `main` (commit `ac76f96`), qui référence actuellement le dépôt Python/Termux (`uao/app.py` et `uao/analyzer.py` sont absents d'ici).
 - `https://github.com/zuinemahmoud/UAO-System` et `https://github.com/zuinemahmoud/MFTH` n'étaient pas accessibles publiquement lors de cette session.
 - Aucun commit ni push n'a été effectué sur GitHub.
-- Le moteur du **Module 3 (Master V9)** est donc une implémentation *clean-room* Android fidèle aux principes d'architecture UAO V9 et prête à être alignée dès que le propriétaire fournira les fichiers `mfth-v9.py` / `MFTH_AUDIO_ENGINE.py`.
+- Le moteur du **Module 3 (Master V9 Pro)** est donc une implémentation *clean-room* Android fidèle aux principes d'architecture UAO V9 et prête à être alignée dès que le propriétaire fournira les fichiers `mfth-v9.py` / `MFTH_AUDIO_ENGINE.py`.
 
 ## 3. Architecture Technique
 - **UI** : Jetpack Compose, Material 3 (thèmes Dark Studio & Daylight Studio), typographies locales (`Space Grotesk`, `Inter`, `JetBrains Mono`), layouts adaptatifs (`NavigationBar` compact / `NavigationRail` tablette).
@@ -44,18 +46,27 @@ Application Android professionnelle de traitement audio numérique, modulaire, l
 - `TEMP/` : tampons temporaires (nettoyables depuis Réglages).
 
 ## 6. Sécurité & Tests
-Tests unitaires JVM & Robolectric (`./gradlew :app:testDebugUnitTest`) couvrant :
-- Génération WAV synthétique reproductible.
-- Précision de l'analyseur DSP (Sample Peak, True Peak, RMS, LUFS, clipping, silences, DC offset).
-- Prévention traversée de répertoires, noms sûrs, écriture atomique non destructive, SHA-256.
-- Chaîne Cleaning (réduction DC/clics) et Mastering UAO-V9 (convergence LUFS & respect du ceiling True Peak).
-- Déterminisme du Fingerprint local.
-- Round-trip Watermark embed → detect (positif sur bonne clé, négatif sur mauvaise clé).
-- Écriture/relecture métadonnées RIFF `LIST`/`INFO`.
-- Génération des rapports JSON.
+- **Confidentialité des dossiers & sauvegardes** : droits POSIX propriétaire uniquement (`0700` sur les dossiers `UAO-DATA/*`, dont `REPORTS/`, et `0600` sur chaque rapport JSON écrit) ; exclusions explicites dans `backup_rules.xml` et `data_extraction_rules.xml` (`cloud-backup` exclut tout `UAO-DATA/*` ; `device-transfer` exclut `REPORTS/` et `TEMP/`).
+- **Intégrité SHA-256** : `UaoRepository.analyzeTrack` vérifie l'empreinte SHA-256 avant analyse (vs empreinte stockée à l'import) et après analyse (vs empreinte pré-analyse), et consigne `integrityVerified: true` dans le rapport JSON.
+- **Suite de tests automatisés** (`./gradlew :app:testDebugUnitTest`) — **15 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `ExampleRobolectricTest`) couvrant :
+  - Génération WAV synthétique reproductible.
+  - Précision de l'analyseur DSP (Sample Peak, True Peak, RMS, LUFS, clipping, silences, DC offset) et conservation SHA-256 avant/après analyse.
+  - Prévention traversée de répertoires, noms sûrs, écriture atomique non destructive, droits POSIX `0700`/`0600` sur `REPORTS/` et les rapports JSON.
+  - Chaîne Cleaning (DC, clics, De-Hum, De-Clip), Mastering UAO-V9 Pro (multibande, de-esser, saturation, match EQ, soft clip, ceiling True Peak) et Enhance (exciter, transient punch, similarité spectrale).
+  - Déterminisme du Fingerprint local.
+  - Round-trip Watermark embed → detect (positif sur bonne clé, négatif sur mauvaise clé).
+  - Écriture/relecture métadonnées RIFF `LIST`/`INFO`.
+  - Génération des rapports JSON.
 
-## 7. Limitations connues & Restant à faire
+## 7. Compilation APK & Limitations connues
+- **Script de compilation reproductible** : `scripts/build_apk.sh` exécute les tests (désactivables via `--skip-tests`), compile l'APK debug signé avec `debugConfig`, écrit `dist/UAO.apk` + `dist/UAO.apk.sha256`, et copie vers `~/storage/shared/Documents/UAO.apk` sous Termux (`--copy-to-documents`).
+- **Documentation Termux** : voir `BUILD_ANDROID_TERMUX.md` (prérequis SDK/JDK, mode `--low-ram`, limites `aapt2` ARM64 et installation depuis `Documents`).
+- **Permissions audio** : accès sans permission de stockage large via Android SAF (`OpenMultipleDocuments` / `CreateDocument`) et Photo Picker (`PickVisualMedia`).
+
+Limitations restantes :
 1. Audit exact ligne par ligne de `mfth-v9.py` et `MFTH_AUDIO_ENGINE.py` (en attente d'accès au dépôt privé MFTH).
-2. Encodeurs natifs optionnels non embarqués : FFmpeg/libFLAC/LAME (FLAC/MP3), Chromaprint/`fpcalc`, `audiowmark`.
-3. Réécriture binaire directe des tags ID3v2/MP4 (actuellement export sidecar JSON pour MP3/M4A/FLAC).
-4. Exécution et validation sur matériel Android physique modeste (non disponible dans cet environnement cloud).
+2. Intégration éventuelle du moteur Python `uao/*.py` (non présent dans cet espace AI Studio ; non embarqué sans accès aux sources).
+3. Encodeurs/outils natifs optionnels non embarqués dans l'APK : FFmpeg/FFprobe Android NDK (`libFLAC`/`LAME`), Chromaprint/`fpcalc`, `audiowmark` (le conteneur de build dispose uniquement de `/usr/bin/ffmpeg` et `/usr/bin/ffprobe` pour l'hôte Linux, non embarqués dans l'APK).
+4. Réécriture binaire directe des tags ID3v2/MP4 (actuellement export sidecar JSON pour MP3/M4A/FLAC).
+5. Validation sur matériel Android physique modeste (ni émulateur ni ADB dans cet environnement cloud).
+6. Push GitHub `zuinemahmoud/UAO-System` (`main`) non exécutable depuis l'agent (utiliser le panneau GitHub d'AI Studio).

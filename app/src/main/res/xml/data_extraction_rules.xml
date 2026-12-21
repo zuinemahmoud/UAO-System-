@@ -5,15 +5,14 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="UAO-DATA/REPORTS/" />
+        <exclude domain="file" path="UAO-DATA/TEMP/" />
+        <exclude domain="file" path="UAO-DATA/MUSIC/" />
+        <exclude domain="file" path="UAO-DATA/OUTPUT/" />
+        <exclude domain="file" path="UAO-DATA/REFERENCES/" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="UAO-DATA/REPORTS/" />
+        <exclude domain="file" path="UAO-DATA/TEMP/" />
     </device-transfer>
-    -->
 </data-extraction-rules>

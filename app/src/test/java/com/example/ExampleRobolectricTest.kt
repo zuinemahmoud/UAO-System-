@@ -59,4 +59,48 @@ class ExampleRobolectricTest {
         assertTrue(json.contains("\"lufs_integrated\""))
         sample.delete()
     }
+
+    @Test
+    fun `reports directory and json report enforce owner-only permissions`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = UaoStorageManager(context)
+        val reportFile = storage.writeJsonReportFile("privacy_check", "{\"ok\":true}")
+        try {
+            com.example.core.security.PathSecurity.requireInsideRoot(storage.reportsDir, reportFile)
+            val dirPerms = java.nio.file.Files.getPosixFilePermissions(storage.reportsDir.toPath())
+            val filePerms = java.nio.file.Files.getPosixFilePermissions(reportFile.toPath())
+
+            val forbidden = setOf(
+                java.nio.file.attribute.PosixFilePermission.GROUP_READ,
+                java.nio.file.attribute.PosixFilePermission.GROUP_WRITE,
+                java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_READ,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE
+            )
+            assertTrue("Reports dir must be owner-readable/writable/executable",
+                dirPerms.containsAll(
+                    setOf(
+                        java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE
+                    )
+                )
+            )
+            assertTrue("Reports dir must not grant group/other permissions: $dirPerms",
+                dirPerms.none { it in forbidden })
+            assertTrue("Report file must be owner-readable/writable",
+                filePerms.containsAll(
+                    setOf(
+                        java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
+                    )
+                )
+            )
+            assertTrue("Report file must not grant group/other/execute permissions: $filePerms",
+                filePerms.none { it in forbidden || it == java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE })
+        } finally {
+            reportFile.delete()
+        }
+    }
 }

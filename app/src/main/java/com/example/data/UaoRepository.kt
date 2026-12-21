@@ -181,6 +181,13 @@ class UaoRepository(
         saveReport: Boolean = true
     ): AnalysisResult = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        val hashBefore = PathSecurity.sha256(src)
+        if (hashBefore.isEmpty()) {
+            throw IllegalStateException("Unable to read source audio file for SHA-256 verification: ${src.name}")
+        }
+        if (track.sha256.isNotBlank() && hashBefore != track.sha256) {
+            throw SecurityException("Source integrity mismatch before analysis: file modified since import")
+        }
         val chunk = if (lowRamMode) 1024 else 4096
         val result = withDecodedWav(src, isCancelled) { wav, info, decoded ->
             AudioAnalyzer.analyzeWav(
@@ -195,6 +202,9 @@ class UaoRepository(
                 onProgress = onProgress
             )
         }
+        if (result.sha256 != hashBefore) {
+            throw SecurityException("Source integrity mismatch after analysis: file changed during analysis")
+        }
         if (track.id > 0) {
             db.audioTrackDao().updateAnalysisSummary(
                 track.id, result.lufsIntegrated, result.truePeakDbtp, result.clippingSamples
@@ -204,6 +214,8 @@ class UaoRepository(
             val paramsJson = JSONObject().apply {
                 put("silenceThresholdDb", silenceThresholdDb)
                 put("silenceMinMs", silenceMinMs)
+                put("integrityVerified", true)
+                put("sha256", result.sha256)
             }
             val summary = "LUFS ${"%.1f".format(result.lufsIntegrated)} · Peak ${"%.1f".format(result.samplePeakDbfs)} dBFS · True Peak ${"%.1f".format(result.truePeakDbtp)} dBTP · RMS ${"%.1f".format(result.rmsDbfs)} dBFS"
             persistReport(

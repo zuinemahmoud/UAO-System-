@@ -33,8 +33,20 @@ class UaoStorageManager(private val context: Context) {
     }
 
     fun ensureDirectories() {
-        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, tempDir).forEach {
-            if (!it.exists()) it.mkdirs()
+        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, tempDir).forEach { dir ->
+            if (!dir.exists()) dir.mkdirs()
+            applyOwnerOnlyPermissions(dir, isDir = true)
+        }
+    }
+
+    private fun applyOwnerOnlyPermissions(file: File, isDir: Boolean) {
+        file.setReadable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(false, false)
+        file.setWritable(true, true)
+        file.setExecutable(false, false)
+        if (isDir) {
+            file.setExecutable(true, true)
         }
     }
 
@@ -95,6 +107,7 @@ class UaoStorageManager(private val context: Context) {
         val targetFile = PathSecurity.uniqueNonOverwritingFile(reportsDir, fileName)
         tempFile.writeText(json, Charsets.UTF_8)
         PathSecurity.atomicCommit(tempFile, targetFile, dataRoot)
+        applyOwnerOnlyPermissions(targetFile, isDir = false)
         return targetFile
     }
 

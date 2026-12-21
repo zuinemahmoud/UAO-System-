@@ -202,4 +202,17 @@ class UaoDspUnitTest {
         val crossSim = AudioComparator.spectrumSimilarity(before.spectrumBandsDb, after.spectrumBandsDb)
         assertTrue("Cross similarity should remain high (>0.5), got $crossSim", crossSim > 0.5)
     }
+
+    @Test
+    fun `analyzer preserves source SHA-256 before and after analysis`() {
+        val wav = tempFolder.newFile("integrity_check.wav")
+        WavCodec.generateSyntheticWav(wav, SyntheticSignalType.CALIBRATION_SINE, sampleRate = 48000, durationSeconds = 1.0)
+        val hashBefore = PathSecurity.sha256(wav)
+        assertEquals(64, hashBefore.length)
+
+        val result = AudioAnalyzer.analyzeWav(wav)
+        val hashAfter = PathSecurity.sha256(wav)
+        assertEquals("Analyzer must report exact pre-analysis SHA-256", hashBefore, result.sha256)
+        assertEquals("Source file hash must remain unchanged after analysis", hashBefore, hashAfter)
+    }
 }
