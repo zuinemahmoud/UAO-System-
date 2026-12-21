@@ -93,6 +93,28 @@ object AutopilotJobStore {
         if (tmp.exists()) tmp.delete()
     }
 
+    fun computeRequiredStorageMb(
+        sourceSizeBytes: Long,
+        sampleRate: Int,
+        channels: Int,
+        durationMs: Long,
+        needsDecode: Boolean,
+        intermediateStages: Int = 2,
+        needsExport: Boolean = true
+    ): Long {
+        val sr = sampleRate.coerceIn(8000, 192000).toLong()
+        val ch = channels.coerceIn(1, 2).toLong()
+        val sec = (durationMs.coerceAtLeast(1000L) + 999L) / 1000L
+        val pcm24Bytes = sr * ch * 3L * sec
+        val workingPcm = maxOf(pcm24Bytes, sourceSizeBytes.coerceAtLeast(0L))
+        val decodeBytes = if (needsDecode) workingPcm else 0L
+        val stageBytes = workingPcm * intermediateStages.coerceIn(0, 4).toLong()
+        val exportBytes = if (needsExport) workingPcm + 4L * 1024L * 1024L else 0L
+        val marginBytes = 16L * 1024L * 1024L
+        val totalMb = (decodeBytes + stageBytes + exportBytes + marginBytes) / (1024L * 1024L)
+        return maxOf(MIN_REQUIRED_MB, totalMb)
+    }
+
     fun checkAvailableStorageMb(dir: File, requiredMb: Long = MIN_REQUIRED_MB): StorageHeadroomCheck {
         return try {
             dir.mkdirs()
@@ -109,14 +131,14 @@ object AutopilotJobStore {
                     ok = false,
                     freeMb = freeMb,
                     requiredMb = requiredMb,
-                    message = "Insufficient storage space: ${freeMb} MB free (minimum ${requiredMb} MB required for non-destructive temp buffers)."
+                    message = "Insufficient storage space: ${freeMb} MB free (minimum ${requiredMb} MB required for buffers & output)."
                 )
             } else {
                 StorageHeadroomCheck(
                     ok = true,
                     freeMb = freeMb,
                     requiredMb = requiredMb,
-                    message = "Storage headroom OK (${freeMb} MB free)."
+                    message = "Storage headroom OK (${freeMb} MB free, need ~${requiredMb} MB)."
                 )
             }
         } catch (e: Exception) {
@@ -128,6 +150,18 @@ object AutopilotJobStore {
                 message = "Storage headroom check via File.usableSpace (${freeMb} MB free)."
             )
         }
+    }
+
+    fun cleanupStaleTemps(tempDir: File, maxAgeMs: Long = 6L * 3600L * 1000L): Int {
+        if (!tempDir.exists() || !tempDir.isDirectory) return 0
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        var deleted = 0
+        tempDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name != CHECKPOINT_FILE && f.lastModified() < cutoff) {
+                if (f.delete()) deleted++
+            }
+        }
+        return deleted
     }
 
     fun acquireSingleHeavyEngineLock() {

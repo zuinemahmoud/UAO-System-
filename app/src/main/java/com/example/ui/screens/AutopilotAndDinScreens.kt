@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -48,9 +52,21 @@ fun AutopilotAndDinScreen(
     onApplyCompanionCommand: (CompanionCommand) -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onChangeTrack: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    thermalSnapshot: ThermalSnapshot = ThermalSnapshot(),
+    backgroundWorkStatus: String = "",
+    backgroundWorkRunning: Boolean = false,
+    onRunBackgroundAutopilot: (AudioTrackItem) -> Unit = {},
+    onCancelBackgroundAutopilot: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    var pendingBgTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        pendingBgTrack?.let(onRunBackgroundAutopilot)
+        pendingBgTrack = null
+    }
     var companionInput by remember { mutableStateOf("") }
     var dinViewMode by remember { mutableStateOf(0) } // 0 = User Summary, 1 = Technical Dossier
     var showRegistry by remember { mutableStateOf(false) }
@@ -133,7 +149,7 @@ fun AutopilotAndDinScreen(
 
                         Text("3 · EXPORT & OPTIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(listOf(ExportFormat.WAV_24, ExportFormat.WAV_16, ExportFormat.AAC_M4A)) { fmt ->
+                            items(ExportFormat.entries.filter { it.supportedNatively }) { fmt ->
                                 FilterChip(
                                     selected = prefs.targetExportFormat == fmt,
                                     onClick = { onUpdatePrefs(prefs.copy(targetExportFormat = fmt)) },
@@ -172,6 +188,32 @@ fun AutopilotAndDinScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Run UAO Autopilot (${prefs.level.label})")
                             }
+                            if (!backgroundWorkRunning) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val t = activeTrack ?: return@OutlinedButton
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            pendingBgTrack = t
+                                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            onRunBackgroundAutopilot(t)
+                                        }
+                                    },
+                                    enabled = activeTrack != null,
+                                    modifier = Modifier.fillMaxWidth().testTag("run_autopilot_bg_button")
+                                ) {
+                                    Icon(Icons.Default.WorkHistory, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Queue in Background (WorkManager)")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onCancelBackgroundAutopilot,
+                                    modifier = Modifier.fillMaxWidth().testTag("cancel_autopilot_bg_button")
+                                ) {
+                                    Text("Cancel Background Worker")
+                                }
+                            }
                         } else {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -183,6 +225,24 @@ fun AutopilotAndDinScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                     modifier = Modifier.weight(1f).testTag("autopilot_cancel_button")
                                 ) { Text("Cancel") }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Thermal Guard: ${thermalSnapshot.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (thermalSnapshot.shouldThrottle) PeakAmber else NominalGreen
+                            )
+                            if (backgroundWorkStatus.isNotBlank()) {
+                                Text(
+                                    backgroundWorkStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }

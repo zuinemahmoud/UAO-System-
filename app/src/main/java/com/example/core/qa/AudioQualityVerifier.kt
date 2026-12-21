@@ -175,38 +175,74 @@ object AudioQualityVerifier {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
 
-        val srcShaAfter = if (sourceFile.exists() && sourceFile.isFile) PathSecurity.sha256(sourceFile) else ""
-        val srcOk = sourceSha256Before.isBlank() || srcShaAfter == sourceSha256Before
-        if (!srcOk) errors.add("Source SHA-256 changed after export")
+        val srcShaAfter = try {
+            if (sourceFile.exists() && sourceFile.isFile) PathSecurity.sha256(sourceFile) else ""
+        } catch (_: Throwable) { "" }
+        val srcOk = sourceSha256Before.isNotBlank() && srcShaAfter == sourceSha256Before
+        if (!srcOk) errors.add("Original source SHA-256 missing, changed, or unreadable after export")
+
+        fun failedReport(): ExportVerificationReport = ExportVerificationReport(
+            passed = false, format = "?", codec = "?", sampleRate = 0, bitDepth = 0,
+            channels = 0, bitrateKbps = 0, durationMs = 0L, fileSizeBytes = if (outputFile.exists()) outputFile.length() else 0L,
+            lufsIntegrated = -99.0, lufsShortTermMax = -99.0, loudnessRangeLu = 0.0,
+            samplePeakDbfs = -99.0, truePeakDbtp = -99.0, rmsDbfs = -99.0,
+            clippingSamples = 0L, stereoCorrelation = 0.0, outputSha256 = "",
+            sourceIntegrityOk = srcOk, errors = errors.toList(), warnings = warnings.toList()
+        )
 
         val exists = outputFile.exists() && outputFile.isFile && outputFile.length() > 0L
         if (!exists) {
             errors.add("Exported file is missing or empty")
-            return ExportVerificationReport(
-                passed = false, format = "?", codec = "?", sampleRate = 0, bitDepth = 0,
-                channels = 0, bitrateKbps = 0, durationMs = 0L, fileSizeBytes = 0L,
-                lufsIntegrated = -99.0, lufsShortTermMax = -99.0, loudnessRangeLu = 0.0,
-                samplePeakDbfs = -99.0, truePeakDbtp = -99.0, rmsDbfs = -99.0,
-                clippingSamples = 0L, stereoCorrelation = 0.0, outputSha256 = "",
-                sourceIntegrityOk = srcOk, errors = errors, warnings = warnings
-            )
+            return failedReport()
         }
 
-        val probe = MediaDecoder.probe(outputFile)
-        val outSha = PathSecurity.sha256(outputFile)
+        val probe = try {
+            MediaDecoder.probe(outputFile)
+        } catch (t: Throwable) {
+            errors.add("Container probe failed: ${t.message ?: t.javaClass.simpleName}")
+            return failedReport()
+        }
+
+        val outSha = try {
+            PathSecurity.sha256(outputFile)
+        } catch (t: Throwable) {
+            errors.add("Output SHA-256 calculation failed: ${t.message ?: t.javaClass.simpleName}")
+            ""
+        }
+        if (outSha.isBlank()) {
+            errors.add("Output SHA-256 is empty")
+            return failedReport()
+        }
+
         val isWav = WavCodec.isWavFile(outputFile)
-        val decodedFile = if (isWav) outputFile else {
-            val tmp = tempDecodeWav ?: error("tempDecodeWav required for lossy post-decode verification")
-            MediaDecoder.decodeToTempWav(outputFile, tmp) { false }
+        val decodedFile = if (isWav) {
+            outputFile
+        } else {
+            val tmp = tempDecodeWav
+            if (tmp == null) {
+                errors.add("Temporary decode WAV buffer is required for post-decode verification of ${probe.format}")
+                return failedReport()
+            }
+            try {
+                MediaDecoder.decodeToTempWav(outputFile, tmp) { false }
+            } catch (t: Throwable) {
+                errors.add("Post-export decode failed for ${outputFile.name}: ${t.message ?: t.javaClass.simpleName}")
+                return failedReport()
+            }
             tmp
         }
 
-        val analysis = AudioAnalyzer.analyzeWav(
-            wavFile = decodedFile,
-            originalFile = outputFile,
-            containerInfo = probe,
-            isLossyDecoded = !isWav
-        )
+        val analysis = try {
+            AudioAnalyzer.analyzeWav(
+                wavFile = decodedFile,
+                originalFile = outputFile,
+                containerInfo = probe,
+                isLossyDecoded = !isWav
+            )
+        } catch (t: Throwable) {
+            errors.add("Post-decode audio analysis failed: ${t.message ?: t.javaClass.simpleName}")
+            return failedReport()
+        }
 
         if (analysis.clippingSamples > 0L) {
             warnings.add("Post-encode clipping detected: ${analysis.clippingSamples} clipped sample(s)")
@@ -216,6 +252,12 @@ object AudioQualityVerifier {
         }
         if (probe.channels >= 2 && analysis.stereoCorrelation < 0.0) {
             warnings.add("Negative stereo phase correlation (${"%.2f".format(analysis.stereoCorrelation)})")
+        }
+        if (probe.sampleRate <= 0) {
+            errors.add("Exported sample rate is invalid (${probe.sampleRate})")
+        }
+        if (probe.channels <= 0) {
+            errors.add("Exported channel count is invalid (${probe.channels})")
         }
         if (probe.durationMs <= 0L) {
             errors.add("Exported duration is zero")
@@ -244,5 +286,13 @@ object AudioQualityVerifier {
             errors = errors,
             warnings = warnings
         )
+    }
+
+    fun quarantineOrDeleteFailedExport(file: File): Boolean {
+        return try {
+            if (file.exists()) file.delete() else true
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

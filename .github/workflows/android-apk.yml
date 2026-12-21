@@ -17,12 +17,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
+
+      - name: Cache Robolectric & Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.robolectric
+          key: ${{ runner.os }}-robolectric-sdk36-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-sdk36-
 
       - name: Android SDK
         uses: android-actions/setup-android@v3

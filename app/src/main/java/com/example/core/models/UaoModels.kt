@@ -17,7 +17,7 @@ enum class ModuleType(
     METADATA("metadata", "06", "Metadata", "Tags", "RIFF INFO tags, Photo Picker artwork & JSON sidecar"),
     FINGERPRINT("fingerprint", "07", "Fingerprint", "Print", "Local acoustic constellation signature (offline)", optionalToolNote = "fpcalc optional"),
     WATERMARK("watermark", "08", "Watermark", "Mark", "Local spread-spectrum echo mark embed & detect", optionalToolNote = "audiowmark optional"),
-    EXPORT("export", "09", "Export / Convert", "Export", "WAV 16/24-bit & AAC M4A with format verification", optionalToolNote = "FLAC/MP3 encoder optional"),
+    EXPORT("export", "09", "Export / Convert", "Export", "WAV 16/24, FLAC, MP3, Opus & AAC M4A with verification", optionalToolNote = "OGG Vorbis optional"),
     BATCH("batch", "10", "Batch Queue", "Batch", "Sequential queue with isolated error handling"),
     PRESETS("presets", "11", "Presets", "Presets", "Custom profiles with JSON import & export"),
     REPORTS("reports", "12", "Reports", "History", "Operation history, before/after metrics & JSON"),
@@ -194,10 +194,10 @@ enum class ExportQualityLevel(
     val wavBitDepthHint: Int,
     val note: String
 ) {
-    NORMAL("Normal", 128, 16, "AAC 128 kbps · WAV 16-bit PCM"),
-    HIGH("High", 192, 16, "AAC 192 kbps · WAV 16-bit PCM"),
-    VERY_HIGH("Very High", 256, 24, "AAC 256 kbps · WAV 24-bit PCM"),
-    MAXIMUM("Maximum", 320, 24, "AAC 320 kbps · WAV 24-bit PCM")
+    NORMAL("Normal", 128, 16, "128 kbps (AAC/MP3/Opus) · WAV/FLAC 16-bit"),
+    HIGH("High", 192, 16, "192 kbps (AAC/MP3/Opus) · WAV/FLAC 16-bit"),
+    VERY_HIGH("Very High", 256, 24, "256 kbps AAC/MP3 · 192k Opus · WAV/FLAC 24-bit"),
+    MAXIMUM("Maximum", 320, 24, "320 kbps AAC/MP3 · 256k Opus · WAV/FLAC 24-bit")
 }
 
 enum class ExportFormat(
@@ -209,11 +209,11 @@ enum class ExportFormat(
 ) {
     WAV_16("WAV 16-bit PCM", "wav", true, true, "Lossless PCM (universal, source rate preserved)"),
     WAV_24("WAV 24-bit PCM", "wav", true, true, "Lossless studio PCM (source rate preserved)"),
+    FLAC("FLAC (Lossless)", "flac", true, true, "Embedded RFC 9639 pure-Kotlin lossless encoder (16/24-bit)"),
     AAC_M4A("AAC (.m4a)", "m4a", true, false, "Android MediaCodec AAC-LC (lossy)"),
-    FLAC("FLAC (optional)", "flac", false, true, "Requires libFLAC BSD-3 native module (not bundled)"),
-    MP3("MP3 (optional)", "mp3", false, false, "Requires LAME LGPL native module (not bundled)"),
-    OGG_VORBIS("OGG Vorbis (optional)", "ogg", false, false, "Requires libvorbis BSD-3 native module (not bundled)"),
-    OPUS("Opus (optional)", "opus", false, false, "Requires libopus BSD-3 native module (not bundled)")
+    MP3("MP3 (LAME)", "mp3", true, false, "Embedded Jump3r pure-Java MP3 encoder (96–320 kbps)"),
+    OPUS("Opus (.opus)", "opus", true, false, "Embedded Concentus OggOpus encoder (48 kHz)"),
+    OGG_VORBIS("OGG Vorbis (optional)", "ogg", false, false, "Requires libvorbis BSD-3 native module (not bundled)")
 }
 
 data class ExportParams(
@@ -332,7 +332,12 @@ data class EngineAvailability(
     val ffmpegBundled: Boolean = false,
     val fpcalcBundled: Boolean = false,
     val audiowmarkBundled: Boolean = false,
-    val pythonRuntimeBundled: Boolean = false
+    val pythonRuntimeBundled: Boolean = false,
+    val flacBundled: Boolean = true,
+    val mp3Bundled: Boolean = true,
+    val opusBundled: Boolean = true,
+    val stemSeparatorBundled: Boolean = true,
+    val workManagerAvailable: Boolean = true
 )
 
 enum class SyntheticSignalType(val label: String, val description: String) {

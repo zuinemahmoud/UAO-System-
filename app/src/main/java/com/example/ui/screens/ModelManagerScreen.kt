@@ -53,7 +53,7 @@ fun ModelManagerScreen(
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            ModelOrchestrator.refreshInstalledStates(storage.modelsDir)
+            ModelOrchestrator.ensureBundledAssetsInstalled(context, storage.modelsDir, storage.tempDir)
         }
     }
 
@@ -172,7 +172,7 @@ fun ModelManagerScreen(
             }
             item {
                 Text(
-                    "Note: Heavy stem separation (Demucs) is deferred to the roadmap for Galaxy A05s stability.",
+                    "Built-in DSP 4-Stem Separator (HPSS + Mid/Side + Band Masking) runs offline in Vocal & Sample Studio. Heavy neural Demucs & local LLMs stay deferred.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -234,6 +234,29 @@ fun ModelManagerScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.action_cancel))
                                 }
+                            } else if (m.bundledAssetName.isNotBlank() && !isInstalled) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val okFile = withContext(Dispatchers.IO) {
+                                                ModelOrchestrator.ensureBundledModelInstalled(
+                                                    context, m, storage.modelsDir, storage.tempDir
+                                                ).also {
+                                                    ModelOrchestrator.refreshInstalledStates(storage.modelsDir)
+                                                }
+                                            }
+                                            onMessage(
+                                                if (okFile != null) "${m.name} installed offline from APK & SHA-256 verified"
+                                                else "Bundled asset extraction failed"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("install_bundled_${m.id}_button")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Install Offline (APK)")
+                                }
                             } else if (m.downloadUrl.isNotBlank() && !isInstalled) {
                                 Button(
                                     onClick = {
@@ -278,7 +301,7 @@ fun ModelManagerScreen(
             }
             item {
                 Text(
-                    "Note: Heavy stem separation (Demucs) and local LLMs (LiteRT-LM) are deferred until runtime integration & Galaxy A05s 4 GB RAM measurements are completed.",
+                    "Note: Local LLMs (LiteRT-LM) and heavy neural Demucs remain excluded/deferred per device policy; Basic Pitch LiteRT is embedded offline.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

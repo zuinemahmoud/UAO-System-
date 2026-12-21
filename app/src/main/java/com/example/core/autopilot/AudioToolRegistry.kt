@@ -210,15 +210,15 @@ object AudioToolRegistry {
         ),
         RegisteredAudioTool(
             id = "uao_converter_wav_aac",
-            name = "AudioConverter (Bit-Perfect WAV + TPDF 16b + MediaCodec AAC + Hann-Sinc SRC)",
-            version = "4.4",
+            name = "AudioConverter (WAV 16/24 + FLAC + MP3 + Opus + MediaCodec AAC)",
+            version = "5.1",
             category = "CONVERT_EXPORT",
-            supportedFormats = listOf("WAV_16", "WAV_24", "AAC_M4A"),
-            estimatedRamMb = 24,
+            supportedFormats = listOf("WAV_16", "WAV_24", "FLAC", "AAC_M4A", "MP3", "OPUS"),
+            estimatedRamMb = 28,
             cpuSpeedClass = "MEDIUM",
             offlineCapable = true,
-            dependencies = listOf("WavCodec", "Android MediaCodec"),
-            license = "Internal + Android MediaCodec",
+            dependencies = listOf("WavCodec", "FlacEncoder", "Jump3r 1.0.5", "Concentus 1.0.2", "Android MediaCodec"),
+            license = "Internal + LGPL/BSD-3 Pure-JVM",
             supportsCancel = true,
             supportsResume = true,
             riskLevel = ToolRiskLevel.LOW,
@@ -227,13 +227,13 @@ object AudioToolRegistry {
         RegisteredAudioTool(
             id = "uao_qa_verifier",
             name = "AudioQualityVerifier + QualityGuardian",
-            version = "5.0",
+            version = "5.1",
             category = "QA",
-            supportedFormats = listOf("WAV", "AAC_M4A"),
+            supportedFormats = listOf("WAV", "FLAC", "AAC_M4A", "MP3", "OPUS"),
             estimatedRamMb = 14,
             cpuSpeedClass = "FAST",
             offlineCapable = true,
-            dependencies = listOf("AudioAnalyzer"),
+            dependencies = listOf("AudioAnalyzer", "MediaDecoder"),
             license = "Internal MFTH/UAO Clean-Room",
             supportsCancel = true,
             supportsResume = false,
@@ -242,54 +242,67 @@ object AudioToolRegistry {
         ),
         RegisteredAudioTool(
             id = "codec_flac_optional",
-            name = "FLAC Native Encoder (libFLAC)",
-            version = "not-bundled",
+            name = "FLAC Lossless Encoder (RFC 9639 Pure-Kotlin)",
+            version = "1.0",
             category = "CONVERT_EXPORT",
             supportedFormats = listOf("FLAC"),
-            estimatedRamMb = 0,
-            cpuSpeedClass = "N/A",
+            estimatedRamMb = 8,
+            cpuSpeedClass = "FAST",
             offlineCapable = true,
-            dependencies = listOf("libFLAC native JNI"),
-            license = "BSD-3-Clause (not bundled)",
-            supportsCancel = false,
+            dependencies = listOf("FlacEncoder (Pure-Kotlin RFC 9639)"),
+            license = "Internal MFTH/UAO Clean-Room",
+            supportsCancel = true,
             supportsResume = false,
             riskLevel = ToolRiskLevel.LOW,
-            available = false,
-            unavailableReason = "libFLAC native encoder is not bundled in this APK."
+            available = availability.flacBundled && availability.pureKotlinDsp
         ),
         RegisteredAudioTool(
             id = "codec_mp3_optional",
-            name = "MP3 Native Encoder (LAME)",
-            version = "not-bundled",
+            name = "MP3 Encoder (Jump3r LAME Pure-Java)",
+            version = "1.0.5",
             category = "CONVERT_EXPORT",
             supportedFormats = listOf("MP3"),
-            estimatedRamMb = 0,
-            cpuSpeedClass = "N/A",
+            estimatedRamMb = 10,
+            cpuSpeedClass = "FAST",
             offlineCapable = true,
-            dependencies = listOf("libmp3lame native JNI"),
-            license = "LGPL-2.0 (not bundled)",
-            supportsCancel = false,
+            dependencies = listOf("de.sciss:jump3r:1.0.5"),
+            license = "LGPL-2.0",
+            supportsCancel = true,
             supportsResume = false,
-            riskLevel = ToolRiskLevel.HIGH,
-            available = false,
-            unavailableReason = "LAME MP3 encoder is not bundled (LGPL dynamic linking not present)."
+            riskLevel = ToolRiskLevel.LOW,
+            available = availability.mp3Bundled && availability.pureKotlinDsp
         ),
         RegisteredAudioTool(
             id = "codec_ogg_opus_optional",
-            name = "OGG Vorbis / Opus Encoders",
-            version = "not-bundled",
+            name = "Opus Encoder (Concentus OggOpus)",
+            version = "1.0.2",
             category = "CONVERT_EXPORT",
-            supportedFormats = listOf("OGG", "OPUS"),
-            estimatedRamMb = 0,
-            cpuSpeedClass = "N/A",
+            supportedFormats = listOf("OPUS"),
+            estimatedRamMb = 10,
+            cpuSpeedClass = "FAST",
             offlineCapable = true,
-            dependencies = listOf("libvorbis / libopus native JNI"),
-            license = "BSD-3-Clause (not bundled)",
-            supportsCancel = false,
+            dependencies = listOf("io.github.jaredmdobson:concentus:1.0.2"),
+            license = "BSD-3-Clause (Opus)",
+            supportsCancel = true,
             supportsResume = false,
             riskLevel = ToolRiskLevel.LOW,
-            available = false,
-            unavailableReason = "libvorbis and libopus native encoders are not bundled."
+            available = availability.opusBundled && availability.pureKotlinDsp
+        ),
+        RegisteredAudioTool(
+            id = "uao_stem_separator_4",
+            name = "StemSeparatorEngine (HPSS + M/S + Band Masking 4-Stem)",
+            version = "1.0",
+            category = "STEMS",
+            supportedFormats = listOf("WAV"),
+            estimatedRamMb = 24,
+            cpuSpeedClass = "MEDIUM",
+            offlineCapable = true,
+            dependencies = listOf("FftProcessor", "WavCodec"),
+            license = "Internal MFTH/UAO Clean-Room",
+            supportsCancel = true,
+            supportsResume = false,
+            riskLevel = ToolRiskLevel.MEDIUM,
+            available = availability.stemSeparatorBundled && availability.pureKotlinDsp
         ),
         RegisteredAudioTool(
             id = "external_ffmpeg",
@@ -323,7 +336,7 @@ object AudioToolRegistry {
             supportsResume = false,
             riskLevel = ToolRiskLevel.HIGH,
             available = false,
-            unavailableReason = "LiteRT-LM runtime is not bundled; using deterministic offline rules instead."
+            unavailableReason = "LiteRT-LM runtime is excluded by design; using deterministic offline rules instead."
         ),
         RegisteredAudioTool(
             id = "lookup_acoustid",
@@ -348,8 +361,11 @@ object AudioToolRegistry {
         if (!format.supportedNatively) return false
         return when (format) {
             ExportFormat.WAV_16, ExportFormat.WAV_24 -> availability.pureKotlinDsp
+            ExportFormat.FLAC -> availability.pureKotlinDsp && availability.flacBundled
             ExportFormat.AAC_M4A -> availability.pureKotlinDsp && availability.androidMediaCodec
-            ExportFormat.FLAC, ExportFormat.MP3, ExportFormat.OGG_VORBIS, ExportFormat.OPUS -> false
+            ExportFormat.MP3 -> availability.pureKotlinDsp && availability.mp3Bundled
+            ExportFormat.OPUS -> availability.pureKotlinDsp && availability.opusBundled
+            ExportFormat.OGG_VORBIS -> false
         }
     }
 

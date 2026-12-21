@@ -74,12 +74,21 @@ fun MidiStudioScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     val cancelFlag = remember { AtomicBoolean(false) }
 
-    val basicPitchInstalled = remember(storage.modelsDir) {
+    var basicPitchInstalled by remember(storage.modelsDir) {
         val spec = ModelCatalog.findById("basic_pitch_litert")
-        if (spec != null) {
-            val f = ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
-            f.exists() && f.length() > 0L
-        } else false
+        mutableStateOf(
+            if (spec != null) {
+                val f = ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
+                f.exists() && f.length() > 0L
+            } else false
+        )
+    }
+
+    LaunchedEffect(storage.modelsDir) {
+        val installed = withContext(Dispatchers.IO) {
+            ModelOrchestrator.ensureBundledBasicPitchInstalled(context, storage.modelsDir, storage.tempDir) != null
+        }
+        if (installed) basicPitchInstalled = true
     }
 
     // 8 visible rows spanning one octave in the active scale above C4+root
@@ -432,8 +441,8 @@ fun MidiStudioScreen(
                             onClick = {
                                 val t = track ?: return@OutlinedButton
                                 val spec = ModelCatalog.findById("basic_pitch_litert")
-                                if (spec == null || !basicPitchInstalled) {
-                                    onMessage("Download Basic Pitch (LiteRT) in Model Manager first (~1 MiB)")
+                                if (spec == null) {
+                                    onMessage("Basic Pitch model spec unavailable")
                                     return@OutlinedButton
                                 }
                                 busy = true
@@ -442,7 +451,10 @@ fun MidiStudioScreen(
                                     try {
                                         val tx = ModelOrchestrator.withSingleEngine(spec.id) {
                                             withContext(Dispatchers.IO) {
-                                                val modelFile = ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
+                                                val modelFile = ModelOrchestrator.ensureBundledBasicPitchInstalled(
+                                                    context, storage.modelsDir, storage.tempDir
+                                                ) ?: ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
+                                                basicPitchInstalled = modelFile.exists() && modelFile.length() > 0L
                                                 val src = File(t.filePath)
                                                 val inWav = if (WavCodec.isWavFile(src)) src else storage.createTempFile("bp_in", "wav").also {
                                                     MediaDecoder.decodeToTempWav(src, it) { cancelFlag.get() }

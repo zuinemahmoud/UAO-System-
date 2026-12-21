@@ -50,7 +50,7 @@ fun ExportScreen(
     onContextualAuto: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "09 · Export / Convert", subtitle = "REAL WAV & MEDIACODEC AAC + POST-EXPORT VERIFY", onBack = onBack)
+        StudioTopHeader(title = "09 · Export / Convert", subtitle = "WAV · FLAC · MP3 · OPUS · AAC + POST-EXPORT VERIFY", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -106,7 +106,7 @@ fun ExportScreen(
                                 FilterChip(
                                     selected = params.qualityLevel == level,
                                     onClick = {
-                                        val nextFormat = if (params.format.lossless && params.format.supportedNatively) {
+                                        val nextFormat = if ((params.format == ExportFormat.WAV_16 || params.format == ExportFormat.WAV_24) && params.format.supportedNatively) {
                                             if (level.wavBitDepthHint == 24) ExportFormat.WAV_24 else ExportFormat.WAV_16
                                         } else params.format
                                         onParamsChange(
@@ -179,11 +179,14 @@ fun ExportScreen(
                             FilterChip(selected = params.channels == 2, onClick = { onParamsChange(params.copy(channels = 2)) }, label = { Text("Stereo") }, modifier = Modifier.weight(1f))
                         }
 
-                        if (params.format == ExportFormat.AAC_M4A) {
-                            LabeledSlider("AAC-LC Target Bitrate", "${params.bitrateKbps} kbps", params.bitrateKbps.toFloat(), 96f..320f) {
+                        if (params.format == ExportFormat.AAC_M4A || params.format == ExportFormat.MP3 || params.format == ExportFormat.OPUS) {
+                            val minRate = if (params.format == ExportFormat.OPUS) 48f else 96f
+                            val maxRate = if (params.format == ExportFormat.OPUS) 256f else 320f
+                            val clampedBitrate = params.bitrateKbps.toFloat().coerceIn(minRate, maxRate)
+                            LabeledSlider("${params.format.label} Bitrate", "${clampedBitrate.toInt()} kbps", clampedBitrate, minRate..maxRate) {
                                 onParamsChange(params.copy(bitrateKbps = it.toInt()))
                             }
-                        } else if (params.format == ExportFormat.WAV_16) {
+                        } else if (params.format == ExportFormat.WAV_16 || params.format == ExportFormat.FLAC) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -191,7 +194,7 @@ fun ExportScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("TPDF Dither (bit-depth reduction only)", style = MaterialTheme.typography.bodyMedium)
-                                    Text("Applied only when reducing 24/32-bit to 16-bit PCM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Applied only when reducing 24/32-bit to 16-bit PCM/FLAC", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Switch(checked = params.dither, onCheckedChange = { onParamsChange(params.copy(dither = it)) })
                             }

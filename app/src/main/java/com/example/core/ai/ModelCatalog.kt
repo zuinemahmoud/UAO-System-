@@ -55,7 +55,8 @@ data class LocalModelSpec(
     val compatibility: RamCompatibility,
     val tasks: String,
     val runtimeStatus: String,
-    val selectable: Boolean = true
+    val selectable: Boolean = true,
+    val bundledAssetName: String = ""
 )
 
 data class ModelValidationResult(
@@ -109,8 +110,9 @@ object ModelCatalog {
             fileName = BASIC_PITCH_FILE,
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Polyphonic audio-to-MIDI (22.05 kHz mono 2s windows, onset + note + contour)",
-            runtimeStatus = "Downloadable on demand · SHA-256 pinned · LiteRT CPU/GPU",
-            selectable = true
+            runtimeStatus = "Bundled offline in APK assets · SHA-256 verified · LiteRT CPU/GPU",
+            selectable = true,
+            bundledAssetName = BASIC_PITCH_FILE
         ),
         // Local LLMs strictly < 900 MiB file size are DEFERRED (selectable = false) until LiteRT-LM runtime
         // is genuinely integrated, sources verified, and RAM measured on Galaxy A05s (4 GB RAM).

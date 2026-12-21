@@ -2,6 +2,7 @@ package com.example.core.autopilot
 
 import com.example.core.models.AnalysisResult
 import com.example.core.models.MetadataDraft
+import com.example.core.qa.ExportVerificationReport
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -40,8 +41,9 @@ data class DinFingerprintReport(
     val compactCode: String = "",
     val peakCount: Int = 0,
     val signatureHex: String = "",
+    val sha256Digest: String = "",
     val duplicateFiles: List<String> = emptyList(),
-    val acoustIdNote: String = "Local FFT signature only (AcoustID/fpcalc optional & offline)"
+    val acoustIdNote: String = "Local FFT acoustic fingerprint (separate from SHA-256 file hash)"
 )
 
 data class DinWatermarkReport(
@@ -84,6 +86,7 @@ data class DinReport(
     val validations: List<String>,
     val beforeMetrics: AnalysisResult,
     val afterMetrics: AnalysisResult?,
+    val afterExportMetrics: ExportVerificationReport? = null,
     val metadataReport: DinMetadataReport,
     val coverStatus: DinCoverStatus,
     val coverPath: String? = null,
@@ -142,8 +145,18 @@ data class DinReport(
             }
         })
         put("validations", JSONArray(validations))
+        put("metrics_source_container", JSONObject().apply {
+            put("format", beforeMetrics.format)
+            put("codec", beforeMetrics.codec)
+            put("sample_rate", beforeMetrics.sampleRate)
+            put("bit_depth", beforeMetrics.bitDepth)
+            put("channels", beforeMetrics.channels)
+            put("size_bytes", beforeMetrics.sizeBytes)
+            put("lossy_decoded_baseline", beforeMetrics.isLossyDecoded)
+        })
         put("metrics_before", metricsJson(beforeMetrics))
         if (afterMetrics != null) put("metrics_after", metricsJson(afterMetrics))
+        if (afterExportMetrics != null) put("metrics_after_export_decoded", afterExportMetrics.toJson())
         put("metadata", JSONObject().apply {
             put("status_note", metadataReport.statusNote)
             put("saved_copy_path", metadataReport.savedCopyPath ?: "")
@@ -156,6 +169,9 @@ data class DinReport(
         put("cover_path", coverPath ?: "")
         put("fingerprint", JSONObject().apply {
             put("executed", fingerprintReport.executed)
+            put("acoustic_compact_code", fingerprintReport.compactCode)
+            put("acoustic_signature_hex", fingerprintReport.signatureHex)
+            put("sha256_file_digest", fingerprintReport.sha256Digest)
             put("compact_code", fingerprintReport.compactCode)
             put("peak_count", fingerprintReport.peakCount)
             put("duplicates", JSONArray(fingerprintReport.duplicateFiles))

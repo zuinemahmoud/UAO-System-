@@ -48,6 +48,9 @@ object MediaDecoder {
             )
         }
 
+        probeFlac(file)?.let { return it }
+        OggOpusEncoder.probeOggOpus(file)?.let { return it }
+
         val extractor = MediaExtractor()
         var sampleRate = 44100
         var channels = 2
@@ -130,6 +133,12 @@ object MediaDecoder {
         tempWavFile: File,
         isCancelled: () -> Boolean = { false }
     ): WavCodec.WavHeader {
+        if (probeFlac(sourceFile) != null) {
+            return FlacDecoder.decodeFlacToWav(sourceFile, tempWavFile, isCancelled)
+        }
+        if (OggOpusEncoder.probeOggOpus(sourceFile) != null) {
+            return OggOpusEncoder.decodeOggOpusToWav(sourceFile, tempWavFile, isCancelled)
+        }
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -338,6 +347,57 @@ object MediaDecoder {
                 try { muxer?.stop() } catch (_: Exception) {}
             }
             try { muxer?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun probeFlac(file: File): AudioContainerInfo? {
+        if (!file.exists() || file.length() < 42L) return null
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val magic = ByteArray(4)
+                if (raf.read(magic) < 4) return null
+                if (magic[0] != 'f'.code.toByte() || magic[1] != 'L'.code.toByte() ||
+                    magic[2] != 'a'.code.toByte() || magic[3] != 'C'.code.toByte()
+                ) return null
+                val blockHead = ByteArray(4)
+                if (raf.read(blockHead) < 4) return null
+                val blockType = blockHead[0].toInt() and 0x7F
+                if (blockType != 0) return null
+                val si = ByteArray(34)
+                if (raf.read(si) < 34) return null
+                // STREAMINFO bytes 10..17 hold SR(20b), Ch-1(3b), Bps-1(5b), TotalSamples(36b)
+                val b10 = si[10].toInt() and 0xFF
+                val b11 = si[11].toInt() and 0xFF
+                val b12 = si[12].toInt() and 0xFF
+                val b13 = si[13].toInt() and 0xFF
+                val b14 = si[14].toInt() and 0xFF
+                val b15 = si[15].toInt() and 0xFF
+                val b16 = si[16].toInt() and 0xFF
+                val b17 = si[17].toInt() and 0xFF
+
+                val sampleRate = (b10 shl 12) or (b11 shl 4) or (b12 ushr 4)
+                val channels = (((b12 ushr 1) and 0x07) + 1).coerceIn(1, 2)
+                val bitDepth = (((b12 and 0x01) shl 4) or (b13 ushr 4)) + 1
+                val totalSamples = ((b13.toLong() and 0x0FL) shl 32) or
+                    (b14.toLong() shl 24) or
+                    (b15.toLong() shl 16) or
+                    (b16.toLong() shl 8) or
+                    b17.toLong()
+                if (sampleRate <= 0) return null
+                val durationMs = if (totalSamples > 0L) (totalSamples * 1000L) / sampleRate else 0L
+                val bitrateKbps = if (durationMs > 0L) ((file.length() * 8L) / durationMs).toInt() else 0
+                AudioContainerInfo(
+                    format = "FLAC",
+                    codec = "FLAC $bitDepth-bit Lossless",
+                    sampleRate = sampleRate,
+                    bitDepth = bitDepth,
+                    channels = channels,
+                    durationMs = durationMs,
+                    bitrateKbps = bitrateKbps
+                )
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 }

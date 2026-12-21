@@ -195,6 +195,68 @@ object ModelOrchestrator {
         }
     }
 
+    /**
+     * Extracts all offline-bundled model assets (such as `basicpitch.tflite`) into [modelsDir]
+     * if missing or failing SHA-256 verification, using atomic write-then-move.
+     * Never hits network and never alters LLMs (which remain deferred).
+     */
+    fun ensureBundledAssetsInstalled(
+        context: Context,
+        modelsDir: File,
+        tempDir: File? = null
+    ): List<String> {
+        val installedIds = mutableListOf<String>()
+        for (spec in ModelCatalog.selectableEntries) {
+            if (spec.bundledAssetName.isBlank()) continue
+            val file = ensureBundledModelInstalled(context, spec, modelsDir, tempDir)
+            if (file != null) installedIds.add(spec.id)
+        }
+        refreshInstalledStates(modelsDir)
+        return installedIds
+    }
+
+    fun ensureBundledBasicPitchInstalled(context: Context, modelsDir: File, tempDir: File? = null): File? {
+        val spec = ModelCatalog.findById("basic_pitch_litert") ?: return null
+        val file = ensureBundledModelInstalled(context, spec, modelsDir, tempDir)
+        refreshInstalledStates(modelsDir)
+        return file
+    }
+
+    fun ensureBundledModelInstalled(
+        context: Context,
+        spec: LocalModelSpec,
+        modelsDir: File,
+        tempDir: File? = null
+    ): File? {
+        if (!ModelCatalog.isSpecSelectable(spec) || spec.bundledAssetName.isBlank()) return null
+        val targetFile = resolveModelFile(modelsDir, spec)
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            val existingCheck = ModelCatalog.validateModelFileForInstall(targetFile, spec.category, spec.expectedSha256)
+            if (existingCheck.valid) return targetFile
+        }
+        modelsDir.mkdirs()
+        val scratchDir = (tempDir ?: modelsDir).apply { mkdirs() }
+        val tmpFile = PathSecurity.resolveSafeChild(scratchDir, "${spec.id}_asset_${System.nanoTime()}.part")
+        return try {
+            context.assets.open(spec.bundledAssetName).use { input ->
+                tmpFile.outputStream().buffered(32 * 1024).use { out ->
+                    input.copyTo(out)
+                    out.flush()
+                }
+            }
+            val check = ModelCatalog.validateModelFileForInstall(tmpFile, spec.category, spec.expectedSha256)
+            if (!check.valid) {
+                tmpFile.delete()
+                return null
+            }
+            PathSecurity.atomicCommit(tmpFile, targetFile, modelsDir.parentFile ?: modelsDir)
+            targetFile
+        } catch (_: Exception) {
+            if (tmpFile.exists()) tmpFile.delete()
+            null
+        }
+    }
+
     fun resolveModelFile(modelsDir: File, spec: LocalModelSpec): File {
         val safeName = PathSecurity.sanitizeFileName(spec.fileName.ifBlank { "${spec.id}.bin" })
         return PathSecurity.resolveSafeChild(modelsDir, safeName)

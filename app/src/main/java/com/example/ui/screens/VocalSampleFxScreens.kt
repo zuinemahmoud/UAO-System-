@@ -43,6 +43,9 @@ fun VocalStudioScreen(
     var params by remember { mutableStateOf(VocalParams()) }
     var busy by remember { mutableStateOf(false) }
     var lastOut by remember(track?.id) { mutableStateOf<File?>(null) }
+    var stemBusy by remember { mutableStateOf(false) }
+    var stemProgress by remember { mutableFloatStateOf(0f) }
+    var stemResult by remember(track?.id) { mutableStateOf<StemSeparationResult?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
@@ -172,6 +175,92 @@ fun VocalStudioScreen(
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("B · Vocal")
+                        }
+                    }
+                }
+            }
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("ON-DEVICE 4-STEM SEPARATOR (HPSS + MID/SIDE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "Separates Vocals, Drums, Bass, and Other instruments into 4 non-destructive WAV stems using streaming STFT HPSS + Mid/Side masking.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (stemBusy) {
+                            LinearProgressIndicator(progress = { stemProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val t = track ?: return@OutlinedButton
+                                stemBusy = true
+                                stemProgress = 0f
+                                scope.launch {
+                                    try {
+                                        val res = withContext(Dispatchers.IO) {
+                                            val src = File(t.filePath)
+                                            val inWav = if (WavCodec.isWavFile(src)) src else storage.createTempFile("stem_in", "wav").also { MediaDecoder.decodeToTempWav(src, it) { false } }
+                                            val tempDir = File(storage.tempDir, "stems_${System.currentTimeMillis()}").apply { mkdirs() }
+                                            try {
+                                                val raw = StemSeparatorEngine.separate4Stems(
+                                                    inputWav = inWav,
+                                                    outputDir = tempDir,
+                                                    baseName = PathSecurity.sanitizeBaseName(t.displayName),
+                                                    sourceFileForIntegrity = src,
+                                                    onProgress = { p -> stemProgress = p }
+                                                )
+                                                val committedStems = raw.stems.map { item ->
+                                                    val dest = storage.createUniqueOutputFile(item.file.name)
+                                                    PathSecurity.atomicCommit(item.file, dest, storage.dataRoot)
+                                                    item.copy(file = dest)
+                                                }
+                                                raw.copy(stems = committedStems)
+                                            } finally {
+                                                if (inWav != src && inWav.exists()) inWav.delete()
+                                                tempDir.deleteRecursively()
+                                            }
+                                        }
+                                        stemResult = res
+                                        res.stems.forEach { onIndexOutputFile(it.file, t.id) }
+                                        onMessage("Separated 4 stems (${res.processingTimeMs} ms)")
+                                    } catch (e: Exception) {
+                                        onMessage("4-Stem error: ${e.message ?: "Failed"}")
+                                    } finally {
+                                        stemBusy = false
+                                    }
+                                }
+                            },
+                            enabled = track != null && !busy && !stemBusy,
+                            modifier = Modifier.fillMaxWidth().testTag("vocal_separate_stems_button")
+                        ) {
+                            Text(if (stemBusy) "Separating 4 Stems… ${(stemProgress * 100).toInt()}%" else "Separate 4 Stems (Vocals / Drums / Bass / Other)")
+                        }
+                        stemResult?.let { sr ->
+                            sr.stems.forEach { item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${item.stem.label} · ${item.file.name}", style = MaterialTheme.typography.labelMedium)
+                                        Text("RMS ${"%.1f".format(item.rmsDbfs)} dBFS · Peak ${"%.1f".format(item.peakDbfs)} dBFS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onPlayOutput(item.file.absolutePath, "${item.stem.label} · ${item.file.name}") },
+                                        modifier = Modifier.testTag("play_stem_${item.stem.id}")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Play")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -359,6 +448,7 @@ fun FxRackScreen(
             Triple("De-Hum, De-Click & De-Clip", "50/60 Hz notch, impulse repair & gate", com.example.core.models.ModuleType.CLEANING),
             Triple("Warmth, Exciter & Stereo Width", "Mid/Side width, presence & transient punch", com.example.core.models.ModuleType.ENHANCE),
             Triple("Vocal De-Ess, Echo & Double-Track", "Complete voice post-production rack", com.example.core.models.ModuleType.VOCAL_STUDIO),
+            Triple("4-Stem HPSS Separator", "Extract Vocals, Drums, Bass & Other WAV stems offline", com.example.core.models.ModuleType.VOCAL_STUDIO),
             Triple("Pitch-Shift, Fade & Reverse", "Sample pitch resampling & waveform edits", com.example.core.models.ModuleType.SAMPLE_STUDIO)
         )
         LazyColumn(

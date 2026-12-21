@@ -238,7 +238,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 },
                                 onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                 onChangeTrack = { showAutopilot = false; currentTab = TopTab.LIBRARY },
-                                onBack = { showAutopilot = false }
+                                onBack = { showAutopilot = false },
+                                thermalSnapshot = uiState.thermalSnapshot,
+                                backgroundWorkStatus = uiState.backgroundWorkStatus,
+                                backgroundWorkRunning = uiState.backgroundWorkRunning,
+                                onRunBackgroundAutopilot = { t -> viewModel.scheduleBackgroundAutopilot(context, t) },
+                                onCancelBackgroundAutopilot = { viewModel.cancelBackgroundAutopilot(context) }
                             )
                         } else if (currentModule != null) {
                             when (currentModule) {
@@ -504,7 +509,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
-                                    onMessage = viewModel::showMessage
+                                    onMessage = viewModel::showMessage,
+                                    onIndexOutputFile = viewModel::indexOutputFile
                                 )
                                 ModuleType.VISUALIZER_STUDIO -> VisualizerStudioScreen(
                                     track = activeTrack,

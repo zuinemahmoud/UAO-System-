@@ -65,6 +65,20 @@ object FftProcessor {
     }
 
     /**
+     * Inverse Radix-2 FFT normalizing by N. Reuses [fft] via complex conjugation.
+     */
+    fun ifft(real: DoubleArray, imag: DoubleArray) {
+        val n = real.size
+        for (i in 0 until n) imag[i] = -imag[i]
+        fft(real, imag)
+        val invN = 1.0 / n.toDouble()
+        for (i in 0 until n) {
+            real[i] *= invN
+            imag[i] = -imag[i] * invN
+        }
+    }
+
+    /**
      * Computes power magnitudes [0..N/2] for a Hann-windowed real frame.
      */
     fun magnitudeSpectrum(frame: DoubleArray): DoubleArray {

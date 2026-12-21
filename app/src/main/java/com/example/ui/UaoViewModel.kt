@@ -79,6 +79,9 @@ data class UaoUiState(
     val companionHistory: List<CompanionResponse> = emptyList(),
     val contextualAutoBanner: ContextualAutoSuggestion? = null,
     val albumAutoPlan: AlbumBatchAutoPlan? = null,
+    val thermalSnapshot: ThermalSnapshot = ThermalSnapshot(),
+    val backgroundWorkStatus: String = "",
+    val backgroundWorkRunning: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -137,6 +140,11 @@ class UaoViewModel(
                 _uiState.update { it.copy(resumableCheckpoint = apCp) }
             }
             refreshStorageUsage()
+        }
+        viewModelScope.launch {
+            DeviceThermalMonitor.snapshotFlow.collect { snap ->
+                _uiState.update { it.copy(thermalSnapshot = snap) }
+            }
         }
         // Poll playback position gently while playing
         viewModelScope.launch {
@@ -1300,6 +1308,74 @@ class UaoViewModel(
                     }
                 )
             }
+        }
+    }
+
+    private var activeWorkId: java.util.UUID? = null
+    private var bgWorkObserverJob: Job? = null
+
+    fun scheduleBackgroundAutopilot(context: Context, track: AudioTrackItem) {
+        val prefs = _uiState.value.autopilotPrefs
+        val workId = UaoBackgroundWorkScheduler.enqueueAutopilot(context, track.id, prefs)
+        activeWorkId = workId
+        bgWorkObserverJob?.cancel()
+        _uiState.update {
+            it.copy(
+                backgroundWorkRunning = true,
+                backgroundWorkStatus = "Queued in WorkManager for ${track.displayName}…",
+                snackbarMessage = "Background Autopilot scheduled (${track.displayName})"
+            )
+        }
+        bgWorkObserverJob = viewModelScope.launch {
+            UaoBackgroundWorkScheduler.observeWork(context, workId).collect { info ->
+                if (info == null) return@collect
+                when (info.state) {
+                    androidx.work.WorkInfo.State.ENQUEUED -> _uiState.update {
+                        it.copy(backgroundWorkRunning = true, backgroundWorkStatus = "Queued (WorkManager dataSync)")
+                    }
+                    androidx.work.WorkInfo.State.RUNNING -> {
+                        val pct = info.progress.getInt(AutopilotWorker.KEY_PROGRESS, 0)
+                        val stage = info.progress.getString(AutopilotWorker.KEY_STAGE).orEmpty()
+                        _uiState.update {
+                            it.copy(
+                                backgroundWorkRunning = true,
+                                backgroundWorkStatus = "Running $pct% · $stage"
+                            )
+                        }
+                    }
+                    androidx.work.WorkInfo.State.SUCCEEDED -> {
+                        val status = info.outputData.getString(AutopilotWorker.KEY_FINAL_STATUS) ?: "COMPLETED"
+                        val dinId = info.outputData.getString(AutopilotWorker.KEY_DIN_ID) ?: ""
+                        _uiState.update {
+                            it.copy(
+                                backgroundWorkRunning = false,
+                                backgroundWorkStatus = "Completed ($status · $dinId)",
+                                snackbarMessage = "Background Autopilot $status ($dinId)"
+                            )
+                        }
+                        refreshStorageUsage()
+                    }
+                    androidx.work.WorkInfo.State.FAILED,
+                    androidx.work.WorkInfo.State.CANCELLED -> {
+                        val err = info.outputData.getString(AutopilotWorker.KEY_ERROR).orEmpty()
+                        _uiState.update {
+                            it.copy(
+                                backgroundWorkRunning = false,
+                                backgroundWorkStatus = "${info.state.name}${if (err.isNotBlank()) ": $err" else ""}"
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun cancelBackgroundAutopilot(context: Context) {
+        val id = activeWorkId ?: return
+        UaoBackgroundWorkScheduler.cancelWork(context, id)
+        _uiState.update {
+            it.copy(backgroundWorkRunning = false, backgroundWorkStatus = "Canceled")
         }
     }
 

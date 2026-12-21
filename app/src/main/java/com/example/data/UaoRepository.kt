@@ -624,8 +624,9 @@ class UaoRepository(
         val targetSrLabel = if (params.preserveSourceSampleRate && track.sampleRate > 0) track.sampleRate else params.sampleRate
         val target = storage.createUniqueOutputFile("${base}_${targetSrLabel / 1000}k.${params.format.extension}")
         val tempOut = storage.createTempFile("exp_out", params.format.extension)
-        val tempAacWav = if (params.format == ExportFormat.AAC_M4A) storage.createTempFile("exp_aac_src", "wav") else null
-        val tempDecodeWav = if (params.format == ExportFormat.AAC_M4A && params.verifyAfterExport) storage.createTempFile("exp_verify_dec", "wav") else null
+        val needsCompressedStaging = params.format != ExportFormat.WAV_16 && params.format != ExportFormat.WAV_24
+        val tempAacWav = if (needsCompressedStaging) storage.createTempFile("exp_enc_src", "wav") else null
+        val tempDecodeWav = if (needsCompressedStaging && params.verifyAfterExport) storage.createTempFile("exp_verify_dec", "wav") else null
         try {
             val convertMsg = withDecodedWav(src, isCancelled) { wav, _, _ ->
                 AudioConverter.convertWav(wav, tempOut, tempAacWav, params, isCancelled, onProgress)
@@ -767,7 +768,7 @@ class UaoRepository(
                 val finalTemp = if (config.enableExport && exportParams.format.supportedNatively) {
                     onProgress(0.86f, "Pipeline [5/5]: Exporting ${exportParams.format.label}…")
                     val out = newTemp("pipe_exp", exportParams.format.extension)
-                    val aacSrc = if (exportParams.format == ExportFormat.AAC_M4A) newTemp("pipe_aac_src") else null
+                    val aacSrc = if (exportParams.format != ExportFormat.WAV_16 && exportParams.format != ExportFormat.WAV_24) newTemp("pipe_enc_src") else null
                     AudioConverter.convertWav(currentWav, out, aacSrc, exportParams, isCancelled)
                     executedStages.add("Export (${exportParams.format.label})")
                     out

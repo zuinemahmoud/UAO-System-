@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,8 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.core.audio.MediaDecoder
-import com.example.core.audio.WavCodec
+import androidx.core.content.ContextCompat
 import com.example.core.live.*
 import com.example.core.models.AudioTrackItem
 import com.example.core.storage.UaoStorageManager
@@ -27,7 +34,6 @@ import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import com.example.ui.theme.isExpertExperience
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -38,12 +44,14 @@ fun LiveConsoleScreen(
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    onIndexOutputFile: (File, Long?) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isExpert = isExpertExperience()
     val status by LiveAudioPlayer.status.collectAsState()
+    val systemCapStatus by UaoSystemCaptureService.status.collectAsState()
     val telemetrySeq by LiveAudioPlayer.telemetrySequence.collectAsState()
     val telemetry = remember(telemetrySeq) { LiveAudioPlayer.dspChain.latestTelemetry }
 
@@ -54,7 +62,46 @@ fun LiveConsoleScreen(
     var activePresetId by remember { mutableStateOf("builtin_flat") }
     var saveDialogOpen by remember { mutableStateOf(false) }
     var newPresetName by remember { mutableStateOf("") }
-    var preparingWav by remember { mutableStateOf(false) }
+    var captureRecordToWav by remember { mutableStateOf(true) }
+    var captureMonitorSpeaker by remember { mutableStateOf(false) }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            val outWav = if (captureRecordToWav) storage.createUniqueOutputFile("system_live_capture.wav") else null
+            UaoSystemCaptureService.onCaptureFinishedCallback = { path ->
+                path?.takeIf { it.isNotBlank() }?.let { p ->
+                    val f = File(p)
+                    if (f.exists() && f.length() > 44L) onIndexOutputFile(f, track?.id)
+                }
+            }
+            UaoSystemCaptureService.start(
+                context = context,
+                resultCode = res.resultCode,
+                resultData = data,
+                outputWavFile = outWav,
+                monitorOutput = captureMonitorSpeaker
+            )
+            onMessage("System LIVE AudioPlaybackCapture started.")
+        } else {
+            onMessage("MediaProjection consent canceled.")
+        }
+    }
+
+    val recordAudioLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                projectionLauncher.launch(mpm.createScreenCaptureIntent())
+            }
+        } else {
+            onMessage("RECORD_AUDIO permission denied for System LIVE capture.")
+        }
+    }
 
     LaunchedEffect(storage.projectsDir) {
         when (val res = withContext(Dispatchers.IO) { LivePresetManager.loadAllDetailed(storage.projectsDir) }) {
@@ -142,7 +189,7 @@ fun LiveConsoleScreen(
                             Text("UAO PLAYER LIVE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             Text(
                                 when {
-                                    status.isPlaying -> "ACTIVE · ${"%.1f".format(status.estimatedLatencyMs)} ms buf"
+                                    status.isPlaying -> "${status.streamingMode} · ${"%.1f".format(status.estimatedLatencyMs)} ms"
                                     status.isPaused -> "PAUSED"
                                     else -> "IDLE"
                                 },
@@ -158,32 +205,9 @@ fun LiveConsoleScreen(
                                         return@Button
                                     }
                                     val t = track ?: return@Button
-                                    preparingWav = true
-                                    scope.launch {
-                                        try {
-                                            val (playFile, isTemp) = withContext(Dispatchers.IO) {
-                                                val src = File(t.filePath)
-                                                if (WavCodec.isWavFile(src)) src to false
-                                                else {
-                                                    val tmp = storage.createTempFile("live_pcm", "wav")
-                                                    try {
-                                                        MediaDecoder.decodeToTempWav(src, tmp) { !isActive }
-                                                        tmp to true
-                                                    } catch (e: Exception) {
-                                                        runCatching { tmp.delete() }
-                                                        throw e
-                                                    }
-                                                }
-                                            }
-                                            LiveAudioPlayer.playWav(playFile, t.displayName, deleteTempOnFinish = isTemp)
-                                        } catch (e: Exception) {
-                                            onMessage("LIVE prepare error: ${e.message ?: "Failed"}")
-                                        } finally {
-                                            preparingWav = false
-                                        }
-                                    }
+                                    LiveAudioPlayer.playFile(File(t.filePath), t.displayName, context)
                                 },
-                                enabled = track != null && !preparingWav,
+                                enabled = track != null,
                                 modifier = Modifier.weight(1f).testTag("live_play_button")
                             ) {
                                 Icon(if (status.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -215,7 +239,6 @@ fun LiveConsoleScreen(
                                 onValueChange = { frac -> LiveAudioPlayer.seekToMs((frac * status.durationMs).toLong()) }
                             )
                         }
-                        if (preparingWav) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Peak: ${"%.2f".format(telemetry.peakL)}/${"%.2f".format(telemetry.peakR)}", style = MaterialTheme.typography.labelSmall)
                             Text(
@@ -234,6 +257,86 @@ fun LiveConsoleScreen(
                             )
                         }
                         status.error?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            // System LIVE (Android 10+ AudioPlaybackCapture)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("SYSTEM LIVE (AUDIO PLAYBACK CAPTURE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                when {
+                                    !systemCapStatus.apiSupported -> "API 29+ ONLY"
+                                    systemCapStatus.isCapturing -> "CAPTURING · ${systemCapStatus.framesCaptured / 48000}s"
+                                    else -> "READY"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (systemCapStatus.isCapturing) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "Routes playback audio from other Android apps through LIVE DSP FX and visualizers (no root, uses Android MediaProjection).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = captureRecordToWav,
+                                onClick = { if (!systemCapStatus.isCapturing) captureRecordToWav = !captureRecordToWav },
+                                label = { Text("Save WAV Copy") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = captureMonitorSpeaker,
+                                onClick = { if (!systemCapStatus.isCapturing) captureMonitorSpeaker = !captureMonitorSpeaker },
+                                label = { Text("Live Monitor") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (!systemCapStatus.isCapturing) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                        onMessage("AudioPlaybackCapture requires Android 10 (API 29+).")
+                                        return@OutlinedButton
+                                    }
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!granted) {
+                                        recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                                    }
+                                },
+                                enabled = systemCapStatus.apiSupported,
+                                modifier = Modifier.fillMaxWidth().testTag("system_live_start_button")
+                            ) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start System LIVE Capture")
+                            }
+                        } else {
+                            Button(
+                                onClick = { UaoSystemCaptureService.stop(context) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.fillMaxWidth().testTag("system_live_stop_button")
+                            ) {
+                                Text("Stop System LIVE Capture")
+                            }
+                        }
+                        systemCapStatus.error?.let {
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         }
                     }

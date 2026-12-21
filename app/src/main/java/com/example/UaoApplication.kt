@@ -1,11 +1,16 @@
 package com.example
 
 import android.app.Application
+import com.example.core.ai.ModelOrchestrator
 import com.example.core.playback.AbAudioPlayer
 import com.example.core.storage.UaoStorageManager
 import com.example.data.UaoRepository
 import com.example.data.db.UaoDatabase
 import com.example.data.prefs.SettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class UaoApplication : Application() {
     lateinit var storageManager: UaoStorageManager
@@ -19,6 +24,8 @@ class UaoApplication : Application() {
     lateinit var audioPlayer: AbAudioPlayer
         private set
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         storageManager = UaoStorageManager(this)
@@ -28,6 +35,23 @@ class UaoApplication : Application() {
         audioPlayer = AbAudioPlayer(this)
         com.example.core.live.LiveAudioPlayer.onPlaybackStarting = {
             audioPlayer.stop()
+        }
+        com.example.core.playback.UaoPlaybackService.onTogglePauseCallback = {
+            audioPlayer.togglePause()
+        }
+        com.example.core.playback.UaoPlaybackService.onStopCallback = {
+            audioPlayer.stop()
+        }
+        com.example.core.playback.UaoPlaybackService.onSeekCallback = { posMs ->
+            audioPlayer.seekTo(posMs)
+        }
+        com.example.core.autopilot.DeviceThermalMonitor.startMonitoring(this)
+        appScope.launch {
+            ModelOrchestrator.ensureBundledAssetsInstalled(
+                this@UaoApplication,
+                storageManager.modelsDir,
+                storageManager.tempDir
+            )
         }
     }
 }

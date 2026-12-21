@@ -63,139 +63,161 @@ object AutopilotOrchestrator {
 
         // 1. Storage headroom check & Single-heavy-engine lock
         AutopilotJobStore.acquireSingleHeavyEngineLock()
+        AutopilotJobStore.cleanupStaleTemps(storage.tempDir)
+        val srcInfo = MediaDecoder.probe(src)
+        val dynamicRequiredMb = AutopilotJobStore.computeRequiredStorageMb(
+            sourceSizeBytes = src.length(),
+            sampleRate = srcInfo.sampleRate.coerceAtLeast(track.sampleRate),
+            channels = srcInfo.channels.coerceAtLeast(track.channels),
+            durationMs = srcInfo.durationMs.coerceAtLeast(track.durationMs),
+            needsDecode = !WavCodec.isWavFile(src),
+            intermediateStages = if (prefs.level == AutomationLevel.AUTO_ANALYZE) 0 else 3,
+            needsExport = prefs.level != AutomationLevel.AUTO_ANALYZE && prefs.goal != AutopilotGoal.ANALYZE_ONLY
+        )
+        val effectiveMinMb = maxOf(minRequiredStorageMb, dynamicRequiredMb)
         val headroom = if (simulatedStorageFreeMbOverride != null) {
-            if (simulatedStorageFreeMbOverride < minRequiredStorageMb) {
+            if (simulatedStorageFreeMbOverride < effectiveMinMb) {
                 StorageHeadroomCheck(
                     ok = false,
                     freeMb = simulatedStorageFreeMbOverride,
-                    requiredMb = minRequiredStorageMb,
-                    message = "Insufficient storage space: $simulatedStorageFreeMbOverride MB free (minimum $minRequiredStorageMb MB required)."
+                    requiredMb = effectiveMinMb,
+                    message = "Insufficient storage space: $simulatedStorageFreeMbOverride MB free (minimum $effectiveMinMb MB required)."
                 )
             } else {
-                StorageHeadroomCheck(true, simulatedStorageFreeMbOverride, minRequiredStorageMb, "OK")
+                StorageHeadroomCheck(true, simulatedStorageFreeMbOverride, effectiveMinMb, "OK")
             }
         } else {
-            AutopilotJobStore.checkAvailableStorageMb(storage.dataRoot, minRequiredStorageMb)
+            AutopilotJobStore.checkAvailableStorageMb(storage.dataRoot, effectiveMinMb)
         }
         if (!headroom.ok) {
             throw IllegalStateException(headroom.message)
         }
 
-        val chunk = if (lowRamMode) 1024 else 4096
+        val thermalSnap = DeviceThermalMonitor.snapshotFlow.value
+        val chunk = if (lowRamMode || thermalSnap.shouldThrottle) 1024 else 4096
         val tempFiles = mutableListOf<File>()
         fun newTemp(prefix: String, ext: String = "wav"): File = storage.createTempFile(prefix, ext).also { tempFiles.add(it) }
 
-        val srcInfo = MediaDecoder.probe(src)
-        val decodedInitialWav = if (WavCodec.isWavFile(src)) {
-            src
-        } else {
-            val dec = newTemp("ap_decode", "wav")
-            MediaDecoder.decodeToTempWav(src, dec) { controlState() == PauseControlState.CANCELED }
-            dec
-        }
-
-        onStepUpdate(emptyList(), 0.08f, "Measuring baseline audio (BS.1770-4 / FFT)…")
-        val beforeAnalysis = AudioAnalyzer.analyzeWav(
-            wavFile = decodedInitialWav,
-            originalFile = src,
-            containerInfo = srcInfo,
-            silenceThresholdDb = -48.0,
-            silenceMinDurationMs = 350,
-            isLossyDecoded = !WavCodec.isWavFile(src),
-            chunkFrames = chunk,
-            isCancelled = { controlState() == PauseControlState.CANCELED }
-        )
-
-        val plan = AutopilotDecisionEngine.buildPlan(
-            track = track,
-            analysis = beforeAnalysis,
-            prefs = prefs,
-            existingMetadata = existingMetadata,
-            hasExistingCover = hasExistingCover,
-            availability = availability,
-            albumTargetLufs = albumTargetLufs
-        )
-
-        val liveSteps = plan.steps.toMutableList()
+        var pausedNow = false
+        var canceledNow = false
+        var currentCheckpointWav = src
+        var beforeAnalysisState: AnalysisResult? = null
+        var planState: AutopilotPlan? = null
+        val liveSteps = mutableListOf<AutopilotPlanStep>()
         val executedDin = mutableListOf<DinStepRecord>()
         val skippedDin = mutableListOf<DinSkippedStepRecord>()
         val validations = mutableListOf<String>()
-        val warnings = plan.warnings.toMutableList()
+        val warnings = mutableListOf<String>()
         val errors = mutableListOf<String>()
-
-        fun markStep(type: AutopilotStepType, status: AutopilotStepStatus, reason: String? = null, note: String? = null, dur: Long = 0L) {
-            val idx = liveSteps.indexOfFirst { it.stepType == type }
-            if (idx >= 0) {
-                val cur = liveSteps[idx]
-                liveSteps[idx] = cur.copy(
-                    status = status,
-                    reason = reason ?: cur.reason,
-                    fallbackNote = note ?: cur.fallbackNote,
-                    durationMs = dur
-                )
-            }
-            onStepUpdate(liveSteps.toList(), 0.2f + (idx.coerceAtLeast(0).toFloat() / liveSteps.size.coerceAtLeast(1)) * 0.7f, type.title)
-        }
-
-        // Log initial Analyze execution
-        val analyzeTool = AudioToolRegistry.getTool("uao_analyzer_bs1770", availability)!!
-        executedDin.add(
-            DinStepRecord(
-                stepName = AutopilotStepType.ANALYZE.title,
-                engineId = analyzeTool.id,
-                engineVersion = analyzeTool.version,
-                status = AutopilotStepStatus.COMPLETED,
-                reason = "Initial signal inspection",
-                parameters = plan.steps.firstOrNull()?.exactParameters ?: emptyMap(),
-                durationMs = System.currentTimeMillis() - startMs,
-                verdictNote = "${plan.diagnosis.signalProfile} (${plan.diagnosis.confidencePercent}%)"
-            )
-        )
-
-        var currentCheckpointWav = decodedInitialWav
-        var currentAnalysis = beforeAnalysis
-        val completedStepNames = resumeCheckpoint?.completedStepNames?.toMutableList() ?: mutableListOf()
-        if (resumeCheckpoint != null &&
-            AutopilotJobStore.validateCheckpointResumeWav(storage.tempDir, storage.dataRoot, resumeCheckpoint.currentWavPath)
-        ) {
-            currentCheckpointWav = File(resumeCheckpoint.currentWavPath)
-            currentAnalysis = AudioAnalyzer.analyzeWav(
-                currentCheckpointWav, currentCheckpointWav, MediaDecoder.probe(currentCheckpointWav),
-                -48.0, 350, false, chunk, { controlState() == PauseControlState.CANCELED }
-            )
-            validations.add("Resumed cleanly from checkpoint (${completedStepNames.joinToString(", ")})")
-        }
-
-        var pausedNow = false
-        var finalExportTrack: AudioTrackItem? = null
-        var exportReport: ExportVerificationReport? = null
-        var savedMetaPath: String? = null
-        var fpReport = DinFingerprintReport(executed = false)
+        var fpReport = DinFingerprintReport(executed = false, sha256Digest = shaBefore)
         var wmReport = DinWatermarkReport(requested = prefs.includeWatermark, embedded = false, verified = false)
 
-        // Helper for checkpoint updates
-        fun saveCheckpointSnapshot(status: String) {
-            AutopilotJobStore.saveCheckpoint(
-                storage.tempDir,
-                AutopilotCheckpoint(
-                    jobId = jobId,
-                    trackId = track.id,
-                    trackName = track.displayName,
-                    goalId = prefs.goal.id,
-                    automationLevel = prefs.level,
-                    currentWavPath = currentCheckpointWav.absolutePath,
-                    completedStepNames = completedStepNames,
-                    status = status
+        try {
+            val decodedInitialWav = if (WavCodec.isWavFile(src)) {
+                src
+            } else {
+                val dec = newTemp("ap_decode", "wav")
+                MediaDecoder.decodeToTempWav(src, dec) { controlState() == PauseControlState.CANCELED }
+                dec
+            }
+
+            onStepUpdate(emptyList(), 0.08f, "Measuring baseline audio (BS.1770-4 / FFT)…")
+            val beforeAnalysis = AudioAnalyzer.analyzeWav(
+                wavFile = decodedInitialWav,
+                originalFile = src,
+                containerInfo = srcInfo,
+                silenceThresholdDb = -48.0,
+                silenceMinDurationMs = 350,
+                isLossyDecoded = !WavCodec.isWavFile(src),
+                chunkFrames = chunk,
+                isCancelled = { controlState() == PauseControlState.CANCELED }
+            )
+            beforeAnalysisState = beforeAnalysis
+
+            val plan = AutopilotDecisionEngine.buildPlan(
+                track = track,
+                analysis = beforeAnalysis,
+                prefs = prefs,
+                existingMetadata = existingMetadata,
+                hasExistingCover = hasExistingCover,
+                availability = availability,
+                albumTargetLufs = albumTargetLufs
+            )
+            planState = plan
+            liveSteps.addAll(plan.steps)
+            warnings.addAll(plan.warnings)
+
+            fun markStep(type: AutopilotStepType, status: AutopilotStepStatus, reason: String? = null, note: String? = null, dur: Long = 0L) {
+                val idx = liveSteps.indexOfFirst { it.stepType == type }
+                if (idx >= 0) {
+                    val cur = liveSteps[idx]
+                    liveSteps[idx] = cur.copy(
+                        status = status,
+                        reason = reason ?: cur.reason,
+                        fallbackNote = note ?: cur.fallbackNote,
+                        durationMs = dur
+                    )
+                }
+                onStepUpdate(liveSteps.toList(), 0.2f + (idx.coerceAtLeast(0).toFloat() / liveSteps.size.coerceAtLeast(1)) * 0.7f, type.title)
+            }
+
+            // Log initial Analyze execution
+            val analyzeTool = AudioToolRegistry.getTool("uao_analyzer_bs1770", availability)!!
+            executedDin.add(
+                DinStepRecord(
+                    stepName = AutopilotStepType.ANALYZE.title,
+                    engineId = analyzeTool.id,
+                    engineVersion = analyzeTool.version,
+                    status = AutopilotStepStatus.COMPLETED,
+                    reason = "Initial signal inspection",
+                    parameters = plan.steps.firstOrNull()?.exactParameters ?: emptyMap(),
+                    durationMs = System.currentTimeMillis() - startMs,
+                    verdictNote = "${plan.diagnosis.signalProfile} (${plan.diagnosis.confidencePercent}%)"
                 )
             )
-        }
 
-        // Handle read-only / skipped steps cleanly
-        fun recordSkipped(step: AutopilotPlanStep) {
-            skippedDin.add(DinSkippedStepRecord(step.stepType.title, step.reason))
-        }
+            currentCheckpointWav = decodedInitialWav
+            var currentAnalysis = beforeAnalysis
+            val completedStepNames = resumeCheckpoint?.completedStepNames?.toMutableList() ?: mutableListOf()
+            if (resumeCheckpoint != null &&
+                AutopilotJobStore.validateCheckpointResumeWav(storage.tempDir, storage.dataRoot, resumeCheckpoint.currentWavPath)
+            ) {
+                currentCheckpointWav = File(resumeCheckpoint.currentWavPath)
+                currentAnalysis = AudioAnalyzer.analyzeWav(
+                    currentCheckpointWav, currentCheckpointWav, MediaDecoder.probe(currentCheckpointWav),
+                    -48.0, 350, false, chunk, { controlState() == PauseControlState.CANCELED }
+                )
+                validations.add("Resumed cleanly from checkpoint (${completedStepNames.joinToString(", ")})")
+            }
 
-        try {
+            var dspModifiedAudio = false
+            var exportAttempted = false
+            var finalExportTrack: AudioTrackItem? = null
+            var exportReport: ExportVerificationReport? = null
+            var savedMetaPath: String? = null
+
+            // Helper for checkpoint updates
+            fun saveCheckpointSnapshot(status: String) {
+                AutopilotJobStore.saveCheckpoint(
+                    storage.tempDir,
+                    AutopilotCheckpoint(
+                        jobId = jobId,
+                        trackId = track.id,
+                        trackName = track.displayName,
+                        goalId = prefs.goal.id,
+                        automationLevel = prefs.level,
+                        currentWavPath = currentCheckpointWav.absolutePath,
+                        completedStepNames = completedStepNames,
+                        status = status
+                    )
+                )
+            }
+
+            // Handle read-only / skipped steps cleanly
+            fun recordSkipped(step: AutopilotPlanStep) {
+                skippedDin.add(DinSkippedStepRecord(step.stepType.title, step.reason))
+            }
+
             // Execute planned DSP & ancillary stages if not read-only
             if (prefs.level != AutomationLevel.AUTO_ANALYZE && prefs.goal != AutopilotGoal.ANALYZE_ONLY) {
 
@@ -251,6 +273,7 @@ object AutopilotOrchestrator {
                     } else {
                         currentCheckpointWav = outClean
                         currentAnalysis = afterClean
+                        dspModifiedAudio = true
                         completedStepNames.add(AutopilotStepType.CLEAN.name)
                         validations.add("Cleaning Guardian: ${verdict.metricsDeltaSummary}")
                         val dur = System.currentTimeMillis() - t0
@@ -282,7 +305,7 @@ object AutopilotOrchestrator {
                         val outEnh = newTemp("ap_enh")
                         val eParams = plan.recommendedEnhanceParams
                         AudioEnhancer.enhanceWav(currentCheckpointWav, outEnh, eParams, currentAnalysis.rmsDbfs) { controlState() == PauseControlState.CANCELED }
-                        val afterEnh = AudioAnalyzer.analyzeWav(outEnh, outEnh, MediaDecoder.probe(outEnh), -48.0, 350, false, chunk)
+                        val afterEnh = AudioAnalyzer.analyzeWav(outEnh, outEnh, MediaDecoder.probe(outEnh), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                         val verdict = QualityGuardian.evaluateStep(AutopilotStepType.ENHANCE, currentAnalysis, afterEnh)
                         val tool = AudioToolRegistry.getTool("uao_enhancer", availability)!!
                         val dur = System.currentTimeMillis() - t0
@@ -294,6 +317,7 @@ object AutopilotOrchestrator {
                         } else {
                             currentCheckpointWav = outEnh
                             currentAnalysis = afterEnh
+                            dspModifiedAudio = true
                             completedStepNames.add(AutopilotStepType.ENHANCE.name)
                             validations.add("Enhance Guardian: ${verdict.metricsDeltaSummary}")
                             markStep(AutopilotStepType.ENHANCE, AutopilotStepStatus.COMPLETED, enhStep.reason, verdict.reason, dur)
@@ -339,7 +363,7 @@ object AutopilotOrchestrator {
                                 isCancelled = { controlState() == PauseControlState.CANCELED }
                             )
                         }
-                        val afterMaster = AudioAnalyzer.analyzeWav(outMaster, outMaster, MediaDecoder.probe(outMaster), -48.0, 350, false, chunk)
+                        val afterMaster = AudioAnalyzer.analyzeWav(outMaster, outMaster, MediaDecoder.probe(outMaster), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                         val verdict = QualityGuardian.evaluateStep(AutopilotStepType.MASTER, currentAnalysis, afterMaster, masterParams = mParams)
                         val toolId = if (mParams.useMfthReferenceChain) "mfth_reference_chain" else "uao_master_v9"
                         val tool = AudioToolRegistry.getTool(toolId, availability)!!
@@ -351,11 +375,12 @@ object AutopilotOrchestrator {
                                 val fbOut = newTemp("ap_master_fb")
                                 val fbMid = newTemp("ap_master_fb_mid")
                                 MfthReferenceChain.processWav(currentCheckpointWav, fbMid, fbOut, chunk, fb.outputBitDepth, { controlState() == PauseControlState.CANCELED })
-                                val fbAfter = AudioAnalyzer.analyzeWav(fbOut, fbOut, MediaDecoder.probe(fbOut), -48.0, 350, false, chunk)
+                                val fbAfter = AudioAnalyzer.analyzeWav(fbOut, fbOut, MediaDecoder.probe(fbOut), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                                 val fbVerdict = QualityGuardian.evaluateStep(AutopilotStepType.MASTER, currentAnalysis, fbAfter, masterParams = fb)
                                 if (fbVerdict.accepted) {
                                     currentCheckpointWav = fbOut
                                     currentAnalysis = fbAfter
+                                    dspModifiedAudio = true
                                     completedStepNames.add(AutopilotStepType.MASTER.name)
                                     validations.add("Master fallback verified: ${fbVerdict.metricsDeltaSummary}")
                                     markStep(AutopilotStepType.MASTER, AutopilotStepStatus.COMPLETED, "MFTH gentle fallback applied after rollback", fbVerdict.reason, System.currentTimeMillis() - t0)
@@ -374,6 +399,7 @@ object AutopilotOrchestrator {
                         } else {
                             currentCheckpointWav = outMaster
                             currentAnalysis = afterMaster
+                            dspModifiedAudio = true
                             completedStepNames.add(AutopilotStepType.MASTER.name)
                             validations.add("Master Guardian: ${verdict.metricsDeltaSummary}")
                             markStep(AutopilotStepType.MASTER, AutopilotStepStatus.COMPLETED, masterStep.reason, verdict.reason, dur)
@@ -403,6 +429,7 @@ object AutopilotOrchestrator {
                         val tool = AudioToolRegistry.getTool("uao_watermarker_bpsk", availability)!!
                         if (wmDetect.detected) {
                             currentCheckpointWav = outWm
+                            dspModifiedAudio = true
                             wmReport = DinWatermarkReport(
                                 requested = true,
                                 embedded = true,
@@ -429,13 +456,14 @@ object AutopilotOrchestrator {
                     }
                 }
 
-                // STAGE 5: EXPORT
+                // STAGE 5: EXPORT (Strict QA-Gated Commit — unvalidated exports NEVER reach FINAL or COMPLETED)
                 val expStep = plan.steps.first { it.stepType == AutopilotStepType.EXPORT }
                 if (!pausedNow && controlState() != PauseControlState.CANCELED) {
                     val eParams = plan.recommendedExportParams
                     if (expStep.status == AutopilotStepStatus.SKIPPED || eParams == null) {
                         recordSkipped(expStep)
                     } else {
+                        exportAttempted = true
                         val t0 = System.currentTimeMillis()
                         markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.RUNNING)
                         val sr = if (eParams.preserveSourceSampleRate && currentAnalysis.sampleRate > 0) currentAnalysis.sampleRate else eParams.sampleRate
@@ -443,19 +471,33 @@ object AutopilotOrchestrator {
                         val suffix = if (plan.isValidNoOpAudio) "autopilot_copy" else "autopilot"
                         val finalOut = storage.createUniqueOutputFile("${base}_${suffix}_${sr / 1000}k.${eParams.format.extension}")
                         val tempOut = newTemp("ap_exp", eParams.format.extension)
-                        val tempAacWav = if (eParams.format == ExportFormat.AAC_M4A) newTemp("ap_aac_wav") else null
-                        val tempVerifyDec = if (eParams.format == ExportFormat.AAC_M4A) newTemp("ap_verify_dec") else null
+                        val needsStaging = eParams.format != ExportFormat.WAV_16 && eParams.format != ExportFormat.WAV_24
+                        val tempAacWav = if (needsStaging) newTemp("ap_enc_wav") else null
+                        val tempVerifyDec = if (needsStaging) newTemp("ap_verify_dec") else null
 
                         val msg = AudioConverter.convertWav(currentCheckpointWav, tempOut, tempAacWav, eParams) { controlState() == PauseControlState.CANCELED }
-                        PathSecurity.atomicCommit(tempOut, finalOut, storage.dataRoot)
-                        exportReport = AudioQualityVerifier.verifyExportPostDecode(src, shaBefore, finalOut, tempVerifyDec)
-                        finalExportTrack = repository.registerOutputFile(finalOut, track.id)
-
-                        val tool = AudioToolRegistry.getTool("uao_converter_wav_aac", availability)!!
-                        val dur = System.currentTimeMillis() - t0
-                        validations.add("Export Post-Decode QA: ${exportReport.formatSummary()}")
-                        markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.COMPLETED, msg, exportReport.formatSummary(), dur)
-                        executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, msg, expStep.exactParameters, dur, exportReport.formatSummary()))
+                        if (controlState() == PauseControlState.CANCELED) {
+                            AudioQualityVerifier.quarantineOrDeleteFailedExport(tempOut)
+                            canceledNow = true
+                        } else {
+                            val qa = AudioQualityVerifier.verifyExportPostDecode(src, shaBefore, tempOut, tempVerifyDec)
+                            exportReport = qa
+                            val tool = AudioToolRegistry.getTool("uao_converter_wav_aac", availability)!!
+                            val dur = System.currentTimeMillis() - t0
+                            if (!qa.passed) {
+                                AudioQualityVerifier.quarantineOrDeleteFailedExport(tempOut)
+                                errors.add("Export Post-Decode QA FAILED (unvalidated output blocked): ${qa.errors.joinToString("; ")}")
+                                markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.FAILED, "Blocked by Export QA", qa.formatSummary(), dur)
+                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, tool.id, tool.version, AutopilotStepStatus.FAILED, "Post-decode QA rejected unvalidated export", expStep.exactParameters, dur, qa.formatSummary()))
+                            } else {
+                                PathSecurity.atomicCommit(tempOut, finalOut, storage.dataRoot)
+                                finalExportTrack = repository.registerOutputFile(finalOut, track.id)
+                                validations.add("Export Post-Decode QA: ${qa.formatSummary()}")
+                                if (qa.warnings.isNotEmpty()) warnings.addAll(qa.warnings)
+                                markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.COMPLETED, msg, qa.formatSummary(), dur)
+                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, msg, expStep.exactParameters, dur, qa.formatSummary()))
+                            }
+                        }
                     }
                 }
             } else {
@@ -464,7 +506,7 @@ object AutopilotOrchestrator {
 
             // STAGE 6: FINGERPRINT & DUPLICATES
             val fpStep = plan.steps.firstOrNull { it.stepType == AutopilotStepType.FINGERPRINT }
-            if (fpStep != null && !pausedNow && controlState() != PauseControlState.CANCELED) {
+            if (fpStep != null && !pausedNow && !canceledNow && controlState() != PauseControlState.CANCELED) {
                 if (fpStep.status == AutopilotStepStatus.SKIPPED) {
                     recordSkipped(fpStep)
                 } else {
@@ -476,12 +518,13 @@ object AutopilotOrchestrator {
                         compactCode = fp.compactCode,
                         peakCount = fp.peakCount,
                         signatureHex = fp.signatureHex,
+                        sha256Digest = shaBefore,
                         duplicateFiles = dupes
                     )
                     val tool = AudioToolRegistry.getTool("uao_fingerprinter_fft", availability)!!
                     val dur = System.currentTimeMillis() - t0
-                    markStep(AutopilotStepType.FINGERPRINT, AutopilotStepStatus.COMPLETED, "Fingerprint ${fp.compactCode} (${fp.peakCount} peaks)", null, dur)
-                    executedDin.add(DinStepRecord(AutopilotStepType.FINGERPRINT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, "Signature ${fp.compactCode}, duplicates=${dupes.size}", emptyMap(), dur, fp.compactCode))
+                    markStep(AutopilotStepType.FINGERPRINT, AutopilotStepStatus.COMPLETED, "Acoustic Print ${fp.compactCode} (${fp.peakCount} peaks)", null, dur)
+                    executedDin.add(DinStepRecord(AutopilotStepType.FINGERPRINT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, "Acoustic ${fp.compactCode}, SHA-256 dupes=${dupes.size}", emptyMap(), dur, fp.compactCode))
                 }
             }
 
@@ -531,46 +574,57 @@ object AutopilotOrchestrator {
                 }
             }
 
-            val shaAfter = PathSecurity.sha256(src)
-            val srcIntegrityOk = shaAfter == shaBefore
-            if (!srcIntegrityOk) errors.add("CRITICAL: Source SHA-256 mismatch!")
+            val shaAfter = try {
+                if (src.exists() && src.isFile) PathSecurity.sha256(src) else ""
+            } catch (_: Throwable) { "" }
+            val srcIntegrityOk = shaBefore.isNotBlank() && shaAfter == shaBefore
+            if (!srcIntegrityOk) errors.add("CRITICAL: Source SHA-256 mismatch or source unreadable!")
 
-            val finalAfterMetrics = if (finalExportTrack != null) currentAnalysis else null
+            val finalAfterMetrics = if (dspModifiedAudio && finalExportTrack != null) currentAnalysis else null
             val destPath = finalExportTrack?.filePath ?: src.absolutePath
             val outSha = finalExportTrack?.sha256 ?: shaBefore
 
+            val exportQaFailed = exportAttempted && (exportReport?.passed != true)
             val finalStatus = when {
+                canceledNow || controlState() == PauseControlState.CANCELED -> "CANCELED"
                 pausedNow -> "PAUSED"
-                controlState() == PauseControlState.CANCELED -> "CANCELED"
-                errors.isNotEmpty() -> "FAILED"
+                errors.isNotEmpty() || exportQaFailed || !srcIntegrityOk -> "FAILED"
                 wmReport.requested && !wmReport.verified -> "NEEDS_VALIDATION"
                 plan.isValidNoOpAudio && finalExportTrack == null -> "COMPLETED_NO_OP"
                 else -> "COMPLETED"
             }
 
-            if (finalStatus == "COMPLETED" || finalStatus == "COMPLETED_NO_OP") {
+            if (finalStatus == "COMPLETED" || finalStatus == "COMPLETED_NO_OP" || finalStatus == "CANCELED" || finalStatus == "FAILED") {
                 AutopilotJobStore.clearCheckpoint(storage.tempDir)
             }
 
-            val exportSummary = if (exportReport != null && finalExportTrack != null) {
+            val finalExportReport = exportReport
+            val exportSummary = if (finalExportReport != null && finalExportTrack != null && finalExportReport.passed) {
                 DinExportSummary(
                     performed = true,
-                    format = exportReport.format,
-                    sampleRate = exportReport.sampleRate,
-                    bitDepth = exportReport.bitDepth,
-                    bitrateKbps = exportReport.bitrateKbps,
+                    format = finalExportReport.format,
+                    sampleRate = finalExportReport.sampleRate,
+                    bitDepth = finalExportReport.bitDepth,
+                    bitrateKbps = finalExportReport.bitrateKbps,
                     destinationPath = finalExportTrack.filePath,
-                    outputSizeBytes = exportReport.fileSizeBytes,
-                    postDecodeVerified = exportReport.passed
+                    outputSizeBytes = finalExportReport.fileSizeBytes,
+                    postDecodeVerified = true
                 )
             } else {
-                DinExportSummary(performed = false, format = "SOURCE_PRESERVED", sampleRate = beforeAnalysis.sampleRate, bitDepth = beforeAnalysis.bitDepth, destinationPath = src.absolutePath)
+                DinExportSummary(
+                    performed = false,
+                    format = if (exportQaFailed) "QA_BLOCKED" else "SOURCE_PRESERVED",
+                    sampleRate = beforeAnalysis.sampleRate,
+                    bitDepth = beforeAnalysis.bitDepth,
+                    destinationPath = src.absolutePath,
+                    postDecodeVerified = false
+                )
             }
 
             val limitations = buildList {
-                if (!availability.ffmpegBundled) add("FFmpeg/libFLAC/LAME/libvorbis/libopus native encoders are not bundled (WAV 16/24-bit & MediaCodec AAC-LC available).")
-                if (!availability.fpcalcBundled) add("Acoustic fingerprint is local FFT constellation only (no Chromaprint/AcoustID cloud lookup).")
-                add("LiteRT-LM LLM runtime not bundled; Autopilot intelligence runs 100% deterministically on-device.")
+                if (!availability.ffmpegBundled) add("FFmpeg & libvorbis are not bundled (WAV 16/24-bit, FLAC, MP3, Opus & MediaCodec AAC-LC are embedded natively).")
+                if (!availability.fpcalcBundled) add("Acoustic fingerprint is local FFT constellation + Chromaprint-style digest (AcoustID HTTP lookup optional when API key configured).")
+                add("LiteRT-LM LLM runtime excluded by design; Autopilot intelligence runs 100% deterministically on-device or via opt-in BYO AI Providers.")
             }
 
             val din = DinReport(
@@ -591,6 +645,7 @@ object AutopilotOrchestrator {
                 validations = validations,
                 beforeMetrics = beforeAnalysis,
                 afterMetrics = finalAfterMetrics,
+                afterExportMetrics = finalExportReport,
                 metadataReport = DinMetadataReport(
                     confirmedTags = confirmedTags,
                     proposedTags = proposedTags,
@@ -632,11 +687,126 @@ object AutopilotOrchestrator {
                 reportId = reportId,
                 paused = pausedNow
             )
+        } catch (interrupted: InterruptedException) {
+            val shaAfterCancel = try { if (src.exists()) PathSecurity.sha256(src) else "" } catch (_: Throwable) { "" }
+            val srcIntact = shaBefore.isNotBlank() && shaAfterCancel == shaBefore
+            val fallbackBefore = beforeAnalysisState ?: AnalysisResult(
+                fileName = track.displayName,
+                filePath = track.filePath,
+                format = srcInfo.format,
+                codec = srcInfo.codec,
+                containerDetails = "${srcInfo.format} ${srcInfo.sampleRate}Hz",
+                durationMs = srcInfo.durationMs,
+                sampleRate = srcInfo.sampleRate,
+                bitDepth = srcInfo.bitDepth,
+                channels = srcInfo.channels,
+                bitrateKbps = srcInfo.bitrateKbps,
+                sizeBytes = src.length(),
+                samplePeakDbfs = -99.0,
+                truePeakDbtp = -99.0,
+                rmsDbfs = -99.0,
+                lufsIntegrated = -99.0,
+                lufsShortTermMax = -99.0,
+                loudnessRangeLu = 0.0,
+                crestFactorDb = 0.0,
+                dcOffsetDb = -99.0,
+                dcOffsetLinear = 0.0,
+                stereoCorrelation = 1.0,
+                clippingSamples = 0L,
+                clippingEvents = 0,
+                silenceRegions = emptyList(),
+                totalSilenceMs = 0L,
+                spectrumBandsDb = List(10) { -60.0 },
+                waveformPeaks = emptyList(),
+                sha256 = shaBefore,
+                issues = emptyList(),
+                isLossyDecoded = !WavCodec.isWavFile(src)
+            )
+            val fallbackDiagnosis = planState?.diagnosis ?: SignalDiagnosis(
+                signalProfile = "Canceled during baseline inspection",
+                confidencePercent = 0,
+                isCleanBalanced = false,
+                isAlreadyMastered = false,
+                needsCleaning = false,
+                needsEnhance = false,
+                needsMastering = false,
+                hasClipping = false,
+                hasDcOffset = false,
+                hasSubRumbleOrHum = false,
+                hasClicksOrNoise = false,
+                isOverCompressed = false,
+                isTooQuiet = false,
+                isTonallyImbalanced = false,
+                hasNegativePhase = false,
+                detectedDefects = emptyList(),
+                tonalSummary = "Canceled before diagnosis"
+            )
+            val fallbackPlan = planState ?: AutopilotPlan(
+                trackId = track.id,
+                trackName = track.displayName,
+                level = prefs.level,
+                goal = prefs.goal,
+                diagnosis = fallbackDiagnosis,
+                isValidNoOpAudio = false,
+                noOpReason = null,
+                recommendedCleanParams = null,
+                recommendedEnhanceParams = null,
+                recommendedMasterParams = null,
+                recommendedExportParams = null,
+                steps = emptyList(),
+                warnings = emptyList()
+            )
+            val cancelDin = DinReport(
+                dinId = jobId,
+                createdAt = System.currentTimeMillis(),
+                automationLevel = prefs.level,
+                goal = prefs.goal,
+                finalStatus = "CANCELED",
+                sourceFileName = track.displayName,
+                sourceFilePath = track.filePath,
+                sourceSha256Before = shaBefore,
+                sourceSha256After = shaAfterCancel,
+                sourceIntegrityOk = srcIntact,
+                initialDiagnosis = fallbackDiagnosis,
+                detectedDefects = fallbackDiagnosis.detectedDefects,
+                executedSteps = executedDin,
+                skippedSteps = skippedDin,
+                validations = validations,
+                beforeMetrics = fallbackBefore,
+                afterMetrics = null,
+                afterExportMetrics = null,
+                metadataReport = DinMetadataReport(MetadataDraft(), MetadataDraft(), null, "Canceled before metadata copy"),
+                coverStatus = DinCoverStatus.PROPOSED_CREATE,
+                coverPath = null,
+                fingerprintReport = fpReport,
+                watermarkReport = wmReport,
+                exportSummary = DinExportSummary(performed = false, format = "CANCELED", destinationPath = src.absolutePath),
+                outputSha256 = shaAfterCancel,
+                destinationPath = src.absolutePath,
+                warnings = warnings + "Canceled cleanly during processing; temporary files removed.",
+                errors = emptyList(),
+                totalDurationMs = System.currentTimeMillis() - startMs,
+                realLimitations = emptyList()
+            )
+            AutopilotJobStore.clearCheckpoint(storage.tempDir)
+            val exportFiles = DinReportGenerator.persistDinBundle(cancelDin, storage)
+            val (reportId, _) = repository.persistReport(
+                module = ModuleType.REPORTS,
+                inputName = track.displayName,
+                inputPath = track.filePath,
+                outputName = "",
+                outputPath = src.absolutePath,
+                status = "CANCELED",
+                summary = "DIN [CANCELED] · Source intact",
+                paramsJson = cancelDin.toJsonObject(),
+                before = fallbackBefore,
+                after = null
+            )
+            AutopilotExecutionResult(cancelDin, exportFiles, null, fallbackPlan.copy(steps = liveSteps), reportId, paused = false)
         } finally {
-            // Keep paused checkpoint WAV if paused so Resume works; clean all temp buffers on terminal states
-            if (!pausedNow) {
-                tempFiles.forEach { if (it.exists()) it.delete() }
-            }
+            // Keep paused checkpoint WAV only if paused so Resume works; clean all temp buffers on terminal states
+            val keepPath = if (pausedNow) currentCheckpointWav.absolutePath else null
+            tempFiles.forEach { if (it.exists() && it.absolutePath != keepPath) it.delete() }
         }
     }
 

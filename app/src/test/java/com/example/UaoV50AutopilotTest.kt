@@ -462,8 +462,10 @@ class UaoV50AutopilotTest {
         assertTrue("Low headroom (< 32 MB) must refuse execution clearly", threwStorage)
 
         val tools = AudioToolRegistry.allTools()
-        assertFalse(AudioToolRegistry.isExportFormatAvailable(ExportFormat.FLAC))
-        assertFalse(AudioToolRegistry.isExportFormatAvailable(ExportFormat.MP3))
+        assertTrue(AudioToolRegistry.isExportFormatAvailable(ExportFormat.FLAC))
+        assertTrue(AudioToolRegistry.isExportFormatAvailable(ExportFormat.MP3))
+        assertTrue(AudioToolRegistry.isExportFormatAvailable(ExportFormat.OPUS))
+        assertFalse(AudioToolRegistry.isExportFormatAvailable(ExportFormat.OGG_VORBIS))
         assertFalse(tools.first { it.id == "runtime_litert_lm" }.available)
         assertFalse(tools.first { it.id == "external_ffmpeg" }.available)
         assertTrue(tools.first { it.id == "uao_master_v9" }.offlineCapable)

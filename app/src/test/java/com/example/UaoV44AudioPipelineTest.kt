@@ -230,10 +230,10 @@ class UaoV44AudioPipelineTest {
         assertTrue(ExportParams().preserveSourceSampleRate)
         assertTrue(ExportFormat.WAV_16.supportedNatively && ExportFormat.WAV_16.lossless)
         assertTrue(ExportFormat.WAV_24.supportedNatively && ExportFormat.WAV_24.lossless)
-        assertTrue(ExportFormat.AAC_M4A.supportedNatively && !ExportFormat.AAC_M4A.lossless)
-        listOf(ExportFormat.FLAC, ExportFormat.MP3, ExportFormat.OGG_VORBIS, ExportFormat.OPUS).forEach { fmt ->
-            assertFalse("${fmt.name} must not falsely claim native support", fmt.supportedNatively)
+        listOf(ExportFormat.WAV_16, ExportFormat.WAV_24, ExportFormat.FLAC, ExportFormat.AAC_M4A, ExportFormat.MP3, ExportFormat.OPUS).forEach { fmt ->
+            assertTrue("${fmt.name} must now be embedded natively", fmt.supportedNatively)
         }
+        assertFalse("OGG_VORBIS remains optional (not bundled)", ExportFormat.OGG_VORBIS.supportedNatively)
     }
 
     @Test

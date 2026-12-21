@@ -210,10 +210,15 @@ class AbAudioPlayer(private val context: Context? = null) {
                         durationMs = ready.duration.coerceAtLeast(0),
                         error = null
                     )
+                    UaoPlaybackService.syncPlayback(
+                        context, label, isPlaying = true, isPaused = false,
+                        positionMs = seekToMs.toLong(), durationMs = ready.duration.coerceAtLeast(0).toLong(), isLiveEngine = false
+                    )
                 }
                 setOnErrorListener { errMp, what, extra ->
                     if (player === errMp) {
                         _state.value = _state.value.copy(isPlaying = false, error = "MediaPlayer error ($what/$extra)")
+                        UaoPlaybackService.syncPlayback(context, label, false, false, 0L, 0L, isLiveEngine = false)
                     }
                     true
                 }
@@ -221,6 +226,7 @@ class AbAudioPlayer(private val context: Context? = null) {
                     if (!isLooping && player === mp) {
                         _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
                         abandonFocus()
+                        UaoPlaybackService.syncPlayback(context, label, false, false, 0L, 0L, isLiveEngine = false)
                     }
                 }
                 prepareAsync()
@@ -278,12 +284,16 @@ class AbAudioPlayer(private val context: Context? = null) {
         runCatching {
             if (mp.isPlaying) {
                 mp.pause()
-                _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+                val st = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+                _state.value = st
+                UaoPlaybackService.syncPlayback(context, st.activeLabel, false, true, st.positionMs.toLong(), st.durationMs.toLong(), isLiveEngine = false)
             } else {
                 if (requestFocus()) {
                     LiveAudioPlayer.stop()
                     mp.start()
-                    _state.value = _state.value.copy(isPlaying = true, positionMs = mp.currentPosition)
+                    val st = _state.value.copy(isPlaying = true, positionMs = mp.currentPosition)
+                    _state.value = st
+                    UaoPlaybackService.syncPlayback(context, st.activeLabel, true, false, st.positionMs.toLong(), st.durationMs.toLong(), isLiveEngine = false)
                 }
             }
         }
@@ -319,7 +329,9 @@ class AbAudioPlayer(private val context: Context? = null) {
         releasePlayer()
         abandonFocus()
         unregisterNoisyReceiver()
+        val prevLabel = _state.value.activeLabel
         _state.value = PlaybackState()
+        UaoPlaybackService.syncPlayback(context, prevLabel, false, false, 0L, 0L, isLiveEngine = false)
     }
 
     private fun releasePlayer() {

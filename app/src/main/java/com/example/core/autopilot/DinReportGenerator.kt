@@ -134,14 +134,19 @@ object DinReportGenerator {
             }
         }
         sb.appendLine()
-        sb.appendLine("[5] BEFORE / AFTER TELEMETRY")
+        sb.appendLine("[5] SOURCE / PRE-DSP / POST-DSP / POST-EXPORT TELEMETRY")
         val b = din.beforeMetrics
         val a = din.afterMetrics
-        sb.appendLine("Before : LUFS=${"%.2f".format(b.lufsIntegrated)}, TP=${"%.2f".format(b.truePeakDbtp)} dBTP, Peak=${"%.2f".format(b.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(b.rmsDbfs)}, Crest=${"%.2f".format(b.crestFactorDb)} dB, LRA=${"%.2f".format(b.loudnessRangeLu)}, Clip=${b.clippingSamples}, Corr=${"%.2f".format(b.stereoCorrelation)}, ${b.sampleRate}Hz/${b.bitDepth}b")
+        val exp = din.afterExportMetrics
+        sb.appendLine("Source Container : ${b.format}/${b.codec} | ${b.sampleRate}Hz/${b.bitDepth}b/${b.channels}ch | Size=${b.sizeBytes}B | LossyDecoded=${b.isLossyDecoded}")
+        sb.appendLine("Before DSP       : LUFS=${"%.2f".format(b.lufsIntegrated)}, TP=${"%.2f".format(b.truePeakDbtp)} dBTP, Peak=${"%.2f".format(b.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(b.rmsDbfs)}, Crest=${"%.2f".format(b.crestFactorDb)} dB, LRA=${"%.2f".format(b.loudnessRangeLu)}, Clip=${b.clippingSamples}, Corr=${"%.2f".format(b.stereoCorrelation)}")
         if (a != null) {
-            sb.appendLine("After  : LUFS=${"%.2f".format(a.lufsIntegrated)}, TP=${"%.2f".format(a.truePeakDbtp)} dBTP, Peak=${"%.2f".format(a.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(a.rmsDbfs)}, Crest=${"%.2f".format(a.crestFactorDb)} dB, LRA=${"%.2f".format(a.loudnessRangeLu)}, Clip=${a.clippingSamples}, Corr=${"%.2f".format(a.stereoCorrelation)}, ${a.sampleRate}Hz/${a.bitDepth}b")
+            sb.appendLine("After DSP (PCM)  : LUFS=${"%.2f".format(a.lufsIntegrated)}, TP=${"%.2f".format(a.truePeakDbtp)} dBTP, Peak=${"%.2f".format(a.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(a.rmsDbfs)}, Crest=${"%.2f".format(a.crestFactorDb)} dB, LRA=${"%.2f".format(a.loudnessRangeLu)}, Clip=${a.clippingSamples}, Corr=${"%.2f".format(a.stereoCorrelation)}")
         } else {
-            sb.appendLine("After  : No audio modification rendered (source preserved)")
+            sb.appendLine("After DSP (PCM)  : No DSP modification rendered (source preserved)")
+        }
+        if (exp != null) {
+            sb.appendLine("After Export Dec : QA=${if (exp.passed) "PASS" else "FAIL"} | LUFS=${"%.2f".format(exp.lufsIntegrated)}, TP=${"%.2f".format(exp.truePeakDbtp)} dBTP, RMS=${"%.2f".format(exp.rmsDbfs)}, Clip=${exp.clippingSamples}, Corr=${"%.2f".format(exp.stereoCorrelation)} | ${exp.format}/${exp.codec} ${exp.sampleRate}Hz/${exp.bitDepth}b ${exp.bitrateKbps}kbps")
         }
         sb.appendLine()
         sb.appendLine("[6] VALIDATIONS, METADATA, COVER, FINGERPRINT & WATERMARK")
@@ -149,7 +154,7 @@ object DinReportGenerator {
         sb.appendLine("- Metadata Confirmed : title='${din.metadataReport.confirmedTags.title}', artist='${din.metadataReport.confirmedTags.artist}', album='${din.metadataReport.confirmedTags.album}'")
         sb.appendLine("- Metadata Proposed  : title='${din.metadataReport.proposedTags.title}', artist='${din.metadataReport.proposedTags.artist}', album='${din.metadataReport.proposedTags.album}' (${din.metadataReport.statusNote})")
         sb.appendLine("- Cover Status       : ${din.coverStatus.name}${din.coverPath?.let { " ($it)" } ?: ""}")
-        sb.appendLine("- Fingerprint        : executed=${din.fingerprintReport.executed}, code=${din.fingerprintReport.compactCode}, dupes=${din.fingerprintReport.duplicateFiles.size} (${din.fingerprintReport.acoustIdNote})")
+        sb.appendLine("- Acoustic Print     : executed=${din.fingerprintReport.executed}, code=${din.fingerprintReport.compactCode}, sha256=${din.fingerprintReport.sha256Digest.take(16)}…, dupes=${din.fingerprintReport.duplicateFiles.size} (${din.fingerprintReport.acoustIdNote})")
         sb.appendLine("- Watermark          : requested=${din.watermarkReport.requested}, embedded=${din.watermarkReport.embedded}, verified=${din.watermarkReport.verified}, conf=${"%.2f".format(din.watermarkReport.confidence)} (${din.watermarkReport.layerNote})")
         sb.appendLine()
         sb.appendLine("[7] EXPORT & DESTINATION")
