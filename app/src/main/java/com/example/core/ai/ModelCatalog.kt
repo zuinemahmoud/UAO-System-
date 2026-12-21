@@ -10,16 +10,29 @@ enum class ModelCategory(val label: String) {
 }
 
 enum class RamCompatibility(val label: String) {
-    RECOMMENDED("4 GB Ready"),
-    CAUTION("4 GB Caution"),
-    HIGH_RAM("6–8 GB+ Recommended")
+    RECOMMENDED("Candidate (verify on device)"),
+    CAUTION("Tight on 4 GB RAM"),
+    DEFERRED("Deferred / Not selectable")
 }
 
 enum class OperatingProfile(val label: String, val note: String) {
-    FAST("FAST", "Lowest RAM footprint, quantized 1B/small model"),
-    BALANCED("BALANCED", "Best speed/quality compromise for 4 GB devices"),
-    ADVANCED("ADVANCED", "Higher precision, longer processing time"),
-    CUSTOM("CUSTOM", "Manual user selection")
+    FAST("FAST", "Lowest memory footprint; unload idle models aggressively"),
+    BALANCED("BALANCED", "Single active AI engine at a time; safe margins for 4 GB RAM"),
+    ADVANCED("ADVANCED", "Higher precision where memory permits; longer processing time"),
+    CUSTOM("CUSTOM", "Manual user selection within strict < 900 MiB LLM cap")
+}
+
+enum class ModelInstallState(val label: String) {
+    AVAILABLE("Available"),
+    DOWNLOADING("Downloading"),
+    PAUSED("Paused"),
+    DOWNLOADED("Downloaded"),
+    VERIFIED("Verified"),
+    INSTALLED("Installed"),
+    RUNNING("Running"),
+    UNAVAILABLE("Unavailable"),
+    INCOMPATIBLE("Incompatible"),
+    FAILED("Failed")
 }
 
 data class LocalModelSpec(
@@ -28,88 +41,177 @@ data class LocalModelSpec(
     val developer: String,
     val family: String,
     val category: ModelCategory,
-    val sizeMb: Int,
-    val ramEstimateMb: Int,
+    val sizeMb: Int,                // Approximate download file size (MiB)
+    val ramLoadEstimateMb: Int,     // Estimated RAM during model load
+    val ramInferenceEstimateMb: Int,// Estimated peak RAM during inference
+    val tempStorageMb: Int,         // Temporary disk space needed during download/verify
     val quantization: String,
     val license: String,
     val sourceUrl: String,
+    val downloadUrl: String = "",
+    val pinnedRevision: String = "",
+    val expectedSha256: String = "",
+    val fileName: String = "",
     val compatibility: RamCompatibility,
     val tasks: String,
-    val runtimeStatus: String
+    val runtimeStatus: String,
+    val selectable: Boolean = true
+)
+
+data class ModelValidationResult(
+    val valid: Boolean,
+    val actualSizeBytes: Long,
+    val actualSha256: String,
+    val error: String? = null
 )
 
 /**
- * Honest evaluation catalog comparing LiteRT-LM LLMs, Demucs stem engines,
- * and Spotify Basic Pitch / YourMT3 audio-to-MIDI engines for Galaxy A05s (Android 15, 4 GB RAM).
- * Large model binaries are NOT bundled inside the APK.
+ * Strict, honest model catalog enforcing:
+ * - Hard LLM file size limit: strictly < 900 MiB (943,718,400 bytes).
+ * - Models exceeding the limit (gemma3n_e2b, qwen25_15b_q4, phi35_mini_q4) are EXCLUDED.
+ * - File size, load RAM, inference RAM, and temp disk space are reported separately.
+ * - No model is claimed Galaxy A05s-verified without real physical device measurement.
  */
 object ModelCatalog {
+
+    const val MAX_LLM_MIB: Int = 900
+    const val MAX_LLM_BYTES: Long = 900L * 1024L * 1024L // 943,718,400 bytes strict upper bound
+
+    const val BASIC_PITCH_REPO = "litert-community/Basic-Pitch-LiteRT"
+    const val BASIC_PITCH_REVISION = "9301df7cfd61fd8220f4ee2d2d9b74d3b7e14e06"
+    const val BASIC_PITCH_SHA256 = "90114a9cc7e934582d8137531317c5e7faa27aae9b2a6462e9d9422e58522b9a"
+    const val BASIC_PITCH_FILE = "basicpitch.tflite"
+    const val BASIC_PITCH_DOWNLOAD_URL =
+        "https://huggingface.co/$BASIC_PITCH_REPO/resolve/$BASIC_PITCH_REVISION/$BASIC_PITCH_FILE"
+
+    /**
+     * Selectable catalog entries only. Oversized LLMs (> 900 MiB) are intentionally excluded.
+     * Heavy stem engines (Demucs) are deferred to roadmap per Directive V2.
+     */
     val entries: List<LocalModelSpec> = listOf(
-        // Local LLMs (LiteRT-LM)
+        // Audio-to-MIDI (LiteRT verified pinned revision)
         LocalModelSpec(
-            "gemma3_1b_q4", "Gemma 3 1B (INT4)", "Google", "Gemma 3 / LiteRT-LM",
-            ModelCategory.LLM, 530, 1100, "INT4 (.task)", "Gemma Terms",
-            "https://github.com/google-ai-edge/LiteRT-LM", RamCompatibility.RECOMMENDED,
-            "Instructions, preset advice, scripts & lyrics (FR/EN)", "External runtime required (not bundled)"
+            id = "basic_pitch_litert",
+            name = "Spotify Basic Pitch (LiteRT)",
+            developer = "Spotify / LiteRT Community",
+            family = "Basic Pitch CQT",
+            category = ModelCategory.MIDI,
+            sizeMb = 1, // ~0.9 MiB actual tflite model
+            ramLoadEstimateMb = 90,
+            ramInferenceEstimateMb = 260,
+            tempStorageMb = 16,
+            quantization = "FP32/FP16 (.tflite)",
+            license = "Apache 2.0",
+            sourceUrl = "https://huggingface.co/$BASIC_PITCH_REPO",
+            downloadUrl = BASIC_PITCH_DOWNLOAD_URL,
+            pinnedRevision = BASIC_PITCH_REVISION,
+            expectedSha256 = BASIC_PITCH_SHA256,
+            fileName = BASIC_PITCH_FILE,
+            compatibility = RamCompatibility.RECOMMENDED,
+            tasks = "Polyphonic audio-to-MIDI (22.05 kHz mono 2s windows, onset + note + contour)",
+            runtimeStatus = "Downloadable on demand · SHA-256 pinned · LiteRT CPU/GPU",
+            selectable = true
+        ),
+        // Optional Local LLMs strictly < 900 MiB download size (not pre-bundled)
+        LocalModelSpec(
+            id = "gemma3_1b_q4",
+            name = "Gemma 3 1B (INT4 candidate)",
+            developer = "Google",
+            family = "Gemma 3 / LiteRT-LM",
+            category = ModelCategory.LLM,
+            sizeMb = 530, // file size only; RAM during inference is substantially higher
+            ramLoadEstimateMb = 900,
+            ramInferenceEstimateMb = 1450,
+            tempStorageMb = 650,
+            quantization = "INT4 (.task)",
+            license = "Gemma Terms",
+            sourceUrl = "https://github.com/google-ai-edge/LiteRT-LM",
+            fileName = "gemma3-1b-it-int4.task",
+            compatibility = RamCompatibility.CAUTION,
+            tasks = "Optional text presets, scripts & lyrics (never required for MIDI/synth)",
+            runtimeStatus = "Experimental candidate · LiteRT-LM runtime not bundled · Verify size < 900 MiB",
+            selectable = true
         ),
         LocalModelSpec(
-            "gemma3n_e2b", "Gemma 3n E2B", "Google", "Gemma 3n / LiteRT-LM",
-            ModelCategory.LLM, 1600, 2200, "INT4", "Gemma Terms",
-            "https://github.com/google-ai-edge/LiteRT-LM", RamCompatibility.CAUTION,
-            "Richer reasoning, multilingual", "Unload before stems · External runtime"
-        ),
-        LocalModelSpec(
-            "llama32_1b_q4", "Llama 3.2 1B (INT4)", "Meta", "Llama 3.2",
-            ModelCategory.LLM, 680, 1300, "INT4", "Llama 3.2 Community",
-            "https://github.com/google-ai-edge/LiteRT-LM", RamCompatibility.RECOMMENDED,
-            "Lightweight text orchestration & summaries", "External runtime required (not bundled)"
-        ),
-        LocalModelSpec(
-            "qwen25_15b_q4", "Qwen 2.5 1.5B (INT4)", "Alibaba", "Qwen 2.5",
-            ModelCategory.LLM, 950, 1750, "INT4", "Apache 2.0",
-            "https://github.com/google-ai-edge/LiteRT-LM", RamCompatibility.CAUTION,
-            "Strong French/English/Arabic & JSON scripts", "External runtime required (not bundled)"
-        ),
-        LocalModelSpec(
-            "phi35_mini_q4", "Phi-3.5 Mini (INT4)", "Microsoft", "Phi-3.5",
-            ModelCategory.LLM, 2100, 2900, "INT4", "MIT",
-            "https://github.com/google-ai-edge/LiteRT-LM", RamCompatibility.HIGH_RAM,
-            "Deep script synthesis", "Too heavy for 4 GB Galaxy A05s"
-        ),
-        // Stem Separation comparison
-        LocalModelSpec(
-            "demucs_onnx", "Demucs ONNX (htdemucs)", "HRSadeghi / Meta", "ONNX Runtime",
-            ModelCategory.STEM, 320, 1600, "FP32 / INT8 ONNX", "MIT",
-            "https://github.com/HRSadeghi/demucs-onnx", RamCompatibility.CAUTION,
-            "Vocals / Drums / Bass / Other (preferred for Android RAM)", "Recommended candidate · Not bundled"
-        ),
-        LocalModelSpec(
-            "demucs_android", "Demucs Android (PyTorch Mobile)", "jPaauwe / Meta", "LibTorch",
-            ModelCategory.STEM, 420, 2100, "FP32", "MIT",
-            "https://github.com/jPaauwe/demucs-android", RamCompatibility.HIGH_RAM,
-            "Vocals / Drums / Bass / Other", "Heavier runtime overhead vs ONNX"
-        ),
-        // Audio-to-MIDI comparison
-        LocalModelSpec(
-            "basic_pitch", "Spotify Basic Pitch", "Spotify", "ONNX / TFLite",
-            ModelCategory.MIDI, 18, 350, "FP16 / FP32", "Apache 2.0",
-            "https://github.com/spotify/basic-pitch", RamCompatibility.RECOMMENDED,
-            "Fast polyphonic note + pitch-bend transcription", "Recommended candidate · Not bundled"
-        ),
-        LocalModelSpec(
-            "your_mt3", "YourMT3 Multi-Instrument", "mimbres / Google", "PyTorch / ONNX",
-            ModelCategory.MIDI, 190, 1900, "FP32", "MIT / Apache",
-            "https://github.com/mimbres/YourMT3", RamCompatibility.HIGH_RAM,
-            "Multi-instrument transcription", "High RAM cost on 4 GB phones"
+            id = "llama32_1b_q4",
+            name = "Llama 3.2 1B (INT4 candidate)",
+            developer = "Meta",
+            family = "Llama 3.2 / LiteRT-LM",
+            category = ModelCategory.LLM,
+            sizeMb = 680,
+            ramLoadEstimateMb = 1100,
+            ramInferenceEstimateMb = 1700,
+            tempStorageMb = 820,
+            quantization = "INT4",
+            license = "Llama 3.2 Community",
+            sourceUrl = "https://github.com/google-ai-edge/LiteRT-LM",
+            fileName = "llama32-1b-int4.task",
+            compatibility = RamCompatibility.CAUTION,
+            tasks = "Optional lightweight text orchestration & summaries",
+            runtimeStatus = "Experimental candidate · LiteRT-LM runtime not bundled · Verify size < 900 MiB",
+            selectable = true
         )
     )
 
+    /** Returns only models strictly passing policy (LLM < 900 MiB & selectable == true). */
+    val selectableEntries: List<LocalModelSpec>
+        get() = entries.filter { isSpecSelectable(it) }
+
+    fun isLlmSizeAllowed(sizeBytes: Long): Boolean = sizeBytes in 1L until MAX_LLM_BYTES
+
+    fun isLlmSizeMbAllowed(sizeMb: Int): Boolean = sizeMb in 1 until MAX_LLM_MIB
+
+    fun isSpecSelectable(spec: LocalModelSpec): Boolean {
+        if (!spec.selectable) return false
+        if (spec.category == ModelCategory.LLM && !isLlmSizeMbAllowed(spec.sizeMb)) return false
+        return true
+    }
+
     fun filterByCategory(category: ModelCategory?): List<LocalModelSpec> =
-        if (category == null) entries else entries.filter { it.category == category }
+        selectableEntries.filter { category == null || it.category == category }
+
+    fun findById(id: String): LocalModelSpec? = selectableEntries.firstOrNull { it.id == id }
+
+    /**
+     * Validates a real downloaded or SAF-imported model file before installation or execution.
+     * Rejects empty files, LLM files >= 900 MiB, and SHA-256 mismatches.
+     */
+    fun validateModelFileForInstall(
+        file: File,
+        category: ModelCategory,
+        expectedSha256: String? = null
+    ): ModelValidationResult {
+        if (!file.exists() || !file.isFile) {
+            return ModelValidationResult(false, 0L, "", "Model file does not exist")
+        }
+        val size = file.length()
+        if (size <= 0L) {
+            return ModelValidationResult(false, size, "", "Model file is empty")
+        }
+        if (category == ModelCategory.LLM && !isLlmSizeAllowed(size)) {
+            val mib = size / (1024.0 * 1024.0)
+            return ModelValidationResult(
+                valid = false,
+                actualSizeBytes = size,
+                actualSha256 = "",
+                error = "LLM file size (${"%.1f".format(mib)} MiB) exceeds strict $MAX_LLM_MIB MiB limit"
+            )
+        }
+        val actualHash = PathSecurity.sha256(file)
+        val expected = expectedSha256?.trim().orEmpty()
+        if (expected.isNotEmpty() && !actualHash.equals(expected, ignoreCase = true)) {
+            return ModelValidationResult(
+                valid = false,
+                actualSizeBytes = size,
+                actualSha256 = actualHash,
+                error = "SHA-256 mismatch (expected ${expected.take(12)}…, got ${actualHash.take(12)}…)"
+            )
+        }
+        return ModelValidationResult(true, size, actualHash, null)
+    }
 
     fun verifyImportedModelSha256(file: File, expectedHex: String? = null): Pair<String, Boolean> {
-        val actual = PathSecurity.sha256(file)
-        val ok = expectedHex.isNullOrBlank() || actual.equals(expectedHex.trim(), ignoreCase = true)
-        return actual to ok
+        val result = validateModelFileForInstall(file, ModelCategory.MIDI, expectedHex)
+        return result.actualSha256 to result.valid
     }
 }

@@ -1,9 +1,11 @@
 package com.example.core.projects
 
+import androidx.core.util.AtomicFile
 import com.example.core.security.PathSecurity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 data class ProjectSnapshot(
@@ -33,18 +35,56 @@ data class UaoProject(
 )
 
 /**
- * Local JSON-backed Music Project Manager with non-destructive version snapshots.
- * Stores all projects atomically inside UAO-DATA/PROJECTS/.
+ * Local transactional JSON-backed Music Project Manager with non-destructive version snapshots.
+ * Uses AndroidX [AtomicFile] exclusively — never falls back to overwriting a valid target file directly.
  */
 object ProjectStore {
 
     private const val FILE_NAME = "uao_projects.json"
 
-    fun loadAll(projectsDir: File): List<UaoProject> {
-        val file = File(projectsDir, FILE_NAME)
-        if (!file.exists() || file.length() == 0L) return emptyList()
+    /**
+     * Reads UTF-8 text via [AtomicFile], automatically recovering from backup if an earlier write crashed.
+     */
+    internal fun readAtomicText(target: File): String? {
+        val atomic = AtomicFile(target)
+        val backup = File("${target.absolutePath}.bak")
+        if (!target.exists() && !backup.exists()) return null
         return try {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val bytes = atomic.readFully()
+            if (bytes.isEmpty()) null else String(bytes, Charsets.UTF_8)
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /**
+     * Writes bytes transactionally via [AtomicFile].
+     * On any exception during [writer], calls [AtomicFile.failWrite] so the previous valid file
+     * stays untouched (and never silently writes directly over the target).
+     */
+    internal fun writeAtomic(target: File, writer: (java.io.FileOutputStream) -> Unit) {
+        target.parentFile?.mkdirs()
+        val atomic = AtomicFile(target)
+        val fos = atomic.startWrite()
+        try {
+            writer(fos)
+            fos.flush()
+            try {
+                fos.fd.sync()
+            } catch (_: Exception) {
+                // Best-effort fsync (may throw on virtual test filesystems)
+            }
+            atomic.finishWrite(fos)
+        } catch (e: Exception) {
+            atomic.failWrite(fos)
+            throw e
+        }
+    }
+
+    fun loadAll(projectsDir: File): List<UaoProject> {
+        val text = readAtomicText(File(projectsDir, FILE_NAME)) ?: return emptyList()
+        return try {
+            val arr = JSONArray(text)
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
@@ -94,16 +134,12 @@ object ProjectStore {
     }
 
     fun saveAll(projectsDir: File, projects: List<UaoProject>) {
-        projectsDir.mkdirs()
         val arr = JSONArray().apply {
             projects.forEach { p -> put(toJsonObject(p)) }
         }
-        val tmp = File(projectsDir, "$FILE_NAME.tmp")
-        val target = File(projectsDir, FILE_NAME)
-        tmp.writeText(arr.toString(2), Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(arr.toString(2), Charsets.UTF_8)
-            tmp.delete()
+        val payload = arr.toString(2).toByteArray(Charsets.UTF_8)
+        writeAtomic(File(projectsDir, FILE_NAME)) { fos ->
+            fos.write(payload)
         }
     }
 
@@ -146,11 +182,9 @@ object ProjectStore {
         projectsDir.mkdirs()
         val safeName = PathSecurity.sanitizeBaseName(project.title)
         val out = PathSecurity.uniqueNonOverwritingFile(projectsDir, "project_${safeName}.json")
-        val tmp = File(projectsDir, "${out.name}.tmp")
-        tmp.writeText(toJsonObject(project).toString(2), Charsets.UTF_8)
-        if (!tmp.renameTo(out)) {
-            out.writeText(toJsonObject(project).toString(2), Charsets.UTF_8)
-            tmp.delete()
+        val payload = toJsonObject(project).toString(2).toByteArray(Charsets.UTF_8)
+        writeAtomic(out) { fos ->
+            fos.write(payload)
         }
         return out
     }

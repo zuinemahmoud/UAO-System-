@@ -1,21 +1,22 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# UAO System ProGuard / R8 Rules (prepared conservatively; isMinifyEnabled stays false until full release verification)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Room Entities & DAOs
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keepclassmembers @androidx.room.Entity class * { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Moshi JSON models
+-keepclassmembers class com.example.core.models.** { *; }
+-keepclassmembers class com.example.core.projects.** { *; }
+-keepclassmembers class com.example.core.ai.** { *; }
+-keep class *JsonAdapter { *; }
+
+# LiteRT native runtime & JNI bindings
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.ai.edge.litert.**
+
+# Firebase AI Logic & App Check
+-keep class com.google.firebase.** { *; }
+-dontwarn com.google.firebase.**

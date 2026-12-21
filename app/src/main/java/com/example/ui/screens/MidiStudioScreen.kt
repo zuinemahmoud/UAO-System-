@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,13 +24,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.BasicPitchEngine
+import com.example.core.ai.ModelCatalog
+import com.example.core.ai.ModelOrchestrator
 import com.example.core.audio.MediaDecoder
+import com.example.core.audio.SoftSynth
 import com.example.core.audio.WavCodec
-import com.example.core.midi.HarmonicAnalysis
-import com.example.core.midi.MidiEngine
-import com.example.core.midi.MidiFileSummary
-import com.example.core.midi.MidiNoteEvent
-import com.example.core.midi.MidiPattern
+import com.example.core.midi.*
 import com.example.core.models.AudioTrackItem
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
@@ -39,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun MidiStudioScreen(
@@ -54,18 +57,36 @@ fun MidiStudioScreen(
     val scope = rememberCoroutineScope()
 
     var bpm by remember { mutableIntStateOf(120) }
-    var rootOctavePitch by remember { mutableIntStateOf(60) } // C4
-    var minorMode by remember { mutableStateOf(true) }
+    var rootPitchClass by remember { mutableIntStateOf(0) } // 0 = C
+    var selectedScale by remember { mutableStateOf(MidiScaleType.MINOR) }
+    var selectedRole by remember { mutableStateOf(MidiGenRole.MELODY) }
+    var bars by remember { mutableIntStateOf(1) }
+    var genSeed by remember { mutableLongStateOf(2026L) }
+    var selectedPreset by remember { mutableStateOf(SoftSynth.BUILT_IN_PRESETS.first()) }
     var pattern by remember { mutableStateOf(MidiEngine.buildDefaultPattern(60, true, 120)) }
     var analysis by remember(track?.id) { mutableStateOf<HarmonicAnalysis?>(null) }
     var importedSummary by remember { mutableStateOf<MidiFileSummary?>(null) }
     var lastMidFile by remember { mutableStateOf<File?>(null) }
     var lastPreviewWav by remember { mutableStateOf<File?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    val cancelFlag = remember { AtomicBoolean(false) }
 
-    // 8 visible melodic rows spanning one pentatonic/diatonic octave above rootOctavePitch
-    val scaleOffsets = if (minorMode) listOf(12, 10, 8, 7, 5, 3, 2, 0) else listOf(12, 11, 9, 7, 5, 4, 2, 0)
-    val rowPitches = scaleOffsets.map { rootOctavePitch + it }
+    val basicPitchInstalled = remember(storage.modelsDir) {
+        val spec = ModelCatalog.findById("basic_pitch_litert")
+        if (spec != null) {
+            val f = ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
+            f.exists() && f.length() > 0L
+        } else false
+    }
+
+    // 8 visible rows spanning one octave in the active scale above C4+root
+    val rootMidiBase = 60 + rootPitchClass
+    val rowPitches = remember(rootMidiBase, selectedScale) {
+        val pool = selectedScale.intervals.take(7) + listOf(12)
+        pool.reversed().map { rootMidiBase + it }
+    }
+    val visibleSteps = pattern.totalSteps.coerceIn(16, 32)
 
     val midiImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -93,7 +114,7 @@ fun MidiStudioScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = stringResource(R.string.midi_studio_title),
-            subtitle = "PIANO ROLL · REAL .MID SMF · CHROMA KEY & WAV SYNTH",
+            subtitle = "OFFLINE GENERATOR · SOFTSYNTH · BASIC PITCH & SMF .MID",
             onBack = onBack
         )
         LazyColumn(
@@ -103,7 +124,7 @@ fun MidiStudioScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
 
-            // Controls Card
+            // Offline Generator Card
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -111,8 +132,11 @@ fun MidiStudioScreen(
                     modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("PATTERN CONTROLS · $bpm BPM · ${MidiEngine.NOTE_NAMES[rootOctavePitch % 12]} ${if (minorMode) "Minor" else "Major"}",
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "${stringResource(R.string.midi_generator_title)} · $bpm BPM · ${MidiEngine.NOTE_NAMES[rootPitchClass]} ${selectedScale.label} · $bars bar(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         Slider(
                             value = bpm.toFloat(),
                             onValueChange = {
@@ -121,35 +145,100 @@ fun MidiStudioScreen(
                             },
                             valueRange = 60f..180f
                         )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(MidiGenRole.entries) { role ->
+                                FilterChip(
+                                    selected = selectedRole == role,
+                                    onClick = { selectedRole = role },
+                                    label = { Text(role.label) }
+                                )
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(MidiScaleType.entries) { sc ->
+                                FilterChip(
+                                    selected = selectedScale == sc,
+                                    onClick = { selectedScale = sc },
+                                    label = { Text(sc.label) }
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            FilterChip(
-                                selected = minorMode,
-                                onClick = { minorMode = true },
-                                label = { Text("Minor") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = !minorMode,
-                                onClick = { minorMode = false },
-                                label = { Text("Major") },
-                                modifier = Modifier.weight(1f)
-                            )
+                            Button(
+                                onClick = {
+                                    genSeed += 17L
+                                    pattern = MidiGenerator.generate(
+                                        MidiGenParams(
+                                            role = selectedRole,
+                                            rootPitchClass = rootPitchClass,
+                                            scale = selectedScale,
+                                            bpm = bpm,
+                                            bars = bars,
+                                            seed = genSeed
+                                        )
+                                    )
+                                    statusBanner = "Generated ${pattern.notes.size} notes (${selectedRole.label})"
+                                },
+                                modifier = Modifier.weight(1f).testTag("midi_generate_button")
+                            ) { Text(stringResource(R.string.midi_generate_button), maxLines = 1) }
                             OutlinedButton(
                                 onClick = {
-                                    pattern = MidiEngine.buildDefaultPattern(rootOctavePitch, minorMode, bpm)
+                                    genSeed += 31L
+                                    pattern = MidiGenerator.generateVariation(
+                                        base = pattern,
+                                        scale = selectedScale,
+                                        rootPitchClass = rootPitchClass,
+                                        intensity = 0.45f,
+                                        seed = genSeed
+                                    )
+                                    statusBanner = "Applied variation (${pattern.notes.size} notes)"
                                 },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Arp", maxLines = 1) }
+                                enabled = pattern.notes.isNotEmpty(),
+                                modifier = Modifier.weight(1f).testTag("midi_variation_button")
+                            ) { Text(stringResource(R.string.midi_variation_button), maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { bars = if (bars == 1) 2 else 1 },
+                                modifier = Modifier.widthIn(min = 68.dp)
+                            ) { Text("${bars}B", maxLines = 1) }
                             OutlinedButton(
                                 onClick = { pattern = pattern.copy(notes = emptyList()) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.widthIn(min = 72.dp)
                             ) { Text("Clear", maxLines = 1) }
                         }
                     }
                 }
             }
 
-            // Interactive Piano Roll Grid (8 notes x 16 steps)
+            // SoftSynth Preset Selector
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "${stringResource(R.string.midi_synth_title)} · ${selectedPreset.oscillator.label} · Cutoff ${selectedPreset.filterCutoffHz.toInt()} Hz",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(SoftSynth.BUILT_IN_PRESETS, key = { it.id }) { preset ->
+                                FilterChip(
+                                    selected = selectedPreset.id == preset.id,
+                                    onClick = { selectedPreset = preset },
+                                    label = { Text(preset.name) }
+                                )
+                            }
+                        }
+                        if (selectedPreset.note.isNotBlank()) {
+                            Text(selectedPreset.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            // Interactive Piano Roll Grid
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -157,7 +246,11 @@ fun MidiStudioScreen(
                     modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("PIANO ROLL (${pattern.notes.size} notes · 16 steps)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "PIANO ROLL (${pattern.notes.size} notes · ${pattern.totalSteps} steps)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Row(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.width(42.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 rowPitches.forEach { pitch ->
@@ -173,7 +266,7 @@ fun MidiStudioScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     rowPitches.forEach { pitch ->
                                         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            for (step in 0 until 16) {
+                                            for (step in 0 until visibleSteps) {
                                                 val active = pattern.notes.any { it.pitch == pitch && it.startStep == step }
                                                 val isBeat = step % 4 == 0
                                                 Box(
@@ -202,12 +295,12 @@ fun MidiStudioScreen(
                                 }
                             }
                         }
-                        Text("Tip: scroll horizontally for steps 9–16. Tap any cell to toggle note.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Tip: scroll horizontally for more steps. Tap any cell to toggle note.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            // Actions: Synth Preview WAV, Export .mid, Import .mid, Audio-to-MIDI
+            // Actions: Synth Render WAV, Export .mid, Goertzel Key/MIDI, Basic Pitch AI, Inspect .mid
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -215,13 +308,14 @@ fun MidiStudioScreen(
                             onClick = {
                                 if (busy) return@Button
                                 busy = true
+                                cancelFlag.set(false)
                                 scope.launch {
                                     try {
                                         val wavFile = withContext(Dispatchers.IO) {
-                                            val out = storage.createUniqueOutputFile("${PathSecurity.sanitizeBaseName(pattern.name)}_midi.wav")
+                                            val out = storage.createUniqueOutputFile("${PathSecurity.sanitizeBaseName(pattern.name)}_${selectedPreset.id}.wav")
                                             val tmp = storage.createTempFile("midi_wav", "wav")
                                             try {
-                                                MidiEngine.renderPatternToWav(pattern, tmp)
+                                                SoftSynth.renderPatternToWav(pattern, selectedPreset, tmp, isCancelled = { cancelFlag.get() })
                                                 PathSecurity.atomicCommit(tmp, out, storage.dataRoot)
                                                 out
                                             } finally {
@@ -231,7 +325,7 @@ fun MidiStudioScreen(
                                         lastPreviewWav = wavFile
                                         onIndexOutputFile(wavFile, track?.id)
                                         onPlayOutput(wavFile.absolutePath, wavFile.name)
-                                        onMessage("MIDI synth rendered → ${wavFile.name}")
+                                        onMessage("SoftSynth (${selectedPreset.name}) → ${wavFile.name}")
                                     } catch (e: Exception) {
                                         onMessage("Synth error: ${e.message ?: "Failed"}")
                                     } finally {
@@ -302,8 +396,8 @@ fun MidiStudioScreen(
                                                 totalSteps = 16,
                                                 notes = res.suggestedNotes
                                             )
-                                            minorMode = res.mode == "Minor"
-                                            rootOctavePitch = 60 + MidiEngine.NOTE_NAMES.indexOf(res.estimatedKey).coerceAtLeast(0)
+                                            rootPitchClass = MidiEngine.NOTE_NAMES.indexOf(res.estimatedKey).coerceAtLeast(0)
+                                            selectedScale = if (res.mode == "Minor") MidiScaleType.MINOR else MidiScaleType.MAJOR
                                         }
                                         onMessage("Key: ${res.estimatedKey} ${res.mode} (${(res.confidence * 100).toInt()}%) · ${res.suggestedNotes.size} notes")
                                     } catch (e: Exception) {
@@ -315,13 +409,67 @@ fun MidiStudioScreen(
                             },
                             enabled = track != null && !busy,
                             modifier = Modifier.weight(1f).testTag("midi_transcribe_button")
-                        ) { Text("Audio → Key/MIDI", maxLines = 1) }
+                        ) { Text("Audio → Key", maxLines = 1) }
+
+                        OutlinedButton(
+                            onClick = {
+                                val t = track ?: return@OutlinedButton
+                                val spec = ModelCatalog.findById("basic_pitch_litert")
+                                if (spec == null || !basicPitchInstalled) {
+                                    onMessage("Download Basic Pitch (LiteRT) in Model Manager first (~1 MiB)")
+                                    return@OutlinedButton
+                                }
+                                busy = true
+                                cancelFlag.set(false)
+                                scope.launch {
+                                    try {
+                                        val tx = ModelOrchestrator.withSingleEngine(spec.id) {
+                                            withContext(Dispatchers.IO) {
+                                                val modelFile = ModelOrchestrator.resolveModelFile(storage.modelsDir, spec)
+                                                val src = File(t.filePath)
+                                                val inWav = if (WavCodec.isWavFile(src)) src else storage.createTempFile("bp_in", "wav").also {
+                                                    MediaDecoder.decodeToTempWav(src, it) { cancelFlag.get() }
+                                                }
+                                                try {
+                                                    BasicPitchEngine.transcribeWav(
+                                                        wavFile = inWav,
+                                                        modelFile = modelFile,
+                                                        bpm = bpm,
+                                                        isCancelled = { cancelFlag.get() }
+                                                    )
+                                                } finally {
+                                                    if (inWav != src && inWav.exists()) inWav.delete()
+                                                }
+                                            }
+                                        }
+                                        pattern = tx.pattern
+                                        statusBanner = "Basic Pitch (${tx.backendUsed}): ${tx.noteCount} notes across ${tx.windowsProcessed} windows"
+                                        onMessage(statusBanner ?: "Done")
+                                    } catch (e: Exception) {
+                                        onMessage("Basic Pitch error: ${e.message ?: "Failed"}")
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            enabled = track != null && !busy,
+                            modifier = Modifier.weight(1f).testTag("midi_basic_pitch_button")
+                        ) { Text(stringResource(R.string.midi_basic_pitch_button), maxLines = 1) }
+
                         OutlinedButton(
                             onClick = { midiImporter.launch(arrayOf("audio/midi", "audio/x-midi", "*/*")) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Inspect .mid", maxLines = 1) }
+                            modifier = Modifier.weight(0.9f)
+                        ) { Text("Inspect", maxLines = 1) }
                     }
-                    if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (busy) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            LinearProgressIndicator(modifier = Modifier.weight(1f))
+                            TextButton(onClick = { cancelFlag.set(true) }) { Text(stringResource(R.string.action_cancel)) }
+                        }
+                    }
+                    statusBanner?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                    }
                 }
             }
 
@@ -334,8 +482,7 @@ fun MidiStudioScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("HARMONIC ESTIMATE: ${a.estimatedKey} ${a.mode} (${(a.confidence * 100).toInt()}% confidence)", style = MaterialTheme.typography.titleSmall)
-                            Text("Pure-Kotlin Goertzel chroma sketch (${a.suggestedNotes.size} quantized notes). For polyphonic multi-instrument AI transcription, check Model Manager (Basic Pitch / YourMT3 candidates).",
-                                style = MaterialTheme.typography.bodySmall)
+                            Text("Pure-Kotlin Goertzel chroma sketch (${a.suggestedNotes.size} quantized notes). Download Basic Pitch (LiteRT) in Model Manager for polyphonic transcription.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -365,7 +512,7 @@ fun MidiStudioScreen(
             lastPreviewWav?.let { f ->
                 item {
                     OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Replay MIDI Synth WAV")
+                        Text("Replay SoftSynth WAV")
                     }
                 }
             }

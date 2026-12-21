@@ -29,6 +29,7 @@ class UaoStorageManager(private val context: Context) {
     val referencesDir: File = File(dataRoot, "REFERENCES")
     val reportsDir: File = File(dataRoot, "REPORTS")
     val projectsDir: File = File(dataRoot, "PROJECTS")
+    val modelsDir: File = File(dataRoot, "MODELS")
     val tempDir: File = File(dataRoot, "TEMP")
 
     init {
@@ -36,7 +37,7 @@ class UaoStorageManager(private val context: Context) {
     }
 
     fun ensureDirectories() {
-        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, projectsDir, tempDir).forEach { dir ->
+        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, projectsDir, modelsDir, tempDir).forEach { dir ->
             if (!dir.exists()) dir.mkdirs()
             applyOwnerOnlyPermissions(dir, isDir = true)
         }
@@ -202,6 +203,7 @@ class UaoStorageManager(private val context: Context) {
         "REFERENCES" to dirSize(referencesDir),
         "REPORTS" to dirSize(reportsDir),
         "PROJECTS" to dirSize(projectsDir),
+        "MODELS" to dirSize(modelsDir),
         "TEMP" to dirSize(tempDir)
     )
 

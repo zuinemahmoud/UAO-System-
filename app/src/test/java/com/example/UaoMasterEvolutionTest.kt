@@ -124,9 +124,11 @@ class UaoMasterEvolutionTest {
 
     @Test
     fun modelCatalogAndSoundCloudStoreStayCompliantAndSeparated() {
-        assertTrue(ModelCatalog.filterByCategory(ModelCategory.LLM).any { it.compatibility == RamCompatibility.RECOMMENDED })
-        assertTrue(ModelCatalog.filterByCategory(ModelCategory.STEM).any { it.id == "demucs_onnx" })
-        assertTrue(ModelCatalog.filterByCategory(ModelCategory.MIDI).any { it.id == "basic_pitch" })
+        val selectable = ModelCatalog.selectableEntries
+        assertTrue(selectable.any { it.id == "basic_pitch_litert" })
+        assertTrue(ModelCatalog.filterByCategory(ModelCategory.LLM).all { ModelCatalog.isLlmSizeMbAllowed(it.sizeMb) })
+        assertFalse(selectable.any { it.id == "gemma3n_e2b" || it.id == "qwen25_15b_q4" || it.id == "phi35_mini_q4" })
+        assertTrue(ModelCatalog.filterByCategory(ModelCategory.STEM).isEmpty())
 
         val dir = createTempDirectory("uao_evo_sc").toFile()
         try {

@@ -44,4 +44,13 @@
     <string name="multitrack_mixdown_title">مزج متعدد المسارات وتداخل</string>
     <string name="preset_duplicate">نسخ</string>
     <string name="preset_rename">إعادة تسمية</string>
+    <string name="midi_generator_title">مولد MIDI بدون إنترنت</string>
+    <string name="midi_generate_button">توليد</string>
+    <string name="midi_variation_button">تنويع</string>
+    <string name="midi_synth_title">إعداد السنثسايزر</string>
+    <string name="midi_basic_pitch_button">Basic Pitch ذكي</string>
+    <string name="model_manager_title">18 · مدير النماذج</string>
+    <string name="model_download_button">تنزيل</string>
+    <string name="model_delete_button">حذف</string>
+    <string name="model_limit_notice">حد صارم لنماذج LLM: حجم الملف أقل من 900 ميجابايت حصراً. النماذج الأكبر مستبعدة.</string>
 </resources>

@@ -44,4 +44,13 @@
     <string name="multitrack_mixdown_title">MULTITRACK MIXDOWN &amp; CROSSFADE</string>
     <string name="preset_duplicate">Duplicate</string>
     <string name="preset_rename">Rename</string>
+    <string name="midi_generator_title">OFFLINE MIDI GENERATOR</string>
+    <string name="midi_generate_button">Generate</string>
+    <string name="midi_variation_button">Variation</string>
+    <string name="midi_synth_title">SYNTH PRESET</string>
+    <string name="midi_basic_pitch_button">Basic Pitch AI</string>
+    <string name="model_manager_title">18 · Model Manager</string>
+    <string name="model_download_button">Download</string>
+    <string name="model_delete_button">Delete</string>
+    <string name="model_limit_notice">Strict LLM limit: download file size must be strictly &lt; 900 MiB. Oversized models are excluded.</string>
 </resources>

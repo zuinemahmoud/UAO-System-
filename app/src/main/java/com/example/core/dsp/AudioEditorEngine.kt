@@ -429,9 +429,12 @@ object AudioEditorEngine {
     }
 
     /**
-     * Streamed multitrack mixdown engine.
-     * Supports arbitrary N tracks with per-track gain dB, pan, mute, solo, and start offset ms
-     * while staying within a tiny constant RAM buffer.
+     * Streamed multitrack mixdown engine with true continuous Sample-Rate Conversion (SRC).
+     *
+     * Every layer maintains its own sliding source window and exact fractional phase ratio
+     * (sourceSampleRate / outputSampleRate) so mixing 44.1 kHz, 48 kHz, 22.05 kHz, or 96 kHz
+     * tracks simultaneously yields accurate pitch, duration, alignment, and seamless chunk boundaries
+     * while staying within a small constant RAM footprint (~48 KB per track).
      */
     fun mixTracksWav(
         layers: List<MultitrackLayer>,
@@ -445,72 +448,114 @@ object AudioEditorEngine {
         val active = layers.filter { if (anySolo) it.solo && !it.mute else !it.mute }
         if (active.isEmpty()) throw IllegalStateException("All tracks are muted")
 
-        data class OpenLayer(
-            val layer: MultitrackLayer,
+        class OpenResamplingLayer(
             val header: WavCodec.WavHeader,
             val raf: RandomAccessFile,
             val gainLin: Double,
             val panL: Double,
             val panR: Double,
-            val startFrame: Long,
-            val rawBuf: ByteArray,
-            val sampleBuf: DoubleArray
-        )
+            val startOutFrame: Long,
+            val mappedOutFrames: Long,
+            val stepRatio: Double,
+            val windowFrames: Int = 2048
+        ) {
+            val rawBuf = ByteArray(windowFrames * header.blockAlign)
+            val sampleBuf = DoubleArray(windowFrames * header.channels)
+            var winStartFrame = -1L
+            var winValidFrames = 0
 
+            private fun ensureWindowCovers(i0: Long, i1: Long): Boolean {
+                if (winStartFrame >= 0L && i0 >= winStartFrame && i1 < winStartFrame + winValidFrames) {
+                    return true
+                }
+                val newStart = i0.coerceIn(0L, max(0L, header.totalFrames - 1L))
+                val got = decodeFrameChunk(raf, header, newStart, windowFrames, rawBuf, sampleBuf)
+                winStartFrame = newStart
+                winValidFrames = got
+                return got > 0
+            }
+
+            fun samplePairAt(relOutFrame: Long): Pair<Double, Double> {
+                val srcPos = relOutFrame.toDouble() * stepRatio
+                val lastFrame = max(0L, header.totalFrames - 1L)
+                val i0 = srcPos.toLong().coerceIn(0L, lastFrame)
+                val i1 = min(lastFrame, i0 + 1L)
+                val frac = (srcPos - i0.toDouble()).coerceIn(0.0, 1.0)
+                if (!ensureWindowCovers(i0, i1)) return 0.0 to 0.0
+
+                val idx0 = (i0 - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
+                val idx1 = (i1 - winStartFrame).toInt().coerceIn(0, max(0, winValidFrames - 1))
+                val ch = header.channels
+                val l0 = sampleBuf[idx0 * ch]
+                val l1 = sampleBuf[idx1 * ch]
+                val r0 = if (ch >= 2) sampleBuf[idx0 * ch + 1] else l0
+                val r1 = if (ch >= 2) sampleBuf[idx1 * ch + 1] else l1
+                val l = (l0 + (l1 - l0) * frac) * gainLin
+                val r = (r0 + (r1 - r0) * frac) * gainLin
+                return l to r
+            }
+
+            fun close() {
+                try {
+                    raf.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val outSr = sampleRate.coerceIn(8000, 192000)
         val chunk = 1024
-        val opened = mutableListOf<OpenLayer>()
+        val opened = mutableListOf<OpenResamplingLayer>()
         try {
             var totalOutFrames = 0L
             for (layer in active) {
                 val h = WavCodec.readHeader(layer.wavFile)
+                if (h.totalFrames <= 0L) continue
                 val raf = RandomAccessFile(layer.wavFile, "r")
                 val gainLin = 10.0.pow(layer.gainDb.coerceIn(-36f, 12f) / 20.0)
                 val p = ((layer.pan.coerceIn(-1f, 1f) + 1f) * 0.5) * (PI * 0.5)
-                val startFrame = ((layer.startOffsetMs.coerceAtLeast(0L) * sampleRate) / 1000L)
-                val ratio = h.sampleRate.toDouble() / sampleRate.toDouble()
-                val mappedLen = (h.totalFrames / ratio).toLong().coerceAtLeast(1L)
-                totalOutFrames = max(totalOutFrames, startFrame + mappedLen)
+                val startOutFrame = (layer.startOffsetMs.coerceAtLeast(0L) * outSr.toLong()) / 1000L
+                val stepRatio = h.sampleRate.toDouble() / outSr.toDouble()
+                val mappedOutFrames = kotlin.math.ceil(h.totalFrames.toDouble() / stepRatio).toLong().coerceAtLeast(1L)
+                totalOutFrames = max(totalOutFrames, startOutFrame + mappedOutFrames)
                 opened.add(
-                    OpenLayer(
-                        layer = layer,
+                    OpenResamplingLayer(
                         header = h,
                         raf = raf,
                         gainLin = gainLin,
                         panL = cos(p),
                         panR = sin(p),
-                        startFrame = startFrame,
-                        rawBuf = ByteArray(chunk * h.blockAlign),
-                        sampleBuf = DoubleArray(chunk * h.channels)
+                        startOutFrame = startOutFrame,
+                        mappedOutFrames = mappedOutFrames,
+                        stepRatio = stepRatio
                     )
                 )
+            }
+            if (opened.isEmpty() || totalOutFrames <= 0L) {
+                throw IllegalStateException("No playable frames found across selected tracks")
             }
 
             val mixBuf = DoubleArray(chunk * 2)
             var outPos = 0L
-            WavCodec.StreamingWavWriter(outputWav, sampleRate, 2, bitDepth.coerceIn(16, 24)).use { writer ->
+            WavCodec.StreamingWavWriter(outputWav, outSr, 2, bitDepth.coerceIn(16, 24)).use { writer ->
                 while (outPos < totalOutFrames) {
                     if (isCancelled()) throw InterruptedException("Mixdown canceled")
                     val take = min(chunk.toLong(), totalOutFrames - outPos).toInt()
                     java.util.Arrays.fill(mixBuf, 0, take * 2, 0.0)
                     for (ol in opened) {
-                        val relStart = outPos - ol.startFrame
-                        val relEnd = relStart + take
-                        if (relEnd <= 0L || relStart >= ol.header.totalFrames) continue
-                        val dstFrom = if (relStart < 0L) (-relStart).toInt() else 0
-                        val srcStart = max(0L, relStart)
-                        val count = min((take - dstFrom).toLong(), ol.header.totalFrames - srcStart).toInt()
-                        if (count <= 0) continue
-                        val got = decodeFrameChunk(ol.raf, ol.header, srcStart, count, ol.rawBuf, ol.sampleBuf)
-                        val ch = ol.header.channels
-                        for (f in 0 until got) {
-                            val lIn = ol.sampleBuf[f * ch] * ol.gainLin
-                            val rIn = (if (ch >= 2) ol.sampleBuf[f * ch + 1] else ol.sampleBuf[f * ch]) * ol.gainLin
-                            val dIdx = (dstFrom + f) * 2
+                        val layerEnd = ol.startOutFrame + ol.mappedOutFrames
+                        if (outPos + take <= ol.startOutFrame || outPos >= layerEnd) continue
+                        val startF = max(0L, ol.startOutFrame - outPos).toInt()
+                        val endF = min(take.toLong(), layerEnd - outPos).toInt()
+                        for (f in startF until endF) {
+                            val relOut = (outPos + f) - ol.startOutFrame
+                            val (lIn, rIn) = ol.samplePairAt(relOut)
+                            val dIdx = f * 2
                             mixBuf[dIdx] += lIn * ol.panL
                             mixBuf[dIdx + 1] += rIn * ol.panR
                         }
                     }
-                    // Gentle soft-clip limiter ceiling to prevent harsh digital wrap on summed layers
+                    // Gentle soft-clip ceiling to avoid harsh digital wrap when layers sum hot
                     val n = take * 2
                     for (i in 0 until n) {
                         val v = mixBuf[i]
@@ -522,12 +567,7 @@ object AudioEditorEngine {
             }
             return totalOutFrames
         } finally {
-            opened.forEach {
-                try {
-                    it.raf.close()
-                } catch (_: Exception) {
-                }
-            }
+            opened.forEach { it.close() }
         }
     }
 
