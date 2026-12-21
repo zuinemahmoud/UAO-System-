@@ -1,0 +1,434 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.models.AudioTrackItem
+import com.example.core.models.LibrarySort
+import com.example.core.models.ModuleType
+import com.example.core.models.SyntheticSignalType
+import com.example.ui.UaoUiState
+import com.example.ui.components.*
+import com.example.ui.theme.NominalGreen
+
+@Composable
+fun LibraryScreen(
+    tracks: List<AudioTrackItem>,
+    uiState: UaoUiState,
+    onImportUris: (List<android.net.Uri>) -> Unit,
+    onGenerateSynthetic: (SyntheticSignalType) -> Unit,
+    onSelectTrack: (AudioTrackItem) -> Unit,
+    onOpenModule: (ModuleType, AudioTrackItem?) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onFilterChange: (String) -> Unit,
+    onSortChange: (LibrarySort) -> Unit,
+    onToggleMulti: (Long) -> Unit,
+    onClearMulti: () -> Unit,
+    onSendToBatch: () -> Unit,
+    onPlayTrack: (AudioTrackItem) -> Unit,
+    onDeleteTrack: (AudioTrackItem) -> Unit,
+    onToggleTheme: () -> Unit,
+    darkTheme: Boolean
+) {
+    var showSyntheticDialog by remember { mutableStateOf(false) }
+    var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) onImportUris(uris)
+    }
+
+    val filtered = remember(tracks, uiState.searchQuery, uiState.formatFilter, uiState.sortMode) {
+        val base = tracks.filter { t ->
+            val qOk = uiState.searchQuery.isBlank() ||
+                t.displayName.contains(uiState.searchQuery, ignoreCase = true) ||
+                t.format.contains(uiState.searchQuery, ignoreCase = true)
+            val fOk = when (uiState.formatFilter) {
+                "ALL" -> true
+                "OUTPUT" -> t.isProcessed
+                "MUSIC" -> !t.isProcessed
+                else -> t.format.equals(uiState.formatFilter, ignoreCase = true)
+            }
+            qOk && fOk
+        }
+        when (uiState.sortMode) {
+            LibrarySort.DATE_DESC -> base.sortedByDescending { it.importedAt }
+            LibrarySort.NAME_ASC -> base.sortedBy { it.displayName.lowercase() }
+            LibrarySort.DURATION_DESC -> base.sortedByDescending { it.durationMs }
+            LibrarySort.SIZE_DESC -> base.sortedByDescending { it.sizeBytes }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(
+            title = "UAO System",
+            subtitle = "LOCAL OFFLINE AUDIO WORKSTATION · ${tracks.size} FILE(S)",
+            actions = {
+                IconButton(
+                    onClick = onToggleTheme,
+                    modifier = Modifier.testTag("theme_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "Toggle light or dark studio theme"
+                    )
+                }
+            }
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+        ) {
+            // Quick import & test signal bar
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("import_audio_button")
+                    ) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Audio", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showSyntheticDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("generate_test_signal_button")
+                    ) {
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Test Signal", maxLines = 1)
+                    }
+                }
+            }
+
+            // Multi-select batch banner
+            if (uiState.selectedMultiIds.isNotEmpty()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${uiState.selectedMultiIds.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onClearMulti) { Text("Clear") }
+                            Button(
+                                onClick = onSendToBatch,
+                                modifier = Modifier.testTag("send_to_batch_button")
+                            ) {
+                                Text("Batch")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Search bar
+            item {
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search audio files by name or format…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("library_search_input")
+                )
+            }
+
+            // Filter & Sort chips
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val filters = listOf("ALL", "MUSIC", "OUTPUT", "WAV", "MP3", "M4A", "FLAC")
+                    items(filters) { fmt ->
+                        FilterChip(
+                            selected = uiState.formatFilter == fmt,
+                            onClick = { onFilterChange(fmt) },
+                            label = { Text(fmt) },
+                            modifier = Modifier.testTag("filter_chip_${fmt.lowercase()}")
+                        )
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = NominalGreen, modifier = Modifier.size(16.dp))
+                        Text(
+                            "Originals preserved · SAF sandboxed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    var sortExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { sortExpanded = true }) {
+                            Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(uiState.sortMode.label)
+                        }
+                        DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                            LibrarySort.entries.forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text(s.label) },
+                                    onClick = { onSortChange(s); sortExpanded = false }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Default.LibraryMusic,
+                        title = if (tracks.isEmpty()) "No audio files yet" else "No matching files",
+                        subtitle = if (tracks.isEmpty())
+                            "Import WAV/MP3/M4A/FLAC via Android SAF or generate a calibrated synthetic WAV test signal to test all 12 DSP modules immediately."
+                        else "Try clearing your search or format filter.",
+                        actionLabel = if (tracks.isEmpty()) "Generate Studio Test Signal" else null,
+                        onAction = if (tracks.isEmpty()) ({ showSyntheticDialog = true }) else null
+                    )
+                }
+            } else {
+                items(filtered, key = { it.id }) { track ->
+                    val isSelected = uiState.selectedTrackId == track.id
+                    val isMulti = track.id in uiState.selectedMultiIds
+                    TrackLibraryCard(
+                        track = track,
+                        isSelected = isSelected,
+                        isMultiSelected = isMulti,
+                        onClick = { onSelectTrack(track); detailTrack = track },
+                        onToggleMulti = { onToggleMulti(track.id) },
+                        onPlay = { onPlayTrack(track) },
+                        onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
+                        onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
+                        onDelete = { onDeleteTrack(track) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSyntheticDialog) {
+        AlertDialog(
+            onDismissRequest = { showSyntheticDialog = false },
+            icon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Generate Synthetic Test WAV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Create a reproducible 6-second 44.1 kHz stereo WAV in UAO-DATA/MUSIC/ for QA & DSP validation (no personal masters used).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SyntheticSignalType.entries.forEach { sig ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    showSyntheticDialog = false
+                                    onGenerateSynthetic(sig)
+                                }
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                .testTag("synth_${sig.name.lowercase()}"),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(sig.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                Text(sig.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Close") } }
+        )
+    }
+
+    detailTrack?.let { t ->
+        AlertDialog(
+            onDismissRequest = { detailTrack = null },
+            title = { Text(t.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Folder: UAO-DATA/${t.folderCategory}/", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Format: ${t.format} · Codec: ${t.codec}", style = MaterialTheme.typography.bodySmall)
+                    Text("Audio: ${t.sampleRate} Hz · ${t.bitDepth}-bit · ${if (t.channels == 1) "Mono" else "Stereo"}", style = MaterialTheme.typography.bodySmall)
+                    Text("Duration: ${formatDuration(t.durationMs)} · Size: ${formatBytes(t.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                    if (t.lastLufs != null) {
+                        Text("Last LUFS: ${"%.1f".format(t.lastLufs)} · True Peak: ${"%.1f".format(t.lastTruePeakDb ?: 0.0)} dBTP", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                    }
+                    Text("SHA-256: ${t.sha256.take(24)}…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Open directly in module:", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) }, modifier = Modifier.weight(1f)) {
+                            Text("Analyze", maxLines = 1)
+                        }
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }, modifier = Modifier.weight(1f)) {
+                            Text("Master", maxLines = 1)
+                        }
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.CLEANING, t) }, modifier = Modifier.weight(1f)) {
+                            Text("Clean", maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailTrack = null }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun TrackLibraryCard(
+    track: AudioTrackItem,
+    isSelected: Boolean,
+    isMultiSelected: Boolean,
+    onClick: () -> Unit,
+    onToggleMulti: () -> Unit,
+    onPlay: () -> Unit,
+    onAnalyze: () -> Unit,
+    onMaster: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("track_card_${track.id}"),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = isMultiSelected,
+                    onCheckedChange = { onToggleMulti() }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = track.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (track.isProcessed) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.primaryContainer
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (track.isProcessed) "OUTPUT" else track.format,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (track.isProcessed) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${track.sampleRate / 1000.0} kHz · ${track.bitDepth}-bit · ${if (track.channels == 1) "Mono" else "Stereo"} · ${formatDuration(track.durationMs)} · ${formatBytes(track.sizeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (track.lastLufs != null) {
+                        Text(
+                            text = "LUFS ${"%.1f".format(track.lastLufs)} · TP ${"%.1f".format(track.lastTruePeakDb ?: 0.0)} dBTP · Clips ${track.lastClippingCount ?: 0}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                IconButton(onClick = onPlay, modifier = Modifier.testTag("play_track_${track.id}")) {
+                    Icon(Icons.Default.PlayCircle, contentDescription = "Play audio", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onAnalyze, modifier = Modifier.testTag("analyze_track_${track.id}")) {
+                    Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Analyze")
+                }
+                TextButton(onClick = onMaster) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Master")
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_track_${track.id}")) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete track", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,153 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
+import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.StudioTopHeader
+
+@Composable
+fun ModulesHubScreen(
+    activeTrack: AudioTrackItem?,
+    onOpenModule: (ModuleType) -> Unit,
+    onChangeTrack: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(
+            title = "DSP Modules",
+            subtitle = "12 MODULAR ENGINES · OFFLINE PURE-KOTLIN & MEDIACODEC"
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 160.dp),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                ActiveTrackBanner(
+                    track = activeTrack,
+                    onChangeTrack = onChangeTrack,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
+            items(ModuleType.entries, key = { it.id }) { module ->
+                ModuleRackCard(
+                    module = module,
+                    onClick = { onOpenModule(module) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModuleRackCard(
+    module: ModuleType,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 132.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("module_card_${module.id}"),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = moduleIcon(module),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = module.number,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Column {
+                Text(
+                    text = module.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = module.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (module.optionalToolNote != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = module.optionalToolNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun moduleIcon(module: ModuleType): ImageVector = when (module) {
+    ModuleType.ANALYZE -> Icons.Default.Analytics
+    ModuleType.CLEANING -> Icons.Default.CleaningServices
+    ModuleType.MASTER -> Icons.Default.Tune
+    ModuleType.ENHANCE -> Icons.Default.AutoFixHigh
+    ModuleType.COMPARE -> Icons.Default.CompareArrows
+    ModuleType.METADATA -> Icons.Default.Label
+    ModuleType.FINGERPRINT -> Icons.Default.Fingerprint
+    ModuleType.WATERMARK -> Icons.Default.VerifiedUser
+    ModuleType.EXPORT -> Icons.Default.Transform
+    ModuleType.BATCH -> Icons.Default.PlaylistPlay
+    ModuleType.PRESETS -> Icons.Default.Bookmarks
+    ModuleType.REPORTS -> Icons.Default.History
+}

@@ -1,0 +1,491 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.models.*
+import com.example.core.storage.UaoStorageManager
+import com.example.data.db.OperationReportEntity
+import com.example.data.db.PresetEntity
+import com.example.data.prefs.UaoPreferences
+import com.example.ui.components.*
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NominalGreen
+import com.example.ui.theme.PeakAmber
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
+
+@Composable
+fun ExportScreen(
+    track: AudioTrackItem?,
+    params: ExportParams,
+    onParamsChange: (ExportParams) -> Unit,
+    onRunExport: (AudioTrackItem) -> Unit,
+    onBack: () -> Unit,
+    onChangeTrack: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(title = "09 · Export / Convert", subtitle = "REAL WAV & MEDIACODEC AAC + POST-EXPORT VERIFY", onBack = onBack)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                Text("OUTPUT FORMAT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            items(ExportFormat.entries) { fmt ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (params.format == fmt) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (params.format == fmt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onParamsChange(params.copy(format = fmt)) }
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(fmt.label, style = MaterialTheme.typography.titleSmall)
+                            Text(fmt.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            if (fmt.supportedNatively) "READY" else "OPTIONAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (fmt.supportedNatively) NominalGreen else PeakAmber
+                        )
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("SAMPLE RATE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(22050, 44100, 48000, 96000).forEach { sr ->
+                                FilterChip(
+                                    selected = params.sampleRate == sr,
+                                    onClick = { onParamsChange(params.copy(sampleRate = sr)) },
+                                    label = { Text("${sr / 1000}k") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Text("CHANNELS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = params.channels == 1, onClick = { onParamsChange(params.copy(channels = 1)) }, label = { Text("Mono") }, modifier = Modifier.weight(1f))
+                            FilterChip(selected = params.channels == 2, onClick = { onParamsChange(params.copy(channels = 2)) }, label = { Text("Stereo") }, modifier = Modifier.weight(1f))
+                        }
+                        if (params.format == ExportFormat.AAC_M4A) {
+                            LabeledSlider("AAC Bitrate", "${params.bitrateKbps} kbps", params.bitrateKbps.toFloat(), 96f..320f) {
+                                onParamsChange(params.copy(bitrateKbps = it.toInt()))
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Button(
+                    onClick = { track?.let(onRunExport) },
+                    enabled = track != null && params.format.supportedNatively,
+                    modifier = Modifier.fillMaxWidth().testTag("run_export_button")
+                ) {
+                    Icon(Icons.Default.Transform, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (params.format.supportedNatively) "Convert & Verify to UAO-DATA/OUTPUT/" else "Optional Encoder Not Bundled")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BatchScreen(
+    queue: List<BatchQueueItem>,
+    selectedModule: ModuleType,
+    isRunning: Boolean,
+    onSelectModule: (ModuleType) -> Unit,
+    onLoadSelection: () -> Unit,
+    onRunBatch: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(title = "10 · Batch Queue", subtitle = "ISOLATED PER-TRACK ERRORS · CANCELLABLE")
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    batchModules.forEach { m ->
+                        FilterChip(
+                            selected = selectedModule == m,
+                            onClick = { onSelectModule(m) },
+                            label = { Text(m.shortTitle, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onLoadSelection, modifier = Modifier.weight(1f).testTag("batch_load_button")) {
+                        Text("Load Selected / All")
+                    }
+                    Button(
+                        onClick = if (isRunning) onCancel else onRunBatch,
+                        enabled = isRunning || queue.isNotEmpty(),
+                        modifier = Modifier.weight(1f).testTag("batch_run_button")
+                    ) {
+                        Text(if (isRunning) "Cancel Queue" else "Run Batch (${queue.size})")
+                    }
+                }
+            }
+            if (queue.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Default.PlaylistPlay,
+                        title = "Batch queue is empty",
+                        subtitle = "Check multiple tracks in Library or tap 'Load Selected / All' above. Errors on a single track never stop the rest of the queue."
+                    )
+                }
+            } else {
+                items(queue, key = { it.trackId }) { item ->
+                    val statusColor = when (item.status) {
+                        BatchItemStatus.COMPLETED -> NominalGreen
+                        BatchItemStatus.FAILED -> MaterialTheme.colorScheme.error
+                        BatchItemStatus.RUNNING -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(item.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(item.status.name, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                            }
+                            if (item.message.isNotBlank()) {
+                                Text(item.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (item.status == BatchItemStatus.RUNNING) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PresetsScreen(
+    presets: List<PresetEntity>,
+    onApplyPreset: (PresetEntity) -> Unit,
+    onSaveCurrentMasterPreset: (String) -> Unit,
+    onDeletePreset: (Long) -> Unit,
+    onImportUri: (android.net.Uri) -> Unit,
+    onExportUri: (android.net.Uri) -> Unit,
+    onBack: () -> Unit
+) {
+    var showCreate by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("My Studio Master") }
+
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportUri(uri)
+    }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) onExportUri(uri)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(title = "11 · Presets", subtitle = "PROFILES WITH JSON IMPORT & EXPORT", onBack = onBack)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { showCreate = true }, modifier = Modifier.weight(1f).testTag("preset_save_current_button")) {
+                        Text("Save Master")
+                    }
+                    OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) {
+                        Text("Import")
+                    }
+                    OutlinedButton(onClick = { exporter.launch("uao_presets.json") }, modifier = Modifier.weight(1f)) {
+                        Text("Export")
+                    }
+                }
+            }
+            items(presets, key = { it.id }) { p ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.name, style = MaterialTheme.typography.titleSmall)
+                            Text("${p.moduleId.uppercase()} · ${if (p.isBuiltIn) "Built-in" else "Custom"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (p.description.isNotBlank()) {
+                                Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        TextButton(onClick = { onApplyPreset(p) }) { Text("Apply") }
+                        if (!p.isBuiltIn) {
+                            IconButton(onClick = { onDeletePreset(p.id) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            title = { Text("Save Current Master Preset") },
+            text = {
+                OutlinedTextField(newName, { newName = it }, label = { Text("Preset Name") }, singleLine = true)
+            },
+            confirmButton = {
+                Button(onClick = { onSaveCurrentMasterPreset(newName); showCreate = false }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+fun ReportsScreen(
+    reports: List<OperationReportEntity>,
+    storage: UaoStorageManager,
+    onDeleteReport: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    var viewedReport by remember { mutableStateOf<OperationReportEntity?>(null) }
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(title = "12 · Reports & History", subtitle = "${reports.size} LOCAL JSON RECORD(S) · UAO-DATA/REPORTS/")
+        if (reports.isEmpty()) {
+            EmptyStatePanel(
+                icon = Icons.Default.History,
+                title = "No operation reports yet",
+                subtitle = "Every analysis, clean, master, compare, fingerprint, watermark, export, and batch job writes an auditable local JSON report here."
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(reports, key = { it.id }) { r ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            .clickable { viewedReport = r }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(r.moduleTitle, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(r.status, style = MaterialTheme.typography.labelSmall, color = if (r.status == "SUCCESS") NominalGreen else MaterialTheme.colorScheme.error)
+                            }
+                            Text("${r.inputName}${if (r.outputName.isNotBlank()) " → ${r.outputName}" else ""}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(r.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(fmt.format(Date(r.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row {
+                                    TextButton(onClick = { viewedReport = r }) { Text("JSON") }
+                                    IconButton(onClick = { onDeleteReport(r.id) }) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete report", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    viewedReport?.let { r ->
+        AlertDialog(
+            onDismissRequest = { viewedReport = null },
+            title = { Text(r.moduleTitle) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(r.fullReportJson, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val f = File(r.reportFilePath)
+                    if (f.exists()) {
+                        val intent = storage.buildShareIntent(f, "application/json")
+                        context.startActivity(Intent.createChooser(intent, "Share JSON Report"))
+                    }
+                }) { Text("Share JSON") }
+            },
+            dismissButton = { TextButton(onClick = { viewedReport = null }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    prefs: UaoPreferences,
+    storageUsage: Map<String, Long>,
+    availability: EngineAvailability,
+    onToggleDarkTheme: () -> Unit,
+    onToggleLowRam: (Boolean) -> Unit,
+    onClearTemp: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(title = "Settings & System", subtitle = "STORAGE · PRIVACY · ENGINE AUDIT STATUS")
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("APPEARANCE & PERFORMANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Dark Studio Theme", style = MaterialTheme.typography.titleSmall)
+                                Text("Switch between obsidian console and daylight studio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = prefs.darkTheme, onCheckedChange = { onToggleDarkTheme() })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Low-RAM Streaming Mode", style = MaterialTheme.typography.titleSmall)
+                                Text("Uses 1024-frame buffers for modest Android devices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = prefs.lowRamMode, onCheckedChange = onToggleLowRam)
+                        }
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("UAO-DATA LOCAL STORAGE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        storageUsage.forEach { (dir, bytes) ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("UAO-DATA/$dir/", style = MaterialTheme.typography.bodySmall)
+                                Text(formatBytes(bytes), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(onClick = onClearTemp, modifier = Modifier.fillMaxWidth()) {
+                            Text("Purge UAO-DATA/TEMP/")
+                        }
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("AUDIO ENGINE AVAILABILITY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        EngineRow("Pure-Kotlin Streaming DSP", availability.pureKotlinDsp)
+                        EngineRow("Android MediaCodec (Decode / AAC)", availability.androidMediaCodec)
+                        EngineRow("RIFF LIST/INFO Metadata Writer", availability.riffMetadataWriter)
+                        EngineRow("FFmpeg / FFprobe Native Binary", availability.ffmpegBundled)
+                        EngineRow("Chromaprint / fpcalc Binary", availability.fpcalcBundled)
+                        EngineRow("audiowmark CLI Binary", availability.audiowmarkBundled)
+                        EngineRow("Desktop Python Runtime", availability.pythonRuntimeBundled)
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("PRIVACY & AUDIT DISCLOSURE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text(
+                            "• 100% local & offline: zero internet permission declared in AndroidManifest.xml.\n" +
+                                "• Zero automatic uploads of audio, fingerprints, or reports.\n" +
+                                "• Originals in UAO-DATA/MUSIC/ are never overwritten.\n" +
+                                "• The private GitHub repos UAO-System and MFTH were not accessible in this build environment, so Module 3 implements a clean-room UAO-V9 DSP mastering chain ready for future parameter alignment.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EngineRow(name: String, available: Boolean) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            if (available) "BUILT-IN" else "OPTIONAL / ABSENT",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (available) NominalGreen else PeakAmber
+        )
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "UAO System",
+  "description": "Offline-first professional Android audio workstation for DSP analysis, cleaning, mastering, A/B comparison, metadata, fingerprinting, watermarking, conversion, batch processing, presets, and JSON reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

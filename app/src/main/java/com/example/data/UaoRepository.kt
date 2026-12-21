@@ -1,0 +1,667 @@
+package com.example.data
+
+import android.net.Uri
+import com.example.core.audio.MediaDecoder
+import com.example.core.audio.WavCodec
+import com.example.core.dsp.*
+import com.example.core.models.*
+import com.example.core.reports.UaoJsonReportBuilder
+import com.example.core.security.PathSecurity
+import com.example.core.storage.UaoStorageManager
+import com.example.data.db.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Single source of truth coordinating Room persistence, UAO-DATA sandboxed storage,
+ * and the pure-Kotlin streaming DSP audio engine.
+ */
+class UaoRepository(
+    private val db: UaoDatabase,
+    val storage: UaoStorageManager
+) {
+    val tracksFlow: Flow<List<AudioTrackItem>> = db.audioTrackDao().observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val reportsFlow: Flow<List<OperationReportEntity>> = db.reportDao().observeAll()
+    val presetsFlow: Flow<List<PresetEntity>> = db.presetDao().observeAll()
+
+    suspend fun seedDefaultPresetsIfEmpty() = withContext(Dispatchers.IO) {
+        if (db.presetDao().count() > 0) return@withContext
+        val now = System.currentTimeMillis()
+        val builtIns = listOf(
+            PresetEntity(
+                name = "UAO-V9 Balanced (-14 LUFS)",
+                moduleId = ModuleType.MASTER.id,
+                description = "Streaming-ready dynamic balance with gentle air shelf and -1.0 dBTP ceiling.",
+                parametersJson = JSONObject().apply {
+                    put("targetLufs", -14.0); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
+                    put("lowShelfDb", 0.8); put("lowMidDipDb", -0.7); put("presenceDb", 0.9)
+                    put("airShelfDb", 1.1); put("compThresholdDb", -16.0); put("compRatio", 2.5); put("stereoWidth", 1.08)
+                }.toString(),
+                isBuiltIn = true,
+                updatedAt = now
+            ),
+            PresetEntity(
+                name = "UAO-V9 Broadcast (-16 LUFS)",
+                moduleId = ModuleType.MASTER.id,
+                description = "Conservative headroom for podcast, video, and broadcast loudness targets.",
+                parametersJson = JSONObject().apply {
+                    put("targetLufs", -16.0); put("ceilingDbtp", -1.5); put("highPassHz", 40.0)
+                    put("lowShelfDb", 0.2); put("lowMidDipDb", -1.0); put("presenceDb", 1.4)
+                    put("airShelfDb", 0.6); put("compThresholdDb", -18.0); put("compRatio", 2.8); put("stereoWidth", 1.0)
+                }.toString(),
+                isBuiltIn = true,
+                updatedAt = now
+            ),
+            PresetEntity(
+                name = "UAO-V9 Loud Club (-10.5 LUFS)",
+                moduleId = ModuleType.MASTER.id,
+                description = "Higher density and punch for electronic masters with strict -0.8 dBTP guard.",
+                parametersJson = JSONObject().apply {
+                    put("targetLufs", -10.5); put("ceilingDbtp", -0.8); put("highPassHz", 30.0)
+                    put("lowShelfDb", 1.4); put("lowMidDipDb", -0.8); put("presenceDb", 1.0)
+                    put("airShelfDb", 1.3); put("compThresholdDb", -14.0); put("compRatio", 3.2); put("stereoWidth", 1.14)
+                }.toString(),
+                isBuiltIn = true,
+                updatedAt = now
+            ),
+            PresetEntity(
+                name = "Gentle Vinyl & Voice Clean",
+                moduleId = ModuleType.CLEANING.id,
+                description = "DC removal, 35 Hz HPF, moderate click repair, and transparent noise gate.",
+                parametersJson = JSONObject().apply {
+                    put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 35.0)
+                    put("clickRepairEnabled", true); put("clickSensitivity", 0.65); put("noiseGateEnabled", false)
+                }.toString(),
+                isBuiltIn = true,
+                updatedAt = now
+            ),
+            PresetEntity(
+                name = "Studio WAV 24-bit / 48 kHz",
+                moduleId = ModuleType.EXPORT.id,
+                description = "Lossless archival master export verified after write.",
+                parametersJson = JSONObject().apply {
+                    put("format", ExportFormat.WAV_24.name); put("sampleRate", 48000); put("channels", 2)
+                }.toString(),
+                isBuiltIn = true,
+                updatedAt = now
+            )
+        )
+        db.presetDao().insertAll(builtIns)
+    }
+
+    suspend fun importAudioFromUri(uri: Uri): AudioTrackItem = withContext(Dispatchers.IO) {
+        val (file, safeName) = storage.importFromUri(uri)
+        indexLocalFile(file, safeName, uri.toString(), category = "MUSIC", isProcessed = false, parentId = null)
+    }
+
+    suspend fun generateSyntheticSignal(
+        signalType: SyntheticSignalType,
+        sampleRate: Int = 44100,
+        durationSec: Double = 6.0
+    ): AudioTrackItem = withContext(Dispatchers.IO) {
+        val slug = signalType.name.lowercase()
+        val tempFile = storage.createTempFile("synth_$slug", "wav")
+        val finalFile = storage.createUniqueMusicFile("uao_test_${slug}.wav")
+        WavCodec.generateSyntheticWav(tempFile, signalType, sampleRate = sampleRate, durationSeconds = durationSec)
+        PathSecurity.atomicCommit(tempFile, finalFile, storage.dataRoot)
+        indexLocalFile(finalFile, finalFile.name, "synthetic://$slug", category = "MUSIC", isProcessed = false, parentId = null)
+    }
+
+    private suspend fun indexLocalFile(
+        file: File,
+        displayName: String,
+        sourceUri: String,
+        category: String,
+        isProcessed: Boolean,
+        parentId: Long?
+    ): AudioTrackItem {
+        val info = MediaDecoder.probe(file)
+        val hash = PathSecurity.sha256(file)
+        val entity = AudioTrackEntity(
+            displayName = displayName,
+            filePath = file.absolutePath,
+            sourceUri = sourceUri,
+            format = info.format,
+            codec = info.codec,
+            sampleRate = info.sampleRate,
+            bitDepth = info.bitDepth,
+            channels = info.channels,
+            durationMs = info.durationMs,
+            sizeBytes = file.length(),
+            sha256 = hash,
+            folderCategory = category,
+            isProcessed = isProcessed,
+            parentTrackId = parentId,
+            importedAt = System.currentTimeMillis(),
+            lastLufs = null,
+            lastTruePeakDb = null,
+            lastClippingCount = null
+        )
+        val id = db.audioTrackDao().insert(entity)
+        return entity.copy(id = id).toDomain()
+    }
+
+    /**
+     * Resolves a readable PCM WAV file for any library item (direct for WAV, temp MediaCodec decode for compressed).
+     */
+    private fun <T> withDecodedWav(
+        file: File,
+        isCancelled: () -> Boolean,
+        block: (wavFile: File, info: com.example.core.audio.AudioContainerInfo, isLossyDecoded: Boolean) -> T
+    ): T {
+        val info = MediaDecoder.probe(file)
+        return if (WavCodec.isWavFile(file)) {
+            block(file, info, false)
+        } else {
+            val tempWav = storage.createTempFile("decode", "wav")
+            try {
+                MediaDecoder.decodeToTempWav(file, tempWav, isCancelled)
+                block(tempWav, info, true)
+            } finally {
+                tempWav.delete()
+            }
+        }
+    }
+
+    suspend fun analyzeTrack(
+        track: AudioTrackItem,
+        silenceThresholdDb: Double = -48.0,
+        silenceMinMs: Int = 350,
+        lowRamMode: Boolean = true,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {},
+        saveReport: Boolean = true
+    ): AnalysisResult = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val chunk = if (lowRamMode) 1024 else 4096
+        val result = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+            AudioAnalyzer.analyzeWav(
+                wavFile = wav,
+                originalFile = src,
+                containerInfo = info,
+                silenceThresholdDb = silenceThresholdDb,
+                silenceMinDurationMs = silenceMinMs,
+                isLossyDecoded = decoded,
+                chunkFrames = chunk,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+        }
+        if (track.id > 0) {
+            db.audioTrackDao().updateAnalysisSummary(
+                track.id, result.lufsIntegrated, result.truePeakDbtp, result.clippingSamples
+            )
+        }
+        if (saveReport) {
+            val paramsJson = JSONObject().apply {
+                put("silenceThresholdDb", silenceThresholdDb)
+                put("silenceMinMs", silenceMinMs)
+            }
+            val summary = "LUFS ${"%.1f".format(result.lufsIntegrated)} · Peak ${"%.1f".format(result.samplePeakDbfs)} dBFS · True Peak ${"%.1f".format(result.truePeakDbtp)} dBTP · RMS ${"%.1f".format(result.rmsDbfs)} dBFS"
+            persistReport(
+                module = ModuleType.ANALYZE,
+                inputName = track.displayName,
+                inputPath = track.filePath,
+                outputName = "",
+                outputPath = "",
+                status = "SUCCESS",
+                summary = summary,
+                paramsJson = paramsJson,
+                before = result,
+                after = null
+            )
+        }
+        result
+    }
+
+    suspend fun runCleaning(
+        track: AudioTrackItem,
+        params: CleanParams,
+        lowRamMode: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: (Float, String) -> Unit
+    ): ProcessOutcome = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val targetFile = storage.createUniqueOutputFile("${base}_cleaned.wav")
+        val tempOut = storage.createTempFile("clean_out", "wav")
+
+        try {
+            val (before, after, stats) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+                onProgress(0.10f, "Pre-analyzing original signal…")
+                val beforeRes = AudioAnalyzer.analyzeWav(
+                    wav, src, info,
+                    params.silenceDetectThresholdDb.toDouble(),
+                    params.silenceMinDurationMs,
+                    decoded,
+                    if (lowRamMode) 1024 else 4096,
+                    isCancelled
+                )
+                onProgress(0.32f, "Cleaning audio stream…")
+                val cleanStats = AudioCleaner.cleanWav(
+                    wav, tempOut, params, beforeRes.dcOffsetLinear, isCancelled
+                ) { p -> onProgress(0.32f + p * 0.48f, "Cleaning audio stream…") }
+
+                onProgress(0.84f, "Verifying cleaned output…")
+                PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                val afterRes = AudioAnalyzer.analyzeWav(
+                    targetFile, targetFile, MediaDecoder.probe(targetFile),
+                    params.silenceDetectThresholdDb.toDouble(),
+                    params.silenceMinDurationMs,
+                    false,
+                    if (lowRamMode) 1024 else 4096,
+                    isCancelled
+                )
+                Triple(beforeRes, afterRes, cleanStats)
+            }
+            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
+
+            val paramsJson = JSONObject().apply {
+                put("removeDcOffset", params.removeDcOffset)
+                put("highPassEnabled", params.highPassEnabled)
+                put("highPassHz", params.highPassHz)
+                put("clickRepairEnabled", params.clickRepairEnabled)
+                put("clickSensitivity", params.clickSensitivity)
+                put("noiseGateEnabled", params.noiseGateEnabled)
+                put("trimEdges", params.trimEdges)
+                put("clicksRepaired", stats.clicksRepaired)
+                put("dcRemovedLinear", stats.dcRemovedLinear)
+            }
+            val summary = "Cleaned: ${stats.clicksRepaired} clicks repaired · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val (reportId, json) = persistReport(
+                ModuleType.CLEANING, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
+                "SUCCESS", summary, paramsJson, before, after
+            )
+            onProgress(1f, "Completed")
+            ProcessOutcome(targetFile.absolutePath, targetFile.name, before, after, reportId, summary, json)
+        } finally {
+            if (tempOut.exists()) tempOut.delete()
+        }
+    }
+
+    suspend fun runMastering(
+        track: AudioTrackItem,
+        params: MasterParams,
+        lowRamMode: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: (Float, String) -> Unit
+    ): ProcessOutcome = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val targetFile = storage.createUniqueOutputFile("${base}_master_uaov9.wav")
+        val tempMid = storage.createTempFile("master_mid", "wav")
+        val tempOut = storage.createTempFile("master_out", "wav")
+        try {
+            val (before, after) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+                onProgress(0.08f, "Pre-analyzing source…")
+                val beforeRes = AudioAnalyzer.analyzeWav(
+                    wav, src, info, -48.0, 350, decoded, if (lowRamMode) 1024 else 4096, isCancelled
+                )
+                UaoV9MasteringEngine.masterWav(
+                    inputWav = wav,
+                    tempMidWav = tempMid,
+                    outputWav = tempOut,
+                    params = params,
+                    preMeasuredDc = beforeRes.dcOffsetLinear,
+                    isCancelled = isCancelled,
+                    onProgress = { p, stage -> onProgress(0.15f + p * 0.68f, stage) }
+                )
+                onProgress(0.86f, "Committing & re-analyzing master…")
+                PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                val afterRes = AudioAnalyzer.analyzeWav(
+                    targetFile, targetFile, MediaDecoder.probe(targetFile),
+                    -48.0, 350, false, if (lowRamMode) 1024 else 4096, isCancelled
+                )
+                beforeRes to afterRes
+            }
+            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
+
+            val paramsJson = JSONObject().apply {
+                put("engine", UaoV9MasteringEngine.ENGINE_ID)
+                put("preset", params.presetName)
+                put("targetLufs", params.targetLufs)
+                put("ceilingDbtp", params.ceilingDbtp)
+                put("highPassHz", params.highPassHz)
+                put("lowShelfDb", params.lowShelfDb)
+                put("lowMidDipDb", params.lowMidDipDb)
+                put("presenceDb", params.presenceDb)
+                put("airShelfDb", params.airShelfDb)
+                put("compThresholdDb", params.compThresholdDb)
+                put("compRatio", params.compRatio)
+                put("stereoWidth", params.stereoWidth)
+                put("outputBitDepth", params.outputBitDepth)
+            }
+            val summary = "Mastered (UAO-V9): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val (reportId, json) = persistReport(
+                ModuleType.MASTER, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
+                "SUCCESS", summary, paramsJson, before, after
+            )
+            onProgress(1f, "Verified")
+            ProcessOutcome(targetFile.absolutePath, targetFile.name, before, after, reportId, summary, json)
+        } finally {
+            if (tempMid.exists()) tempMid.delete()
+            if (tempOut.exists()) tempOut.delete()
+        }
+    }
+
+    suspend fun runEnhance(
+        track: AudioTrackItem,
+        params: EnhanceParams,
+        lowRamMode: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: (Float, String) -> Unit
+    ): ProcessOutcome = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val targetFile = storage.createUniqueOutputFile("${base}_enhanced.wav")
+        val tempOut = storage.createTempFile("enh_out", "wav")
+        try {
+            val (before, after) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
+                onProgress(0.10f, "Analyzing tonal baseline…")
+                val beforeRes = AudioAnalyzer.analyzeWav(
+                    wav, src, info, -48.0, 350, decoded, if (lowRamMode) 1024 else 4096, isCancelled
+                )
+                onProgress(0.32f, "Applying restrained enhancement…")
+                AudioEnhancer.enhanceWav(wav, tempOut, params, beforeRes.rmsDbfs, isCancelled) { p ->
+                    onProgress(0.32f + p * 0.50f, "Applying restrained enhancement…")
+                }
+                PathSecurity.atomicCommit(tempOut, targetFile, storage.dataRoot)
+                onProgress(0.86f, "Verifying enhanced output…")
+                val afterRes = AudioAnalyzer.analyzeWav(
+                    targetFile, targetFile, MediaDecoder.probe(targetFile),
+                    -48.0, 350, false, if (lowRamMode) 1024 else 4096, isCancelled
+                )
+                beforeRes to afterRes
+            }
+            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
+
+            val paramsJson = JSONObject().apply {
+                put("warmthDb", params.warmthDb)
+                put("clarityDb", params.clarityDb)
+                put("presenceDb", params.presenceDb)
+                put("stereoWidth", params.stereoWidth)
+                put("targetRmsDbfs", params.targetRmsDbfs)
+                put("limiterCeilingDb", params.limiterCeilingDb)
+            }
+            val summary = "Enhanced: RMS ${"%.1f".format(before.rmsDbfs)}→${"%.1f".format(after.rmsDbfs)} dBFS · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val (reportId, json) = persistReport(
+                ModuleType.ENHANCE, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
+                "SUCCESS", summary, paramsJson, before, after
+            )
+            onProgress(1f, "Completed")
+            ProcessOutcome(targetFile.absolutePath, targetFile.name, before, after, reportId, summary, json)
+        } finally {
+            if (tempOut.exists()) tempOut.delete()
+        }
+    }
+
+    suspend fun writeMetadataCopy(
+        track: AudioTrackItem,
+        draft: MetadataDraft
+    ): Pair<AudioTrackItem?, String> = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        if (WavCodec.isWavFile(src)) {
+            val target = storage.createUniqueOutputFile("${base}_tagged.wav")
+            val temp = storage.createTempFile("meta_wav", "wav")
+            try {
+                MetadataEditor.writeWavMetadataCopy(src, temp, draft)
+                PathSecurity.atomicCommit(temp, target, storage.dataRoot)
+                val newItem = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+                val params = JSONObject().apply {
+                    put("title", draft.title); put("artist", draft.artist); put("album", draft.album)
+                    put("genre", draft.genre); put("year", draft.year); put("track", draft.trackNumber)
+                    put("comment", draft.comment); put("mode", "RIFF_INFO_COPY")
+                }
+                persistReport(
+                    ModuleType.METADATA, track.displayName, track.filePath, target.name, target.absolutePath,
+                    "SUCCESS", "RIFF INFO metadata written to new WAV copy (original untouched).", params, null, null
+                )
+                newItem to "Saved RIFF INFO tags to ${target.name}"
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
+        } else {
+            val json = JSONObject().apply {
+                put("source_file", track.displayName)
+                put("format", track.format)
+                put("title", draft.title); put("artist", draft.artist); put("album", draft.album)
+                put("genre", draft.genre); put("year", draft.year); put("track_number", draft.trackNumber)
+                put("comment", draft.comment); put("artwork_uri", draft.artworkUri)
+                put("note", "Direct ID3/MP4 binary tag rewrite requires optional FFmpeg/mutagen; saved as verified JSON sidecar.")
+            }.toString(2)
+            val file = storage.writeJsonReportFile("${base}_metadata", json)
+            persistReport(
+                ModuleType.METADATA, track.displayName, track.filePath, file.name, file.absolutePath,
+                "SUCCESS", "Saved metadata sidecar JSON (compressed format direct rewrite not bundled).", JSONObject(), null, null
+            )
+            null to "Saved metadata sidecar: ${file.name}"
+        }
+    }
+
+    suspend fun generateFingerprint(
+        track: AudioTrackItem,
+        isCancelled: () -> Boolean = { false }
+    ): Pair<FingerprintResult, File> = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val fp = withDecodedWav(src, isCancelled) { wav, _, _ ->
+            AudioFingerprinter.fingerprintWav(wav, src, isCancelled)
+        }
+        val json = UaoJsonReportBuilder.fingerprintToJson(fp)
+        val file = storage.writeJsonReportFile("fp_${PathSecurity.sanitizeBaseName(track.displayName)}", json)
+        persistReport(
+            ModuleType.FINGERPRINT, track.displayName, track.filePath, file.name, file.absolutePath,
+            "SUCCESS", "Local acoustic signature ${fp.compactCode} (${fp.peakCount} landmarks, no upload).",
+            JSONObject().apply { put("algorithm", fp.algorithm); put("compact_code", fp.compactCode) },
+            null, null
+        )
+        fp to file
+    }
+
+    suspend fun embedWatermark(
+        track: AudioTrackItem,
+        payload: String,
+        strengthDb: Double,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit
+    ): WatermarkResult = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val target = storage.createUniqueOutputFile("${base}_watermarked.wav")
+        val temp = storage.createTempFile("wm_out", "wav")
+        try {
+            val res = withDecodedWav(src, isCancelled) { wav, _, _ ->
+                AudioWatermarker.embedWav(wav, temp, payload, strengthDb, isCancelled, onProgress)
+            }
+            PathSecurity.atomicCommit(temp, target, storage.dataRoot)
+            val indexed = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+            persistReport(
+                ModuleType.WATERMARK, track.displayName, track.filePath, indexed.displayName, indexed.filePath,
+                "SUCCESS", "Watermark embedded (gain ${"%.1f".format(strengthDb)} dB).",
+                JSONObject().apply { put("mode", "EMBED"); put("strengthDb", strengthDb); put("payload_length", payload.length) },
+                null, null
+            )
+            res.copy(fileName = target.name, outputPath = target.absolutePath, outputSha256 = indexed.sha256)
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    suspend fun detectWatermark(
+        track: AudioTrackItem,
+        expectedPayload: String,
+        isCancelled: () -> Boolean
+    ): WatermarkResult = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val res = withDecodedWav(src, isCancelled) { wav, _, _ ->
+            AudioWatermarker.detectWav(wav, expectedPayload, isCancelled)
+        }
+        persistReport(
+            ModuleType.WATERMARK, track.displayName, track.filePath, "", "",
+            "SUCCESS", if (res.detected) "Watermark MATCHED (${(res.confidence * 100).toInt()}%)" else "Watermark NOT detected",
+            JSONObject().apply { put("mode", "DETECT"); put("confidence", res.confidence) },
+            null, null
+        )
+        res
+    }
+
+    suspend fun exportAudio(
+        track: AudioTrackItem,
+        params: ExportParams,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit
+    ): Pair<AudioTrackItem, String> = withContext(Dispatchers.IO) {
+        val src = File(track.filePath)
+        val base = PathSecurity.sanitizeBaseName(track.displayName)
+        val target = storage.createUniqueOutputFile("${base}_${params.sampleRate / 1000}k.${params.format.extension}")
+        val tempOut = storage.createTempFile("exp_out", params.format.extension)
+        val tempAacWav = if (params.format == ExportFormat.AAC_M4A) storage.createTempFile("exp_aac_src", "wav") else null
+        try {
+            val verifyMsg = withDecodedWav(src, isCancelled) { wav, _, _ ->
+                AudioConverter.convertWav(wav, tempOut, tempAacWav, params, isCancelled, onProgress)
+            }
+            PathSecurity.atomicCommit(tempOut, target, storage.dataRoot)
+            val newItem = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+            persistReport(
+                ModuleType.EXPORT, track.displayName, track.filePath, target.name, target.absolutePath,
+                "SUCCESS", verifyMsg,
+                JSONObject().apply {
+                    put("format", params.format.label); put("sampleRate", params.sampleRate)
+                    put("channels", params.channels); put("bitrateKbps", params.bitrateKbps)
+                },
+                null, null
+            )
+            newItem to verifyMsg
+        } finally {
+            if (tempOut.exists()) tempOut.delete()
+            tempAacWav?.delete()
+        }
+    }
+
+    suspend fun saveCustomPreset(name: String, moduleId: String, description: String, json: String) =
+        withContext(Dispatchers.IO) {
+            db.presetDao().insert(
+                PresetEntity(
+                    name = name.trim().ifBlank { "Custom Preset" },
+                    moduleId = moduleId,
+                    description = description.trim(),
+                    parametersJson = json,
+                    isBuiltIn = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+
+    suspend fun deleteCustomPreset(id: Long) = withContext(Dispatchers.IO) {
+        db.presetDao().deleteCustomById(id)
+    }
+
+    suspend fun importPresetsJson(rawJson: String): Int = withContext(Dispatchers.IO) {
+        val root = JSONObject(rawJson)
+        val arr: JSONArray = root.getJSONArray("presets")
+        var imported = 0
+        val now = System.currentTimeMillis()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val name = obj.optString("name").trim()
+            val moduleId = obj.optString("module_id").trim()
+            val params = obj.optString("parameters_json").trim()
+            if (name.isNotEmpty() && moduleId.isNotEmpty() && params.isNotEmpty()) {
+                db.presetDao().insert(
+                    PresetEntity(
+                        name = name,
+                        moduleId = moduleId,
+                        description = obj.optString("description"),
+                        parametersJson = params,
+                        isBuiltIn = false,
+                        updatedAt = now
+                    )
+                )
+                imported++
+            }
+        }
+        imported
+    }
+
+    suspend fun deleteTrack(track: AudioTrackItem) = withContext(Dispatchers.IO) {
+        val f = File(track.filePath)
+        if (f.exists()) {
+            try {
+                PathSecurity.requireInsideRoot(storage.dataRoot, f)
+                f.delete()
+            } catch (_: Exception) {
+            }
+        }
+        db.audioTrackDao().deleteById(track.id)
+    }
+
+    suspend fun deleteReport(id: Long) = withContext(Dispatchers.IO) {
+        db.reportDao().deleteById(id)
+    }
+
+    suspend fun persistReport(
+        module: ModuleType,
+        inputName: String,
+        inputPath: String,
+        outputName: String,
+        outputPath: String,
+        status: String,
+        summary: String,
+        paramsJson: JSONObject,
+        before: AnalysisResult?,
+        after: AnalysisResult?,
+        errorMessage: String = ""
+    ): Pair<Long, String> {
+        val json = UaoJsonReportBuilder.buildOperationReportJson(
+            module = module,
+            inputName = inputName,
+            outputName = outputName,
+            status = status,
+            summary = summary,
+            parameters = paramsJson,
+            before = before,
+            after = after,
+            errorMessage = errorMessage
+        )
+        val reportFile = storage.writeJsonReportFile("uao_${module.id}", json)
+        val entity = OperationReportEntity(
+            moduleId = module.id,
+            moduleTitle = "${module.number} · ${module.title}",
+            inputName = inputName,
+            inputPath = inputPath,
+            outputName = outputName,
+            outputPath = outputPath,
+            status = status,
+            summary = summary,
+            parametersJson = paramsJson.toString(),
+            metricsBeforeJson = before?.let { UaoJsonReportBuilder.analysisToJson(it).toString() } ?: "",
+            metricsAfterJson = after?.let { UaoJsonReportBuilder.analysisToJson(it).toString() } ?: "",
+            fullReportJson = json,
+            reportFilePath = reportFile.absolutePath,
+            errorMessage = errorMessage,
+            timestamp = System.currentTimeMillis()
+        )
+        val id = db.reportDao().insert(entity)
+        return id to json
+    }
+
+    private fun AudioTrackEntity.toDomain() = AudioTrackItem(
+        id = id, displayName = displayName, filePath = filePath, sourceUri = sourceUri,
+        format = format, codec = codec, sampleRate = sampleRate, bitDepth = bitDepth,
+        channels = channels, durationMs = durationMs, sizeBytes = sizeBytes, sha256 = sha256,
+        folderCategory = folderCategory, isProcessed = isProcessed, parentTrackId = parentTrackId,
+        importedAt = importedAt, lastLufs = lastLufs, lastTruePeakDb = lastTruePeakDb,
+        lastClippingCount = lastClippingCount
+    )
+}

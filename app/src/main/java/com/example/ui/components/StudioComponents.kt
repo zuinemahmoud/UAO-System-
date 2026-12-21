@@ -1,0 +1,689 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.dsp.FftProcessor
+import com.example.core.models.AudioTrackItem
+import com.example.core.models.ProcessingPlan
+import com.example.core.playback.PlaybackState
+import com.example.ui.ActiveJobState
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NominalGreen
+import com.example.ui.theme.PeakAmber
+import java.util.Locale
+
+fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", min, sec)
+}
+
+fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_048_576L -> String.format(Locale.US, "%.2f MB", bytes / 1_048_576.0)
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+fun formatDb(db: Double, unit: String = "dB"): String =
+    if (db <= -95.0) "-∞ $unit" else String.format(Locale.US, "%.1f %s", db, unit)
+
+fun formatSignedDb(db: Double, unit: String = "dB"): String {
+    val sign = if (db > 0.0) "+" else ""
+    return String.format(Locale.US, "%s%.1f %s", sign, db, unit)
+}
+
+@Composable
+fun StudioTopHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("header_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Navigate back"
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(8.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+        }
+    }
+}
+
+@Composable
+fun ActiveTrackBanner(
+    track: AudioTrackItem?,
+    onChangeTrack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AudioFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track?.displayName ?: "No track selected",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (track != null) {
+                    Text(
+                        text = "${track.format} · ${track.sampleRate / 1000.0} kHz · ${track.bitDepth}-bit · ${if (track.channels == 1) "Mono" else "Stereo"} · ${formatDuration(track.durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "Import audio or generate a test signal in Library",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (onChangeTrack != null) {
+                TextButton(
+                    onClick = onChangeTrack,
+                    modifier = Modifier.testTag("change_track_button")
+                ) {
+                    Text("Change")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    subtext: String? = null,
+    accentColor: Color = MaterialTheme.colorScheme.primary
+) {
+    Surface(
+        modifier = modifier
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(accentColor)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label.uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = value,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            if (!subtext.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtext,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun WaveformCanvas(
+    peaks: List<Float>,
+    modifier: Modifier = Modifier,
+    barColor: Color = MaterialTheme.colorScheme.primary,
+    playheadFraction: Float? = null
+) {
+    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val centerLine = MaterialTheme.colorScheme.outlineVariant
+    val secondary = MaterialTheme.colorScheme.secondary
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(92.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val midY = size.height / 2f
+            drawLine(centerLine, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1f)
+            if (peaks.isNotEmpty()) {
+                val step = size.width / peaks.size.toFloat()
+                val barW = (step * 0.65f).coerceAtLeast(2f)
+                peaks.forEachIndexed { idx, p ->
+                    val h = (p.coerceIn(0.03f, 1f) * (size.height * 0.88f))
+                    val x = idx * step + (step - barW) / 2f
+                    val color = if (p > 0.96f) secondary else barColor
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(x, midY - h / 2f),
+                        size = Size(barW, h),
+                        cornerRadius = CornerRadius(2f, 2f)
+                    )
+                }
+            }
+            if (playheadFraction != null) {
+                val px = size.width * playheadFraction.coerceIn(0f, 1f)
+                drawLine(secondary, Offset(px, 0f), Offset(px, size.height), strokeWidth = 3f)
+            }
+        }
+    }
+}
+
+@Composable
+fun SpectrumCanvas(
+    bandsDbA: List<Double>,
+    modifier: Modifier = Modifier,
+    bandsDbB: List<Double>? = null,
+    labelA: String = "Signal",
+    labelB: String? = null
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val amber = PeakAmber
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val bgColor = MaterialTheme.colorScheme.surfaceVariant
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, gridColor, RoundedCornerShape(12.dp))
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "10-BAND OCTAVE SPECTRUM (FFT-1024)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                LegendDot(color = primary, text = labelA)
+                if (bandsDbB != null && labelB != null) {
+                    LegendDot(color = amber, text = labelB)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(132.dp)
+        ) {
+            // Horizontal dB grid lines (-12, -30, -48, -66 dB)
+            for (step in 0..4) {
+                val y = size.height * (step / 4f)
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+            }
+
+            fun norm(db: Double): Float = ((db + 84.0) / 84.0).toFloat().coerceIn(0.02f, 1f)
+
+            if (bandsDbA.isNotEmpty()) {
+                val stepW = size.width / bandsDbA.size.toFloat()
+                if (bandsDbB == null) {
+                    bandsDbA.forEachIndexed { i, db ->
+                        val frac = norm(db)
+                        val barH = frac * size.height
+                        val barW = stepW * 0.58f
+                        val x = i * stepW + (stepW - barW) / 2f
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(primary, primary.copy(alpha = 0.25f)),
+                                startY = size.height - barH,
+                                endY = size.height
+                            ),
+                            topLeft = Offset(x, size.height - barH),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(4f, 4f)
+                        )
+                    }
+                } else {
+                    val pathA = Path()
+                    val pathB = Path()
+                    bandsDbA.forEachIndexed { i, db ->
+                        val x = i * stepW + stepW / 2f
+                        val y = size.height * (1f - norm(db))
+                        if (i == 0) pathA.moveTo(x, y) else pathA.lineTo(x, y)
+                    }
+                    bandsDbB.forEachIndexed { i, db ->
+                        val x = i * stepW + stepW / 2f
+                        val y = size.height * (1f - norm(db))
+                        if (i == 0) pathB.moveTo(x, y) else pathB.lineTo(x, y)
+                    }
+                    drawPath(pathA, color = primary, style = Stroke(width = 4f))
+                    drawPath(pathB, color = amber, style = Stroke(width = 4f))
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            FftProcessor.OCTAVE_LABELS.forEach { freq ->
+                Text(
+                    text = freq,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 9.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(color)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(text = text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun LevelMeterBar(
+    label: String,
+    valueDb: Double,
+    minDb: Double = -60.0,
+    maxDb: Double = 0.0,
+    modifier: Modifier = Modifier
+) {
+    val frac = ((valueDb - minDb) / (maxDb - minDb)).toFloat().coerceIn(0f, 1f)
+    val barColor = when {
+        valueDb > -0.3 -> MaterialTheme.colorScheme.error
+        valueDb > -3.0 -> PeakAmber
+        else -> NominalGreen
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                formatDb(valueDb),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(frac)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(barColor)
+            )
+        }
+    }
+}
+
+@Composable
+fun ActiveJobOverlayBanner(
+    job: ActiveJobState,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!job.running) return
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = job.moduleTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = job.stage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("cancel_job_button")
+                ) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { job.progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun AudioTransportBar(
+    playback: PlaybackState,
+    onTogglePause: () -> Unit,
+    onStop: () -> Unit,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (playback.activePath == null) return
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (playback.activeSlot == "B") MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.primaryContainer
+                        )
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = playback.activeSlot,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (playback.activeSlot == "B") MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = playback.activeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = onTogglePause, modifier = Modifier.testTag("transport_play_pause")) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Pause audio" else "Play audio"
+                    )
+                }
+                IconButton(onClick = onStop, modifier = Modifier.testTag("transport_stop")) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop audio")
+                }
+            }
+            if (playback.durationMs > 0) {
+                Slider(
+                    value = playback.positionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
+                    onValueChange = { onSeek(it.toInt()) },
+                    valueRange = 0f..playback.durationMs.toFloat().coerceAtLeast(1f),
+                    modifier = Modifier.height(24.dp)
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDuration(playback.positionMs.toLong()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatDuration(playback.durationMs.toLong()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProcessingPlanDialog(
+    plan: ProcessingPlan,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(plan.title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Input: ${plan.inputName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "Output: ${plan.outputDirectory}${plan.outputFileName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                plan.steps.forEachIndexed { idx, step ->
+                    Text(
+                        "${idx + 1}. $step",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                plan.warnings.forEach { warn ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            warn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+                Text(
+                    "Original file is preserved intact (non-destructive atomic write).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NominalGreen
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("plan_confirm_button")
+            ) {
+                Text("Confirm & Run")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("plan_cancel_button")) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun LabeledSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    onValueChange: (Float) -> Unit
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange
+        )
+    }
+}
+
+@Composable
+fun EmptyStatePanel(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(32.dp))
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (actionLabel != null && onAction != null) {
+            Button(onClick = onAction, modifier = Modifier.padding(top = 6.dp)) {
+                Text(actionLabel)
+            }
+        }
+    }
+}

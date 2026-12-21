@@ -1,0 +1,339 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.models.ModuleType
+import com.example.ui.UaoViewModel
+import com.example.ui.components.ActiveJobOverlayBanner
+import com.example.ui.components.AudioTransportBar
+import com.example.ui.components.ProcessingPlanDialog
+import com.example.ui.screens.*
+import com.example.ui.theme.UaoSystemTheme
+
+private enum class TopTab(val label: String, val icon: ImageVector) {
+    LIBRARY("Library", Icons.Default.LibraryMusic),
+    MODULES("Modules", Icons.Default.GridView),
+    BATCH("Batch", Icons.Default.PlaylistPlay),
+    REPORTS("History", Icons.Default.History),
+    SETTINGS("Settings", Icons.Default.Settings)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as UaoApplication
+        setContent {
+            val viewModel: UaoViewModel = viewModel(
+                factory = UaoViewModel.Factory(app.repository, app.settingsStore, app.audioPlayer)
+            )
+            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            UaoSystemTheme(darkTheme = prefs.darkTheme) {
+                UaoSystemApp(viewModel = viewModel, darkTheme = prefs.darkTheme)
+            }
+        }
+    }
+}
+
+@Composable
+fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
+    val context = LocalContext.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val tracks by viewModel.tracks.collectAsStateWithLifecycle()
+    val reports by viewModel.reports.collectAsStateWithLifecycle()
+    val presets by viewModel.presets.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+
+    var currentTab by remember { mutableStateOf(TopTab.LIBRARY) }
+    var activeModule by remember { mutableStateOf<ModuleType?>(null) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.snackbarMessage, uiState.errorMessage) {
+        val msg = uiState.errorMessage ?: uiState.snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeMessage()
+        }
+    }
+
+    // Back handling for secondary module screens
+    BackHandler(enabled = activeModule != null) {
+        activeModule = null
+    }
+
+    val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        windowInsets = WindowInsets.navigationBars
+                    ) {
+                        TopTab.entries.forEach { tab ->
+                            val selected = activeModule == null && currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    activeModule = null
+                                    currentTab = tab
+                                    if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                        TopTab.entries.forEach { tab ->
+                            val selected = activeModule == null && currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    activeModule = null
+                                    currentTab = tab
+                                    if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    ActiveJobOverlayBanner(
+                        job = uiState.activeJob,
+                        onCancel = viewModel::cancelActiveJob
+                    )
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        val openModule: (ModuleType) -> Unit = { mod ->
+                            when (mod) {
+                                ModuleType.BATCH -> { activeModule = null; currentTab = TopTab.BATCH }
+                                ModuleType.REPORTS -> { activeModule = null; currentTab = TopTab.REPORTS }
+                                else -> activeModule = mod
+                            }
+                        }
+
+                        if (activeModule != null) {
+                            when (activeModule!!) {
+                                ModuleType.ANALYZE -> AnalyzeScreen(
+                                    track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onRunAnalyze = { viewModel.analyzeSelected(activeTrack) },
+                                    onPlay = { activeTrack?.let { viewModel.playFile(it.filePath, it.displayName, "A") } },
+                                    onOpenNextModule = openModule
+                                )
+                                ModuleType.CLEANING -> CleanScreen(
+                                    track = activeTrack,
+                                    params = uiState.cleanParams,
+                                    outcome = uiState.latestOutcome,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onParamsChange = viewModel::updateCleanParams,
+                                    onPreviewAndRun = { t ->
+                                        viewModel.requestConfirmationPlan(viewModel.planCleaning(t)) {
+                                            viewModel.runCleaning(t)
+                                        }
+                                    },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                )
+                                ModuleType.MASTER -> MasterScreen(
+                                    track = activeTrack,
+                                    params = uiState.masterParams,
+                                    outcome = uiState.latestOutcome,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onParamsChange = viewModel::updateMasterParams,
+                                    onPreviewAndRun = { t ->
+                                        viewModel.requestConfirmationPlan(viewModel.planMastering(t)) {
+                                            viewModel.runMastering(t)
+                                        }
+                                    },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                )
+                                ModuleType.ENHANCE -> EnhanceScreen(
+                                    track = activeTrack,
+                                    params = uiState.enhanceParams,
+                                    outcome = uiState.latestOutcome,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onParamsChange = viewModel::updateEnhanceParams,
+                                    onPreviewAndRun = { t ->
+                                        viewModel.requestConfirmationPlan(viewModel.planEnhance(t)) {
+                                            viewModel.runEnhance(t)
+                                        }
+                                    },
+                                    onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") }
+                                )
+                                ModuleType.COMPARE -> CompareScreen(
+                                    tracks = tracks,
+                                    selectedAId = uiState.compareTrackAId,
+                                    selectedBId = uiState.compareTrackBId,
+                                    result = uiState.compareResult,
+                                    activePlaybackSlot = playback.activeSlot,
+                                    onSelectA = viewModel::setCompareA,
+                                    onSelectB = viewModel::setCompareB,
+                                    onRunCompare = viewModel::runCompare,
+                                    onSwitchAb = { a, b ->
+                                        viewModel.switchAb(a.filePath, a.displayName, b.filePath, b.displayName)
+                                    },
+                                    onBack = { activeModule = null }
+                                )
+                                ModuleType.METADATA -> MetadataScreen(
+                                    track = activeTrack,
+                                    draft = uiState.metadataDraft,
+                                    onDraftChange = viewModel::updateMetadataDraft,
+                                    onSaveCopy = viewModel::saveMetadataCopy,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                )
+                                ModuleType.FINGERPRINT -> FingerprintScreen(
+                                    track = activeTrack,
+                                    result = uiState.latestFingerprint,
+                                    reportFilePath = uiState.latestFingerprintFile,
+                                    storage = viewModel.repository.storage,
+                                    onRunFingerprint = viewModel::runFingerprint,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                )
+                                ModuleType.WATERMARK -> WatermarkScreen(
+                                    track = activeTrack,
+                                    result = uiState.latestWatermark,
+                                    onEmbed = viewModel::runWatermarkEmbed,
+                                    onDetect = viewModel::runWatermarkDetect,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                )
+                                ModuleType.EXPORT -> ExportScreen(
+                                    track = activeTrack,
+                                    params = uiState.exportParams,
+                                    onParamsChange = viewModel::updateExportParams,
+                                    onRunExport = viewModel::runExport,
+                                    onBack = { activeModule = null },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                )
+                                ModuleType.PRESETS -> PresetsScreen(
+                                    presets = presets,
+                                    onApplyPreset = viewModel::applyPreset,
+                                    onSaveCurrentMasterPreset = viewModel::saveCurrentMasterAsPreset,
+                                    onDeletePreset = viewModel::deletePreset,
+                                    onImportUri = { uri -> viewModel.importPresetsFromUri(context, uri) },
+                                    onExportUri = { uri -> viewModel.exportPresetsToUri(context, uri) },
+                                    onBack = { activeModule = null }
+                                )
+                                else -> {}
+                            }
+                        } else {
+                            when (currentTab) {
+                                TopTab.LIBRARY -> LibraryScreen(
+                                    tracks = tracks,
+                                    uiState = uiState,
+                                    onImportUris = viewModel::importUris,
+                                    onGenerateSynthetic = viewModel::generateSyntheticSignal,
+                                    onSelectTrack = viewModel::selectTrack,
+                                    onOpenModule = { mod, tr ->
+                                        if (tr != null) viewModel.selectTrack(tr)
+                                        openModule(mod)
+                                    },
+                                    onSearchChange = viewModel::updateSearch,
+                                    onFilterChange = viewModel::updateFormatFilter,
+                                    onSortChange = viewModel::updateSort,
+                                    onToggleMulti = viewModel::toggleMultiSelect,
+                                    onClearMulti = viewModel::clearMultiSelect,
+                                    onSendToBatch = {
+                                        viewModel.buildBatchQueueFromSelection()
+                                        currentTab = TopTab.BATCH
+                                    },
+                                    onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
+                                    onDeleteTrack = viewModel::deleteTrack,
+                                    onToggleTheme = viewModel::toggleDarkTheme,
+                                    darkTheme = darkTheme
+                                )
+                                TopTab.MODULES -> ModulesHubScreen(
+                                    activeTrack = activeTrack,
+                                    onOpenModule = openModule,
+                                    onChangeTrack = { currentTab = TopTab.LIBRARY }
+                                )
+                                TopTab.BATCH -> BatchScreen(
+                                    queue = uiState.batchQueue,
+                                    selectedModule = uiState.batchModule,
+                                    isRunning = uiState.activeJob.running,
+                                    onSelectModule = viewModel::setBatchModule,
+                                    onLoadSelection = viewModel::buildBatchQueueFromSelection,
+                                    onRunBatch = viewModel::runBatchQueue,
+                                    onCancel = viewModel::cancelActiveJob
+                                )
+                                TopTab.REPORTS -> ReportsScreen(
+                                    reports = reports,
+                                    storage = viewModel.repository.storage,
+                                    onDeleteReport = viewModel::deleteReport
+                                )
+                                TopTab.SETTINGS -> SettingsScreen(
+                                    prefs = prefs,
+                                    storageUsage = uiState.storageUsage,
+                                    availability = uiState.engineAvailability,
+                                    onToggleDarkTheme = viewModel::toggleDarkTheme,
+                                    onToggleLowRam = viewModel::setLowRamMode,
+                                    onClearTemp = viewModel::clearTempStorage
+                                )
+                            }
+                        }
+                    }
+
+                    AudioTransportBar(
+                        playback = playback,
+                        onTogglePause = viewModel::togglePause,
+                        onStop = viewModel::stopPlayback,
+                        onSeek = viewModel::seekPlayback,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    uiState.pendingPlan?.let { plan ->
+        ProcessingPlanDialog(
+            plan = plan,
+            onDismiss = viewModel::dismissPendingPlan,
+            onConfirm = viewModel::confirmPendingPlan
+        )
+    }
+}

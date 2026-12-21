@@ -1,0 +1,249 @@
+package com.example.core.models
+
+enum class ModuleType(
+    val id: String,
+    val number: String,
+    val title: String,
+    val shortTitle: String,
+    val subtitle: String,
+    val isNonDestructive: Boolean = true,
+    val optionalToolNote: String? = null
+) {
+    ANALYZE("analyze", "01", "Analyze", "Analyze", "LUFS, True Peak, RMS, LRA, clipping & spectrum"),
+    CLEANING("cleaning", "02", "Cleaning", "Clean", "Silence detect, HPF, DC fix, click repair & gate"),
+    MASTER("master", "03", "Master V9", "Master", "Clean-room UAO-V9 chain with post-render verify"),
+    ENHANCE("enhance", "04", "Enhance", "Enhance", "Clarity, presence, warmth & stereo width"),
+    COMPARE("compare", "05", "Compare A/B", "Compare", "Dual metrics delta, spectrum overlay & A/B player"),
+    METADATA("metadata", "06", "Metadata", "Tags", "RIFF INFO tags, Photo Picker artwork & JSON sidecar"),
+    FINGERPRINT("fingerprint", "07", "Fingerprint", "Print", "Local acoustic constellation signature (offline)", optionalToolNote = "fpcalc optional"),
+    WATERMARK("watermark", "08", "Watermark", "Mark", "Local spread-spectrum echo mark embed & detect", optionalToolNote = "audiowmark optional"),
+    EXPORT("export", "09", "Export / Convert", "Export", "WAV 16/24-bit & AAC M4A with format verification", optionalToolNote = "FLAC/MP3 encoder optional"),
+    BATCH("batch", "10", "Batch Queue", "Batch", "Sequential queue with isolated error handling"),
+    PRESETS("presets", "11", "Presets", "Presets", "Custom profiles with JSON import & export"),
+    REPORTS("reports", "12", "Reports", "History", "Operation history, before/after metrics & JSON");
+}
+
+enum class LibrarySort(val label: String) {
+    DATE_DESC("Newest"),
+    NAME_ASC("Name A–Z"),
+    DURATION_DESC("Duration"),
+    SIZE_DESC("Size")
+}
+
+data class AudioTrackItem(
+    val id: Long = 0,
+    val displayName: String,
+    val filePath: String,
+    val sourceUri: String = "",
+    val format: String,
+    val codec: String,
+    val sampleRate: Int,
+    val bitDepth: Int,
+    val channels: Int,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val sha256: String,
+    val folderCategory: String = "MUSIC", // MUSIC, OUTPUT, REFERENCES
+    val isProcessed: Boolean = false,
+    val parentTrackId: Long? = null,
+    val importedAt: Long = System.currentTimeMillis(),
+    val lastLufs: Double? = null,
+    val lastTruePeakDb: Double? = null,
+    val lastClippingCount: Long? = null
+)
+
+data class SilenceRegion(
+    val startMs: Long,
+    val endMs: Long,
+    val durationMs: Long
+)
+
+data class AnalysisResult(
+    val fileName: String,
+    val filePath: String,
+    val format: String,
+    val codec: String,
+    val containerDetails: String,
+    val durationMs: Long,
+    val sampleRate: Int,
+    val bitDepth: Int,
+    val channels: Int,
+    val bitrateKbps: Int,
+    val sizeBytes: Long,
+    val samplePeakDbfs: Double,
+    val truePeakDbtp: Double,
+    val rmsDbfs: Double,
+    val lufsIntegrated: Double,
+    val lufsShortTermMax: Double,
+    val loudnessRangeLu: Double,
+    val crestFactorDb: Double,
+    val dcOffsetDb: Double,
+    val dcOffsetLinear: Double,
+    val stereoCorrelation: Double,
+    val clippingSamples: Long,
+    val clippingEvents: Int,
+    val silenceRegions: List<SilenceRegion>,
+    val totalSilenceMs: Long,
+    val spectrumBandsDb: List<Double>, // 10 octave bands: 31Hz..16kHz
+    val waveformPeaks: List<Float>,    // 96 normalized peaks for display
+    val sha256: String,
+    val issues: List<String>,
+    val analyzedAt: Long = System.currentTimeMillis(),
+    val isLossyDecoded: Boolean = false
+)
+
+data class CleanParams(
+    val removeDcOffset: Boolean = true,
+    val highPassEnabled: Boolean = true,
+    val highPassHz: Float = 32f,
+    val clickRepairEnabled: Boolean = true,
+    val clickSensitivity: Float = 0.65f,
+    val noiseGateEnabled: Boolean = false,
+    val noiseGateThresholdDb: Float = -52f,
+    val silenceDetectThresholdDb: Float = -48f,
+    val silenceMinDurationMs: Int = 350,
+    val trimEdges: Boolean = false
+)
+
+data class MasterParams(
+    val presetName: String = "UAO-V9 Balanced",
+    val targetLufs: Float = -14.0f,
+    val ceilingDbtp: Float = -1.0f,
+    val highPassHz: Float = 28f,
+    val lowShelfDb: Float = 0.8f,
+    val lowMidDipDb: Float = -0.7f,
+    val presenceDb: Float = 0.9f,
+    val airShelfDb: Float = 1.1f,
+    val compThresholdDb: Float = -16f,
+    val compRatio: Float = 2.5f,
+    val stereoWidth: Float = 1.08f, // 1.0 = neutral
+    val outputBitDepth: Int = 24
+)
+
+data class EnhanceParams(
+    val warmthDb: Float = 0.8f,
+    val clarityDb: Float = 1.2f,
+    val presenceDb: Float = 1.0f,
+    val stereoWidth: Float = 1.06f,
+    val targetRmsDbfs: Float = -16.0f,
+    val limiterCeilingDb: Float = -1.0f
+)
+
+enum class ExportFormat(val label: String, val extension: String, val supportedNatively: Boolean, val note: String) {
+    WAV_16("WAV 16-bit PCM", "wav", true, "Lossless PCM (universal)"),
+    WAV_24("WAV 24-bit PCM", "wav", true, "Studio master PCM"),
+    AAC_M4A("AAC (.m4a)", "m4a", true, "Android MediaCodec hardware/SW"),
+    FLAC("FLAC (optional)", "flac", false, "Requires FFmpeg/libFLAC native bundle"),
+    MP3("MP3 (optional)", "mp3", false, "Requires LAME/FFmpeg native bundle")
+}
+
+data class ExportParams(
+    val format: ExportFormat = ExportFormat.WAV_24,
+    val sampleRate: Int = 44100,
+    val channels: Int = 2, // 1 = mono, 2 = stereo
+    val bitrateKbps: Int = 256, // AAC
+    val dither: Boolean = true,
+    val verifyAfterExport: Boolean = true
+)
+
+data class MetadataDraft(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val genre: String = "",
+    val year: String = "",
+    val trackNumber: String = "",
+    val comment: String = "",
+    val artworkUri: String = ""
+)
+
+data class FingerprintResult(
+    val trackName: String,
+    val algorithm: String,
+    val signatureHex: String,
+    val compactCode: String,
+    val peakCount: Int,
+    val durationMs: Long,
+    val sampleRate: Int,
+    val sha256: String,
+    val externalFpcalcAvailable: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class WatermarkResult(
+    val mode: String, // "EMBED" or "DETECT"
+    val fileName: String,
+    val payload: String,
+    val detected: Boolean,
+    val confidence: Double,
+    val strengthDb: Double,
+    val outputPath: String? = null,
+    val outputSha256: String? = null,
+    val externalAudiowmarkAvailable: Boolean = false,
+    val details: String
+)
+
+data class CompareResult(
+    val trackA: AnalysisResult,
+    val trackB: AnalysisResult,
+    val lufsDelta: Double,
+    val peakDelta: Double,
+    val truePeakDelta: Double,
+    val rmsDelta: Double,
+    val lraDelta: Double,
+    val crestDelta: Double,
+    val durationDeltaMs: Long,
+    val clippingDelta: Long,
+    val dcDeltaDb: Double
+)
+
+data class ProcessingPlan(
+    val module: ModuleType,
+    val title: String,
+    val inputName: String,
+    val inputSha256: String,
+    val outputDirectory: String,
+    val outputFileName: String,
+    val steps: List<String>,
+    val warnings: List<String> = emptyList()
+)
+
+enum class BatchItemStatus {
+    PENDING, RUNNING, COMPLETED, FAILED, CANCELED
+}
+
+data class BatchQueueItem(
+    val trackId: Long,
+    val displayName: String,
+    val status: BatchItemStatus = BatchItemStatus.PENDING,
+    val progress: Float = 0f,
+    val outputPath: String? = null,
+    val message: String = ""
+)
+
+data class EngineAvailability(
+    val pureKotlinDsp: Boolean = true,
+    val androidMediaCodec: Boolean = true,
+    val riffMetadataWriter: Boolean = true,
+    val ffmpegBundled: Boolean = false,
+    val fpcalcBundled: Boolean = false,
+    val audiowmarkBundled: Boolean = false,
+    val pythonRuntimeBundled: Boolean = false
+)
+
+enum class SyntheticSignalType(val label: String, val description: String) {
+    CALIBRATION_SINE("1 kHz Sine (-12 dBFS)", "Clean stereo reference tone for LUFS/RMS validation"),
+    DYNAMIC_CHORD("Dynamic Studio Loop", "Harmonic chord + transients + quiet tails for Mastering A/B"),
+    CLIPPED_MASTER("Clipped & DC Test", "Hot signal with DC offset, clicks & clipping for Cleaning"),
+    PINK_NOISE("Pink Noise (-18 dBFS)", "Broadband spectrum reference for EQ & Compare")
+}
+
+data class ProcessOutcome(
+    val outputPath: String,
+    val outputName: String,
+    val beforeAnalysis: AnalysisResult,
+    val afterAnalysis: AnalysisResult,
+    val reportId: Long,
+    val summary: String,
+    val jsonReport: String
+)
