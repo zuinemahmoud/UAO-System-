@@ -25,6 +25,9 @@ class UaoApplication : Application() {
         database = UaoDatabase.getInstance(this)
         repository = UaoRepository(database, storageManager)
         settingsStore = SettingsStore(this)
-        audioPlayer = AbAudioPlayer()
+        audioPlayer = AbAudioPlayer(this)
+        com.example.core.live.LiveAudioPlayer.onPlaybackStarting = {
+            audioPlayer.stop()
+        }
     }
 }

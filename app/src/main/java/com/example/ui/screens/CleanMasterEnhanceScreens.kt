@@ -18,8 +18,10 @@ import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
 import com.example.core.models.*
 import com.example.ui.components.*
+import com.example.ui.theme.LocalExperienceMode
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
+import com.example.ui.theme.isExpertExperience
 
 @Composable
 fun CleanScreen(
@@ -35,6 +37,7 @@ fun CleanScreen(
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit
 ) {
+    val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "02 · Cleaning", subtitle = "NON-DESTRUCTIVE RESTORATION & DEFECT REPAIR", onBack = onBack)
         LazyColumn(
@@ -61,49 +64,61 @@ fun CleanScreen(
                                 onParamsChange(params.copy(highPassHz = it))
                             }
                         }
-                        ToggleRow("De-Hum Notch Filter", "Remove 50/60 Hz mains hum + 2nd harmonic", params.deHumEnabled) {
-                            onParamsChange(params.copy(deHumEnabled = it))
-                        }
-                        if (params.deHumEnabled) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = params.deHumHz == 50,
-                                    onClick = { onParamsChange(params.copy(deHumHz = 50)) },
-                                    label = { Text("50 Hz (EU)") },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                FilterChip(
-                                    selected = params.deHumHz == 60,
-                                    onClick = { onParamsChange(params.copy(deHumHz = 60)) },
-                                    label = { Text("60 Hz (US)") },
-                                    modifier = Modifier.weight(1f)
-                                )
+                        if (isExpert) {
+                            ToggleRow("De-Hum Notch Filter", "Remove 50/60 Hz mains hum + 2nd harmonic", params.deHumEnabled) {
+                                onParamsChange(params.copy(deHumEnabled = it))
+                            }
+                            if (params.deHumEnabled) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = params.deHumHz == 50,
+                                        onClick = { onParamsChange(params.copy(deHumHz = 50)) },
+                                        label = { Text("50 Hz (EU)") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilterChip(
+                                        selected = params.deHumHz == 60,
+                                        onClick = { onParamsChange(params.copy(deHumHz = 60)) },
+                                        label = { Text("60 Hz (US)") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                         ToggleRow("Soft De-Clip", "Headroom recovery on flat-topped peaks", params.deClipEnabled) {
                             onParamsChange(params.copy(deClipEnabled = it))
                         }
-                        ToggleRow("Impulse Click Repair", "Interpolate isolated pops & spikes", params.clickRepairEnabled) {
-                            onParamsChange(params.copy(clickRepairEnabled = it))
-                        }
-                        if (params.clickRepairEnabled) {
-                            LabeledSlider("Click Sensitivity", "${(params.clickSensitivity * 100).toInt()}%", params.clickSensitivity, 0.2f..0.95f) {
-                                onParamsChange(params.copy(clickSensitivity = it))
+                        if (isExpert) {
+                            ToggleRow("Impulse Click Repair", "Interpolate isolated pops & spikes", params.clickRepairEnabled) {
+                                onParamsChange(params.copy(clickRepairEnabled = it))
+                            }
+                            if (params.clickRepairEnabled) {
+                                LabeledSlider("Click Sensitivity", "${(params.clickSensitivity * 100).toInt()}%", params.clickSensitivity, 0.2f..0.95f) {
+                                    onParamsChange(params.copy(clickSensitivity = it))
+                                }
+                            }
+                            ToggleRow("Soft Noise Gate", "Gentle -18 dB floor reduction", params.noiseGateEnabled) {
+                                onParamsChange(params.copy(noiseGateEnabled = it))
+                            }
+                            if (params.noiseGateEnabled) {
+                                LabeledSlider("Gate Threshold", "${params.noiseGateThresholdDb.toInt()} dB", params.noiseGateThresholdDb, -70f..-28f) {
+                                    onParamsChange(params.copy(noiseGateThresholdDb = it))
+                                }
                             }
                         }
-                        ToggleRow("Soft Noise Gate", "Gentle -18 dB floor reduction", params.noiseGateEnabled) {
-                            onParamsChange(params.copy(noiseGateEnabled = it))
-                        }
-                        if (params.noiseGateEnabled) {
-                            LabeledSlider("Gate Threshold", "${params.noiseGateThresholdDb.toInt()} dB", params.noiseGateThresholdDb, -70f..-28f) {
-                                onParamsChange(params.copy(noiseGateThresholdDb = it))
-                            }
-                        }
-                        ToggleRow("Trim Leading/Trailing Silence", "Uses threshold below", params.trimEdges) {
+                        ToggleRow("Trim Leading/Trailing Silence", "Uses silence threshold", params.trimEdges) {
                             onParamsChange(params.copy(trimEdges = it))
                         }
-                        LabeledSlider("Silence Detection Threshold", "${params.silenceDetectThresholdDb.toInt()} dB", params.silenceDetectThresholdDb, -66f..-30f) {
-                            onParamsChange(params.copy(silenceDetectThresholdDb = it))
+                        if (isExpert) {
+                            LabeledSlider("Silence Detection Threshold", "${params.silenceDetectThresholdDb.toInt()} dB", params.silenceDetectThresholdDb, -66f..-30f) {
+                                onParamsChange(params.copy(silenceDetectThresholdDb = it))
+                            }
+                        } else {
+                            Text(
+                                "Normal mode shows essential restoration toggles. Switch to Expert in Settings for De-Hum, Click Repair, Noise Gate & thresholds (saved values stay active).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -155,6 +170,7 @@ fun MasterScreen(
     onPlayOutput: (String, String) -> Unit
 ) {
     var refExpanded by remember { mutableStateOf(false) }
+    val isExpert = isExpertExperience()
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "03 · Master V9 Pro", subtitle = "10-STAGE UAO-V9 DSP CHAIN · POST-RENDER VERIFY", onBack = onBack)
@@ -374,50 +390,58 @@ fun MasterScreen(
                         LabeledSlider("Sub-Rumble HPF", "${params.highPassHz.toInt()} Hz", params.highPassHz, 20f..80f) {
                             onParamsChange(params.copy(highPassHz = it))
                         }
-                        ToggleRow("Soft Clipper Pre-Limiter", "Tame sharp peaks transparently before limiting", params.softClipEnabled) {
-                            onParamsChange(params.copy(softClipEnabled = it))
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Text("4-BAND MASTERING EQ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        LabeledSlider("Low Shelf (90 Hz)", formatSignedDb(params.lowShelfDb.toDouble()), params.lowShelfDb, -4f..4f) {
-                            onParamsChange(params.copy(lowShelfDb = it))
-                        }
-                        LabeledSlider("Low-Mid Bell (320 Hz)", formatSignedDb(params.lowMidDipDb.toDouble()), params.lowMidDipDb, -4f..4f) {
-                            onParamsChange(params.copy(lowMidDipDb = it))
-                        }
-                        LabeledSlider("Presence (3.2 kHz)", formatSignedDb(params.presenceDb.toDouble()), params.presenceDb, -4f..4f) {
-                            onParamsChange(params.copy(presenceDb = it))
-                        }
-                        LabeledSlider("Air Shelf (11 kHz)", formatSignedDb(params.airShelfDb.toDouble()), params.airShelfDb, -4f..4f) {
-                            onParamsChange(params.copy(airShelfDb = it))
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Text("DYNAMICS, DE-ESSER & SATURATION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        ToggleRow("3-Band Multiband Compressor", "Independent Low / Mid / High density", params.multibandEnabled) {
-                            onParamsChange(params.copy(multibandEnabled = it))
-                        }
-                        LabeledSlider("Dynamic De-Esser / Harshness", "${(params.deEsserAmount * 100).toInt()}%", params.deEsserAmount, 0f..0.7f) {
-                            onParamsChange(params.copy(deEsserAmount = it))
-                        }
-                        LabeledSlider("Glue Comp Threshold", "${params.compThresholdDb.toInt()} dB", params.compThresholdDb, -30f..-4f) {
-                            onParamsChange(params.copy(compThresholdDb = it))
-                        }
-                        LabeledSlider("Glue Ratio", "%.1f:1".format(params.compRatio), params.compRatio, 1.2f..6f) {
-                            onParamsChange(params.copy(compRatio = it))
-                        }
-                        LabeledSlider("Tape Harmonic Saturation", "${(params.saturationDrive * 100).toInt()}%", params.saturationDrive, 0f..0.5f) {
-                            onParamsChange(params.copy(saturationDrive = it))
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Text("MID/SIDE IMAGING & MONO-MAKER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        LabeledSlider("M/S Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.7f..1.35f) {
-                            onParamsChange(params.copy(stereoWidth = it))
-                        }
-                        LabeledSlider("Mono-Maker Sub Cutoff", "${params.monoMakerHz.toInt()} Hz", params.monoMakerHz, 0f..160f) {
-                            onParamsChange(params.copy(monoMakerHz = it))
-                        }
-                        LabeledSlider("Side Air Shelf (9 kHz)", formatSignedDb(params.sideAirDb.toDouble()), params.sideAirDb, -2f..3f) {
-                            onParamsChange(params.copy(sideAirDb = it))
+                        if (isExpert) {
+                            ToggleRow("Soft Clipper Pre-Limiter", "Tame sharp peaks transparently before limiting", params.softClipEnabled) {
+                                onParamsChange(params.copy(softClipEnabled = it))
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                            Text("4-BAND MASTERING EQ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            LabeledSlider("Low Shelf (90 Hz)", formatSignedDb(params.lowShelfDb.toDouble()), params.lowShelfDb, -4f..4f) {
+                                onParamsChange(params.copy(lowShelfDb = it))
+                            }
+                            LabeledSlider("Low-Mid Bell (320 Hz)", formatSignedDb(params.lowMidDipDb.toDouble()), params.lowMidDipDb, -4f..4f) {
+                                onParamsChange(params.copy(lowMidDipDb = it))
+                            }
+                            LabeledSlider("Presence (3.2 kHz)", formatSignedDb(params.presenceDb.toDouble()), params.presenceDb, -4f..4f) {
+                                onParamsChange(params.copy(presenceDb = it))
+                            }
+                            LabeledSlider("Air Shelf (11 kHz)", formatSignedDb(params.airShelfDb.toDouble()), params.airShelfDb, -4f..4f) {
+                                onParamsChange(params.copy(airShelfDb = it))
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                            Text("DYNAMICS, DE-ESSER & SATURATION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            ToggleRow("3-Band Multiband Compressor", "Independent Low / Mid / High density", params.multibandEnabled) {
+                                onParamsChange(params.copy(multibandEnabled = it))
+                            }
+                            LabeledSlider("Dynamic De-Esser / Harshness", "${(params.deEsserAmount * 100).toInt()}%", params.deEsserAmount, 0f..0.7f) {
+                                onParamsChange(params.copy(deEsserAmount = it))
+                            }
+                            LabeledSlider("Glue Comp Threshold", "${params.compThresholdDb.toInt()} dB", params.compThresholdDb, -30f..-4f) {
+                                onParamsChange(params.copy(compThresholdDb = it))
+                            }
+                            LabeledSlider("Glue Ratio", "%.1f:1".format(params.compRatio), params.compRatio, 1.2f..6f) {
+                                onParamsChange(params.copy(compRatio = it))
+                            }
+                            LabeledSlider("Tape Harmonic Saturation", "${(params.saturationDrive * 100).toInt()}%", params.saturationDrive, 0f..0.5f) {
+                                onParamsChange(params.copy(saturationDrive = it))
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                            Text("MID/SIDE IMAGING & MONO-MAKER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            LabeledSlider("M/S Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.7f..1.35f) {
+                                onParamsChange(params.copy(stereoWidth = it))
+                            }
+                            LabeledSlider("Mono-Maker Sub Cutoff", "${params.monoMakerHz.toInt()} Hz", params.monoMakerHz, 0f..160f) {
+                                onParamsChange(params.copy(monoMakerHz = it))
+                            }
+                            LabeledSlider("Side Air Shelf (9 kHz)", formatSignedDb(params.sideAirDb.toDouble()), params.sideAirDb, -2f..3f) {
+                                onParamsChange(params.copy(sideAirDb = it))
+                            }
+                        } else {
+                            Text(
+                                "Normal mode simplifies to styles, target loudness & ceiling. Switch to Expert in Settings for 4-band EQ, Multiband, De-Esser, Saturation & M/S controls.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Output Bit Depth:", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -461,6 +485,7 @@ fun EnhanceScreen(
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit
 ) {
+    val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "04 · Enhance", subtitle = "CLARITY, EXCITER, TRANSIENT PUNCH & PRESENCE", onBack = onBack)
         LazyColumn(
@@ -499,20 +524,28 @@ fun EnhanceScreen(
                         LabeledSlider("Clarity Shelf (8.5 kHz)", formatSignedDb(params.clarityDb.toDouble()), params.clarityDb, -3f..5f) {
                             onParamsChange(params.copy(clarityDb = it))
                         }
-                        LabeledSlider("Harmonic Exciter (Air)", "${(params.exciterAmount * 100).toInt()}%", params.exciterAmount, 0f..0.55f) {
-                            onParamsChange(params.copy(exciterAmount = it))
-                        }
-                        LabeledSlider("Transient Punch", "${(params.transientPunch * 100).toInt()}%", params.transientPunch, 0f..0.55f) {
-                            onParamsChange(params.copy(transientPunch = it))
-                        }
-                        LabeledSlider("Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.8f..1.3f) {
-                            onParamsChange(params.copy(stereoWidth = it))
-                        }
-                        LabeledSlider("Target RMS Level", "%.1f dBFS".format(params.targetRmsDbfs), params.targetRmsDbfs, -24f..-11f) {
-                            onParamsChange(params.copy(targetRmsDbfs = it))
-                        }
-                        LabeledSlider("Soft Ceiling", "%.1f dB".format(params.limiterCeilingDb), params.limiterCeilingDb, -3f..-0.2f) {
-                            onParamsChange(params.copy(limiterCeilingDb = it))
+                        if (isExpert) {
+                            LabeledSlider("Harmonic Exciter (Air)", "${(params.exciterAmount * 100).toInt()}%", params.exciterAmount, 0f..0.55f) {
+                                onParamsChange(params.copy(exciterAmount = it))
+                            }
+                            LabeledSlider("Transient Punch", "${(params.transientPunch * 100).toInt()}%", params.transientPunch, 0f..0.55f) {
+                                onParamsChange(params.copy(transientPunch = it))
+                            }
+                            LabeledSlider("Stereo Width", "${(params.stereoWidth * 100).toInt()}%", params.stereoWidth, 0.8f..1.3f) {
+                                onParamsChange(params.copy(stereoWidth = it))
+                            }
+                            LabeledSlider("Target RMS Level", "%.1f dBFS".format(params.targetRmsDbfs), params.targetRmsDbfs, -24f..-11f) {
+                                onParamsChange(params.copy(targetRmsDbfs = it))
+                            }
+                            LabeledSlider("Soft Ceiling", "%.1f dB".format(params.limiterCeilingDb), params.limiterCeilingDb, -3f..-0.2f) {
+                                onParamsChange(params.copy(limiterCeilingDb = it))
+                            }
+                        } else {
+                            Text(
+                                "Normal mode shows Warmth, Presence & Clarity. Switch to Expert in Settings for Exciter, Transient Punch, Width & Ceiling controls.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

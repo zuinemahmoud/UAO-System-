@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -18,10 +19,11 @@ import kotlin.math.tanh
 data class LiveDspParams(
     val liveEnabled: Boolean = true,
     val bypass: Boolean = false,
+    val monoFoldDown: Boolean = false,
     val inputGainDb: Float = 0f,       // -18..+12 dB
-    val lowEqDb: Float = 0f,           // -12..+12 dB (~110 Hz low-shelf)
-    val midEqDb: Float = 0f,           // -12..+12 dB (~1.2 kHz peaking)
-    val highEqDb: Float = 0f,          // -12..+12 dB (~7.5 kHz high-shelf)
+    val lowEqDb: Float = 0f,           // -12..+12 dB (120 Hz RBJ low-shelf)
+    val midEqDb: Float = 0f,           // -12..+12 dB (1.2 kHz RBJ peaking bell)
+    val highEqDb: Float = 0f,          // -12..+12 dB (6.0 kHz RBJ high-shelf)
     val compThresholdDb: Float = -14f, // -36..0 dB
     val compRatio: Float = 2.0f,       // 1..10
     val saturationDrive: Float = 0.0f, // 0..1
@@ -30,58 +32,92 @@ data class LiveDspParams(
 )
 
 /**
- * Lock-free telemetry snapshot emitted periodically for Visualizer Studio (never blocks audio thread).
+ * Preallocated, lock-free telemetry snapshot emitted via double-buffering (zero heap alloc).
  */
-data class LiveAudioTelemetry(
-    val peakL: Float = 0f,
-    val peakR: Float = 0f,
-    val rmsL: Float = 0f,
-    val rmsR: Float = 0f,
-    val correlation: Float = 1f,
-    val gainReductionDb: Float = 0f,
-    val waveformSamples: FloatArray = FloatArray(0),
-    val rightSamples: FloatArray = FloatArray(0)
+class LiveAudioTelemetry(
+    @Volatile var peakL: Float = 0f,
+    @Volatile var peakR: Float = 0f,
+    @Volatile var rmsL: Float = 0f,
+    @Volatile var rmsR: Float = 0f,
+    @Volatile var correlation: Float = 1f,
+    @Volatile var gainReductionDb: Float = 0f,
+    @Volatile var compGrDb: Float = 0f,
+    @Volatile var limiterGrDb: Float = 0f,
+    @Volatile var sampleRate: Int = 44100,
+    @Volatile var sampleCount: Int = 0,
+    val waveformSamples: FloatArray = FloatArray(128),
+    val rightSamples: FloatArray = FloatArray(128),
+    /** Monotonically increasing frame counter so UI collectors react without reallocating objects. */
+    @Volatile var sequence: Long = 0L
 )
 
 /**
- * Real, zero-allocation PCM streaming DSP chain for UAO Player LIVE:
- *   Input → Gain → 3-Band EQ → Compressor → Saturation → Limiter → Output
+ * Real, TRUE zero-allocation PCM streaming DSP chain for UAO Player LIVE (V4.3):
+ *   Input → Gain → 3-Band RBJ Biquad EQ → Soft-Knee Compressor → Tape Saturation
+ *         → Output Gain → Peak Limiter (strict final ceiling) → Mono Fold-Down (optional)
  *
- * Designed for low-latency stability on Galaxy A05s (4 GB RAM):
- * - NO heap allocations inside `processInterleaved()`.
- * - Smooth per-sample coefficient interpolation to avoid zipper noise / clicks on parameter changes.
- * - Safe bypass comparison (wet/dry matched latency: 0 lookahead samples).
+ * Designed for rock-solid low-latency stability on Galaxy A05s (4 GB RAM):
+ * - ZERO heap allocations inside `processInterleaved()` (even when `publishTelemetry = true`),
+ *   using a 2-slot preallocated telemetry double-buffer.
+ * - Cached RBJ biquad coefficients recomputed only when [LiveDspParams] changes.
+ * - Per-sample smoothing on gains, wet/dry mix, saturation drive, and limiter ceiling.
+ * - True 6 dB soft-knee stereo-linked compressor.
+ * - Final limiter placed AFTER output gain so +6 dB output gain can never clip digitally.
  */
 class LiveDspChain(private var sampleRate: Int = 44100) {
 
     @Volatile
     private var targetParams: LiveDspParams = LiveDspParams()
+    private var cachedParams: LiveDspParams? = null
+    private var cachedSr = -1
 
-    // Smoothed linear gains (updated per-sample with 1-pole smoother for click-free transitions)
+    // Cached target values (updated only when targetParams reference changes)
+    private var tgtInGain = 1.0
+    private var tgtOutGain = 1.0
+    private var tgtWet = 1.0
+    private var tgtDrive = 0.0
+    private var tgtCompThreshDb = -14.0
+    private var tgtCompSlope = 0.5
+    private var tgtCeiling = 0.944
+
+    // Smoothed states (click-free 8 ms 1-pole interpolation)
+    private var smoothCoeff = 0.0028
     private var smoothInGain = 1.0
     private var smoothOutGain = 1.0
     private var smoothWetMix = 1.0
+    private var smoothDrive = 0.0
+    private var smoothCeiling = 0.944
+
+    // 3-band cascaded RBJ biquads (Direct Form II Transposed) per stereo channel
+    private val lowBiquad = StereoBiquad()
+    private val midBiquad = StereoBiquad()
+    private val highBiquad = StereoBiquad()
 
     // Compressor & limiter envelopes
-    private var compEnv = 0.0
+    private var compAtk = 0.997
+    private var compRel = 0.9998
+    private var limRel = 0.9996
+    private var compEnvDb = -96.0
     private var limEnv = 1.0
-    private var lastGainReductionDb = 0f
+    private var smoothedCompGrDb = 0.0
+    private var smoothedLimGrDb = 0.0
 
-    // Simple 1-pole shelf crossover states for low/high EQ (per stereo channel, zero allocations)
-    private var lpStateL = 0.0
-    private var lpStateR = 0.0
-    private var hpStateL = 0.0
-    private var hpStateR = 0.0
-    private var midBpStateL = 0.0
-    private var midBpStateR = 0.0
-
-    // Preallocated telemetry buffers
+    // Preallocated 2-slot telemetry double-buffer (NO allocations inside audio loop!)
     private val visSize = 128
-    private val visL = FloatArray(visSize)
-    private val visR = FloatArray(visSize)
+    private val telemetrySlots = arrayOf(
+        LiveAudioTelemetry(waveformSamples = FloatArray(visSize), rightSamples = FloatArray(visSize)),
+        LiveAudioTelemetry(waveformSamples = FloatArray(visSize), rightSamples = FloatArray(visSize))
+    )
+    private var activeSlotIdx = 0
+    private var telemetrySeq = 0L
+
+    // Preallocated mono ring buffer fed for decoupled FFT Visualizer analysis
+    private val fftRingSize = 1024
+    private val fftRing = FloatArray(fftRingSize)
+    private var fftWriteIdx = 0
 
     @Volatile
-    var latestTelemetry: LiveAudioTelemetry = LiveAudioTelemetry()
+    var latestTelemetry: LiveAudioTelemetry = telemetrySlots[0]
         private set
 
     fun updateParams(params: LiveDspParams) {
@@ -91,163 +127,306 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
     fun getParams(): LiveDspParams = targetParams
 
     fun setSampleRate(sr: Int) {
-        sampleRate = sr.coerceIn(8000, 192000)
+        val safe = sr.coerceIn(8000, 192000)
+        if (safe != sampleRate) {
+            sampleRate = safe
+            cachedSr = -1
+        }
         reset()
     }
 
     fun reset() {
-        lpStateL = 0.0; lpStateR = 0.0
-        hpStateL = 0.0; hpStateR = 0.0
-        midBpStateL = 0.0; midBpStateR = 0.0
-        compEnv = 0.0
+        lowBiquad.reset()
+        midBiquad.reset()
+        highBiquad.reset()
+        compEnvDb = -96.0
         limEnv = 1.0
-        lastGainReductionDb = 0f
+        smoothedCompGrDb = 0.0
+        smoothedLimGrDb = 0.0
+        val p = targetParams
+        smoothInGain = dbToLin(p.inputGainDb.coerceIn(-18f, 12f).toDouble())
+        smoothOutGain = dbToLin(p.outputGainDb.coerceIn(-24f, 6f).toDouble())
+        smoothWetMix = if (p.liveEnabled && !p.bypass) 1.0 else 0.0
+        smoothDrive = p.saturationDrive.coerceIn(0f, 1f).toDouble()
+        smoothCeiling = dbToLin(p.limiterCeilingDb.coerceIn(-6f, 0f).toDouble())
+        fftRing.fill(0f)
+        fftWriteIdx = 0
+        cachedSr = -1
+    }
+
+    /** Copies the latest 1024 mono samples in chronological order into [dest] (zero allocation). */
+    fun copyRecentFftWindowInto(dest: FloatArray): Int {
+        val take = min(dest.size, fftRingSize)
+        val start = (fftWriteIdx - take + fftRingSize) % fftRingSize
+        for (i in 0 until take) {
+            dest[i] = fftRing[(start + i) % fftRingSize]
+        }
+        return take
     }
 
     /** Estimated algorithmic chain latency in milliseconds (0-sample lookahead). */
     fun estimatedAlgorithmicLatencyMs(): Double = 0.0
 
+    private fun ensureCoeffs(p: LiveDspParams) {
+        if (p === cachedParams && sampleRate == cachedSr) return
+        val sr = sampleRate.toDouble()
+        smoothCoeff = 1.0 - exp(-1.0 / (0.008 * sr))
+        compAtk = exp(-1.0 / (0.008 * sr))
+        compRel = exp(-1.0 / (0.140 * sr))
+        limRel = exp(-1.0 / (0.060 * sr))
+
+        tgtInGain = dbToLin(p.inputGainDb.coerceIn(-18f, 12f).toDouble())
+        tgtOutGain = dbToLin(p.outputGainDb.coerceIn(-24f, 6f).toDouble())
+        tgtWet = if (p.liveEnabled && !p.bypass) 1.0 else 0.0
+        tgtDrive = p.saturationDrive.coerceIn(0f, 1f).toDouble()
+        tgtCompThreshDb = p.compThresholdDb.coerceIn(-36f, 0f).toDouble()
+        tgtCompSlope = (1.0 - 1.0 / p.compRatio.coerceIn(1f, 10f).toDouble()).coerceIn(0.0, 0.95)
+        tgtCeiling = dbToLin(p.limiterCeilingDb.coerceIn(-6f, 0f).toDouble())
+
+        lowBiquad.configureLowShelf(sr, 120.0, p.lowEqDb.coerceIn(-12f, 12f).toDouble())
+        midBiquad.configurePeaking(sr, 1200.0, 0.85, p.midEqDb.coerceIn(-12f, 12f).toDouble())
+        highBiquad.configureHighShelf(sr, 6000.0, p.highEqDb.coerceIn(-12f, 12f).toDouble())
+
+        cachedParams = p
+        cachedSr = sampleRate
+    }
+
     /**
      * Processes interleaved float PCM buffer in-place (`buffer[0..frames*channels-1]`).
-     * Supports mono (channels=1) or stereo (channels=2). Zero heap allocations on audio thread.
+     * Supports mono (channels=1) or stereo (channels=2).
+     * GUARANTEED zero heap allocations per call.
      */
     fun processInterleaved(buffer: FloatArray, frames: Int, channels: Int, publishTelemetry: Boolean = true) {
         if (frames <= 0 || channels <= 0) return
         val p = targetParams
-        val sr = sampleRate.toDouble()
-        val smoothCoeff = 1.0 - exp(-1.0 / (0.008 * sr)) // ~8 ms click-free smoothing
+        ensureCoeffs(p)
 
-        val tgtInGain = dbToLin(p.inputGainDb.coerceIn(-18f, 12f).toDouble())
-        val tgtOutGain = dbToLin(p.outputGainDb.coerceIn(-24f, 6f).toDouble())
-        val tgtWet = if (p.liveEnabled && !p.bypass) 1.0 else 0.0
-
-        val lowGain = dbToLin(p.lowEqDb.coerceIn(-12f, 12f).toDouble()) - 1.0
-        val midGain = dbToLin(p.midEqDb.coerceIn(-12f, 12f).toDouble()) - 1.0
-        val highGain = dbToLin(p.highEqDb.coerceIn(-12f, 12f).toDouble()) - 1.0
-
-        val lpAlpha = (1.0 - exp(-2.0 * PI * 140.0 / sr)).coerceIn(0.001, 0.9)
-        val hpAlpha = (1.0 - exp(-2.0 * PI * 5200.0 / sr)).coerceIn(0.001, 0.99)
-        val midAlpha = (1.0 - exp(-2.0 * PI * 1100.0 / sr)).coerceIn(0.001, 0.95)
-
-        val compThreshLin = dbToLin(p.compThresholdDb.coerceIn(-36f, 0f).toDouble())
-        val compSlope = (1.0 - 1.0 / p.compRatio.coerceIn(1f, 10f).toDouble()).coerceIn(0.0, 0.95)
-        val compAtk = exp(-1.0 / (0.008 * sr))
-        val compRel = exp(-1.0 / (0.140 * sr))
-
-        val drive = p.saturationDrive.coerceIn(0f, 1f).toDouble()
-        val ceiling = dbToLin(p.limiterCeilingDb.coerceIn(-6f, 0f).toDouble())
-        val limRel = exp(-1.0 / (0.060 * sr))
+        val eqActive = p.lowEqDb != 0f || p.midEqDb != 0f || p.highEqDb != 0f
+        val monoFold = p.monoFoldDown
+        val kneeWidthDb = 6.0
+        val halfKneeDb = kneeWidthDb * 0.5
 
         var peakL = 0.0
         var peakR = 0.0
         var sumSqL = 0.0
         var sumSqR = 0.0
         var sumCross = 0.0
-        var maxGr = 1.0
+        var worstCompGrDb = 0.0
+        var worstLimGr = 1.0
 
         val visStride = max(1, frames / visSize)
         var visIdx = 0
+
+        val writeSlot = telemetrySlots[activeSlotIdx xor 1]
+        val visL = writeSlot.waveformSamples
+        val visR = writeSlot.rightSamples
 
         for (f in 0 until frames) {
             smoothInGain += smoothCoeff * (tgtInGain - smoothInGain)
             smoothOutGain += smoothCoeff * (tgtOutGain - smoothOutGain)
             smoothWetMix += smoothCoeff * (tgtWet - smoothWetMix)
+            smoothDrive += smoothCoeff * (tgtDrive - smoothDrive)
+            smoothCeiling += smoothCoeff * (tgtCeiling - smoothCeiling)
 
             val idx = f * channels
-            val dryL = buffer[idx].toDouble()
-            val dryR = if (channels >= 2) buffer[idx + 1].toDouble() else dryL
+            val rawL = buffer[idx].toDouble()
+            val rawR = if (channels >= 2) buffer[idx + 1].toDouble() else rawL
+            val dryL = if (rawL.isFinite()) rawL else 0.0
+            val dryR = if (rawR.isFinite()) rawR else 0.0
 
             // 1) Input Gain
             var wL = dryL * smoothInGain
             var wR = dryR * smoothInGain
 
-            // 2) 3-Band EQ (Low shelf + Mid bell + High shelf crossover)
-            lpStateL += lpAlpha * (wL - lpStateL)
-            lpStateR += lpAlpha * (wR - lpStateR)
-            val lowL = lpStateL
-            val lowR = lpStateR
+            // 2) 3-Band RBJ Biquad EQ (exact flat unity when gains == 0 dB)
+            if (eqActive) {
+                wL = highBiquad.processL(midBiquad.processL(lowBiquad.processL(wL)))
+                wR = highBiquad.processR(midBiquad.processR(lowBiquad.processR(wR)))
+            }
 
-            hpStateL += hpAlpha * (wL - hpStateL)
-            hpStateR += hpAlpha * (wR - hpStateR)
-            val highL = wL - hpStateL
-            val highR = wR - hpStateR
+            // 3) Soft-knee stereo-linked Compressor (6 dB knee width)
+            val detLin = max(abs(wL), abs(wR))
+            val detDb = if (detLin > 1e-6) 20.0 * log10(detLin) else -96.0
+            compEnvDb = if (detDb > compEnvDb) {
+                compAtk * compEnvDb + (1.0 - compAtk) * detDb
+            } else {
+                compRel * compEnvDb + (1.0 - compRel) * detDb
+            }
+            val overDb = compEnvDb - tgtCompThreshDb
+            val grDb = when {
+                tgtCompSlope <= 0.0001 -> 0.0
+                overDb <= -halfKneeDb -> 0.0
+                overDb >= halfKneeDb -> -overDb * tgtCompSlope
+                else -> {
+                    val x = overDb + halfKneeDb
+                    -tgtCompSlope * (x * x) / (2.0 * kneeWidthDb)
+                }
+            }
+            if (grDb < worstCompGrDb) worstCompGrDb = grDb
+            val compLin = if (grDb < -0.001) dbToLin(grDb) else 1.0
+            wL *= compLin
+            wR *= compLin
 
-            midBpStateL += midAlpha * ((wL - lowL) - midBpStateL)
-            midBpStateR += midAlpha * ((wR - lowR) - midBpStateR)
-            val midL = midBpStateL - highL * 0.35
-            val midR = midBpStateR - highR * 0.35
-
-            wL += lowL * lowGain + midL * midGain + highL * highGain
-            wR += lowR * lowGain + midR * midGain + highR * highGain
-
-            // 3) Soft-knee stereo-linked Compressor
-            val det = max(abs(wL), abs(wR))
-            compEnv = if (det > compEnv) compAtk * compEnv + (1.0 - compAtk) * det else compRel * compEnv + (1.0 - compRel) * det
-            val compGain = if (compEnv > compThreshLin && compEnv > 1e-6) {
-                (compThreshLin / compEnv).pow(compSlope)
-            } else 1.0
-            if (compGain < maxGr) maxGr = compGain
-            wL *= compGain
-            wR *= compGain
-
-            // 4) Soft Tape Saturation (optional drive)
-            if (drive > 0.01) {
-                val k = 1.0 + drive * 3.5
+            // 4) Soft Tape Saturation (smoothed drive)
+            if (smoothDrive > 0.005) {
+                val k = 1.0 + smoothDrive * 3.5
                 val norm = tanh(k)
                 wL = tanh(wL * k) / norm
                 wR = tanh(wR * k) / norm
             }
 
-            // 5) Peak Limiter
-            val postDet = max(abs(wL), abs(wR))
-            val targetLim = if (postDet > ceiling && postDet > 1e-6) ceiling / postDet else 1.0
+            // 5) Output Gain & smooth click-free wet/dry mix BEFORE strict final limiter
+            var outL = dryL * (1.0 - smoothWetMix) + (wL * smoothOutGain) * smoothWetMix
+            var outR = dryR * (1.0 - smoothWetMix) + (wR * smoothOutGain) * smoothWetMix
+
+            // 6) Final protective Peak Limiter (strict ceiling enforced AFTER output gain)
+            val postDet = max(abs(outL), abs(outR))
+            val targetLim = if (postDet > smoothCeiling && postDet > 1e-6) smoothCeiling / postDet else 1.0
             limEnv = if (targetLim < limEnv) targetLim else limRel * limEnv + (1.0 - limRel) * targetLim
-            if (limEnv < maxGr) maxGr = limEnv
-            wL *= limEnv
-            wR *= limEnv
+            if (limEnv < worstLimGr) worstLimGr = limEnv
+            outL *= limEnv
+            outR *= limEnv
 
-            // 6) Output Gain & smooth click-free wet/dry mix
-            val outL = (dryL * (1.0 - smoothWetMix) + wL * smoothOutGain * smoothWetMix).coerceIn(-0.999, 0.999)
-            val outR = (dryR * (1.0 - smoothWetMix) + wR * smoothOutGain * smoothWetMix).coerceIn(-0.999, 0.999)
+            // Optional real mono fold-down preview
+            if (monoFold) {
+                val mono = 0.5 * (outL + outR)
+                outL = mono
+                outR = mono
+            }
 
-            buffer[idx] = outL.toFloat()
-            if (channels >= 2) buffer[idx + 1] = outR.toFloat()
+            val safeL = if (outL.isFinite()) outL.coerceIn(-1.0, 1.0) else 0.0
+            val safeR = if (outR.isFinite()) outR.coerceIn(-1.0, 1.0) else 0.0
 
-            // Guard telemetry stats
-            val al = abs(outL)
-            val ar = abs(outR)
+            buffer[idx] = safeL.toFloat()
+            if (channels >= 2) buffer[idx + 1] = safeR.toFloat()
+
+            // Feed decoupled FFT ring buffer (mono sum)
+            fftRing[fftWriteIdx] = (0.5 * (safeL + safeR)).toFloat()
+            fftWriteIdx = (fftWriteIdx + 1) % fftRingSize
+
+            // Telemetry stats
+            val al = abs(safeL)
+            val ar = abs(safeR)
             if (al > peakL) peakL = al
             if (ar > peakR) peakR = ar
-            sumSqL += outL * outL
-            sumSqR += outR * outR
-            sumCross += outL * outR
+            sumSqL += safeL * safeL
+            sumSqR += safeR * safeR
+            sumCross += safeL * safeR
 
             if (publishTelemetry && f % visStride == 0 && visIdx < visSize) {
-                visL[visIdx] = outL.toFloat()
-                visR[visIdx] = outR.toFloat()
+                visL[visIdx] = safeL.toFloat()
+                visR[visIdx] = safeR.toFloat()
                 visIdx++
             }
         }
 
-        lastGainReductionDb = (20.0 * kotlin.math.log10(max(1e-4, maxGr))).toFloat()
+        // Smooth meter ballistics
+        val limGrDb = 20.0 * log10(max(1e-4, worstLimGr))
+        smoothedCompGrDb = if (worstCompGrDb < smoothedCompGrDb) worstCompGrDb else smoothedCompGrDb * 0.85 + worstCompGrDb * 0.15
+        smoothedLimGrDb = if (limGrDb < smoothedLimGrDb) limGrDb else smoothedLimGrDb * 0.85 + limGrDb * 0.15
+
         if (publishTelemetry) {
             val invN = 1.0 / frames
             val rmsL = sqrt(sumSqL * invN)
             val rmsR = sqrt(sumSqR * invN)
             val denom = sqrt(sumSqL * sumSqR)
             val corr = if (denom > 1e-9) (sumCross / denom).coerceIn(-1.0, 1.0).toFloat() else 1f
-            latestTelemetry = LiveAudioTelemetry(
-                peakL = peakL.toFloat(),
-                peakR = peakR.toFloat(),
-                rmsL = rmsL.toFloat(),
-                rmsR = rmsR.toFloat(),
-                correlation = corr,
-                gainReductionDb = lastGainReductionDb,
-                waveformSamples = visL.copyOf(visIdx),
-                rightSamples = visR.copyOf(visIdx)
-            )
+            writeSlot.peakL = peakL.toFloat()
+            writeSlot.peakR = peakR.toFloat()
+            writeSlot.rmsL = rmsL.toFloat()
+            writeSlot.rmsR = rmsR.toFloat()
+            writeSlot.correlation = corr
+            writeSlot.compGrDb = smoothedCompGrDb.toFloat()
+            writeSlot.limiterGrDb = smoothedLimGrDb.toFloat()
+            writeSlot.gainReductionDb = min(smoothedCompGrDb, smoothedLimGrDb).toFloat()
+            writeSlot.sampleRate = sampleRate
+            writeSlot.sampleCount = visIdx
+            writeSlot.sequence = ++telemetrySeq
+            activeSlotIdx = activeSlotIdx xor 1
+            latestTelemetry = writeSlot
         }
     }
 
     private fun dbToLin(db: Double): Double = 10.0.pow(db / 20.0)
+
+    /** Zero-allocation stereo Direct Form II Transposed RBJ biquad filter. */
+    private class StereoBiquad {
+        private var b0 = 1.0
+        private var b1 = 0.0
+        private var b2 = 0.0
+        private var a1 = 0.0
+        private var a2 = 0.0
+        private var z1L = 0.0
+        private var z2L = 0.0
+        private var z1R = 0.0
+        private var z2R = 0.0
+
+        fun reset() {
+            z1L = 0.0; z2L = 0.0; z1R = 0.0; z2R = 0.0
+        }
+
+        private fun setUnity() {
+            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        }
+
+        fun configureLowShelf(sr: Double, freqHz: Double, gainDb: Double, slope: Double = 0.9) {
+            if (abs(gainDb) < 0.01) { setUnity(); return }
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * (freqHz / sr).coerceIn(0.0005, 0.45)
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+            val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+            b0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
+            b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
+            b2 = (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0
+            a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) / a0
+            a2 = ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0
+        }
+
+        fun configureHighShelf(sr: Double, freqHz: Double, gainDb: Double, slope: Double = 0.9) {
+            if (abs(gainDb) < 0.01) { setUnity(); return }
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * (freqHz / sr).coerceIn(0.0005, 0.45)
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+            val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+            b0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
+            b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) / a0
+            b2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0
+            a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
+            a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0
+        }
+
+        fun configurePeaking(sr: Double, freqHz: Double, q: Double, gainDb: Double) {
+            if (abs(gainDb) < 0.01) { setUnity(); return }
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * (freqHz / sr).coerceIn(0.0005, 0.45)
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+            val a0 = 1.0 + alpha / a
+            b0 = (1.0 + alpha * a) / a0
+            b1 = (-2.0 * cosW0) / a0
+            b2 = (1.0 - alpha * a) / a0
+            a1 = (-2.0 * cosW0) / a0
+            a2 = (1.0 - alpha / a) / a0
+        }
+
+        fun processL(x: Double): Double {
+            val y = b0 * x + z1L
+            z1L = b1 * x - a1 * y + z2L
+            z2L = b2 * x - a2 * y
+            return y
+        }
+
+        fun processR(x: Double): Double {
+            val y = b0 * x + z1R
+            z1R = b1 * x - a1 * y + z2R
+            z2R = b2 * x - a2 * y
+            return y
+        }
+    }
 }

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +21,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
+import com.example.core.ai.SmartAutoEngine
+import com.example.core.ai.SmartAutoPriority
 import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.MasteringPlatformTarget
@@ -281,6 +284,65 @@ fun AnalyzeScreen(
                                         modifier = Modifier.size(16.dp).padding(top = 2.dp)
                                     )
                                     Text(issue, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Offline conflict-resolving Smart Auto Recommendation (read-only / opt-in)
+                item {
+                    val rec = remember(analysis, track?.id) {
+                        SmartAutoEngine.analyzeAndRecommend(analysis, track)
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .testTag("smart_auto_recommendation_card"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("SMART AUTO (OFFLINE · READ-ONLY)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("${rec.confidencePercent}% · ${rec.signalProfile}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(rec.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                "Safe preset: ${rec.suggestedPresetId} · Target: ${"%.0f".format(rec.suggestedTargetLufs)} LUFS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NominalGreen
+                            )
+                            rec.rankedActions.forEach { action ->
+                                val badgeColor = when (action.priority) {
+                                    SmartAutoPriority.CRITICAL -> MaterialTheme.colorScheme.error
+                                    SmartAutoPriority.HIGH -> PeakAmber
+                                    SmartAutoPriority.NORMAL -> MaterialTheme.colorScheme.primary
+                                    SmartAutoPriority.INFO -> NominalGreen
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(badgeColor.copy(alpha = 0.14f))
+                                            .border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(action.priority.name, style = MaterialTheme.typography.labelSmall, color = badgeColor)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(action.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("${action.moduleHint} — ${action.reason}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         }

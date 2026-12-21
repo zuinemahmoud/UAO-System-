@@ -1,7 +1,15 @@
 package com.example.core.playback
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
+import com.example.core.live.LiveAudioPlayer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,18 +31,125 @@ data class PlaybackState(
 )
 
 /**
- * Upgraded non-destructive A/B/C comparative audio player backed by Android MediaPlayer.
- * Supports:
- * - Instant position-preserving switching between A / B / C
- * - Optional loudness-matched gain compensation (dB → linear volume)
- * - Loop mode & playback speed (0.75× / 1.0× / 1.25×)
- * - Mono fold-down volume check cue
+ * Unified non-destructive A/B/C comparative audio player (V4.3):
+ * - Coordinates mutual exclusion with [LiveAudioPlayer] (never plays two tracks simultaneously!).
+ * - Uses non-blocking `prepareAsync()` to eliminate main-thread ANRs.
+ * - Integrates Android [AudioManager] Audio Focus (loss/duck/gain) and
+ *   [AudioManager.ACTION_AUDIO_BECOMING_NOISY] auto-pause on headphone/Bluetooth unplug.
+ * - Preserves instant position-matched A/B/C switching, loudness gain comp, loop & speed.
  */
-class AbAudioPlayer {
+class AbAudioPlayer(private val context: Context? = null) {
 
     private var player: MediaPlayer? = null
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    private val audioManager: AudioManager? =
+        context?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    private var noisyReceiverRegistered = false
+    private var resumeAfterTransientLoss = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                pauseForInterruption()
+            }
+        }
+    }
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeAfterTransientLoss = false
+                pauseForInterruption()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                resumeAfterTransientLoss = _state.value.isPlaying
+                pauseForInterruption()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                player?.let { runCatching { it.setVolume(0.25f, 0.25f) } }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                player?.let { mp ->
+                    applyGainAndSpeed(mp, _state.value.gainCompensationDb, _state.value.playbackSpeed)
+                    if (resumeAfterTransientLoss) {
+                        resumeAfterTransientLoss = false
+                        runCatching {
+                            mp.start()
+                            _state.value = _state.value.copy(isPlaying = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestFocus(): Boolean {
+        val am = audioManager ?: return true
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+            focusRequest = req
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(focusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+            focusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { am.abandonAudioFocus(focusChangeListener) }
+        }
+    }
+
+    private fun registerNoisyReceiver() {
+        val ctx = context?.applicationContext ?: return
+        if (!noisyReceiverRegistered) {
+            runCatching {
+                ctx.registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                noisyReceiverRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        val ctx = context?.applicationContext ?: return
+        if (noisyReceiverRegistered) {
+            runCatching { ctx.unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+    }
+
+    private fun pauseForInterruption() {
+        val mp = player
+        if (mp != null) {
+            runCatching {
+                if (mp.isPlaying) {
+                    mp.pause()
+                    _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+                }
+            }
+        }
+        // Also pause LIVE player if active during interruption
+        if (LiveAudioPlayer.status.value.isPlaying) {
+            LiveAudioPlayer.togglePause()
+        }
+    }
 
     fun play(
         filePath: String,
@@ -48,12 +163,35 @@ class AbAudioPlayer {
             _state.value = _state.value.copy(error = "Audio file not found: ${file.name}")
             return
         }
+        // Mutual exclusion: never overlap AbAudioPlayer and LiveAudioPlayer!
+        LiveAudioPlayer.stop()
+        if (!requestFocus()) {
+            _state.value = _state.value.copy(isPlaying = false, error = "Audio focus denied by system")
+            return
+        }
+        registerNoisyReceiver()
+
         val currentLoop = _state.value.isLooping
         val currentSpeed = _state.value.playbackSpeed
         val currentMono = _state.value.monoPreview
         try {
             releasePlayer()
-            val mp = MediaPlayer().apply {
+            val mp = MediaPlayer()
+            player = mp
+            _state.value = PlaybackState(
+                isPlaying = false,
+                activeSlot = slot,
+                activePath = filePath,
+                activeLabel = label,
+                positionMs = seekToMs,
+                durationMs = 0,
+                playbackSpeed = currentSpeed,
+                isLooping = currentLoop,
+                monoPreview = currentMono,
+                gainCompensationDb = gainDb,
+                error = null
+            )
+            mp.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -62,28 +200,31 @@ class AbAudioPlayer {
                 )
                 setDataSource(file.absolutePath)
                 isLooping = currentLoop
-                prepare()
-                applyGainAndSpeed(this, gainDb, currentSpeed)
-                if (seekToMs in 1 until duration) seekTo(seekToMs)
-                setOnCompletionListener {
-                    if (!isLooping) _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
+                setOnPreparedListener { ready ->
+                    if (player !== ready) return@setOnPreparedListener
+                    applyGainAndSpeed(ready, gainDb, currentSpeed)
+                    if (seekToMs in 1 until ready.duration) ready.seekTo(seekToMs)
+                    ready.start()
+                    _state.value = _state.value.copy(
+                        isPlaying = true,
+                        durationMs = ready.duration.coerceAtLeast(0),
+                        error = null
+                    )
                 }
-                start()
+                setOnErrorListener { errMp, what, extra ->
+                    if (player === errMp) {
+                        _state.value = _state.value.copy(isPlaying = false, error = "MediaPlayer error ($what/$extra)")
+                    }
+                    true
+                }
+                setOnCompletionListener {
+                    if (!isLooping && player === mp) {
+                        _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
+                        abandonFocus()
+                    }
+                }
+                prepareAsync()
             }
-            player = mp
-            _state.value = PlaybackState(
-                isPlaying = true,
-                activeSlot = slot,
-                activePath = filePath,
-                activeLabel = label,
-                positionMs = seekToMs,
-                durationMs = mp.duration.coerceAtLeast(0),
-                playbackSpeed = currentSpeed,
-                isLooping = currentLoop,
-                monoPreview = currentMono,
-                gainCompensationDb = gainDb,
-                error = null
-            )
         } catch (e: Exception) {
             _state.value = _state.value.copy(isPlaying = false, error = e.message ?: "Playback failed")
         }
@@ -91,19 +232,11 @@ class AbAudioPlayer {
 
     private fun applyGainAndSpeed(mp: MediaPlayer, gainDb: Float, speed: Float) {
         val linear = 10.0.pow(gainDb.coerceIn(-24f, 0f) / 20.0).toFloat().coerceIn(0.05f, 1f)
-        mp.setVolume(linear, linear)
-        try {
-            mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
-        } catch (_: Exception) {
-        }
+        runCatching { mp.setVolume(linear, linear) }
+        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f)) }
     }
 
-    fun switchSlot(
-        slot: String,
-        path: String,
-        label: String,
-        gainDb: Float = 0f
-    ) {
+    fun switchSlot(slot: String, path: String, label: String, gainDb: Float = 0f) {
         val pos = currentPositionMs()
         play(path, label, slot = slot, seekToMs = pos, gainDb = gainDb)
     }
@@ -120,8 +253,14 @@ class AbAudioPlayer {
 
     fun toggleLoop() {
         val next = !_state.value.isLooping
-        try { player?.isLooping = next } catch (_: Exception) {}
+        runCatching { player?.isLooping = next }
         _state.value = _state.value.copy(isLooping = next)
+    }
+
+    fun toggleMonoPreview() {
+        val next = !_state.value.monoPreview
+        _state.value = _state.value.copy(monoPreview = next)
+        LiveAudioPlayer.updateParams(LiveAudioPlayer.dspChain.getParams().copy(monoFoldDown = next))
     }
 
     fun cycleSpeed() {
@@ -136,55 +275,57 @@ class AbAudioPlayer {
 
     fun togglePause() {
         val mp = player ?: return
-        try {
+        runCatching {
             if (mp.isPlaying) {
                 mp.pause()
                 _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
             } else {
-                mp.start()
-                _state.value = _state.value.copy(isPlaying = true, positionMs = mp.currentPosition)
+                if (requestFocus()) {
+                    LiveAudioPlayer.stop()
+                    mp.start()
+                    _state.value = _state.value.copy(isPlaying = true, positionMs = mp.currentPosition)
+                }
             }
-        } catch (_: Exception) {
         }
     }
 
     fun seekTo(ms: Int) {
         val mp = player ?: return
-        try {
+        runCatching {
             val safe = ms.coerceIn(0, mp.duration.coerceAtLeast(0))
             mp.seekTo(safe)
             _state.value = _state.value.copy(positionMs = safe)
-        } catch (_: Exception) {
         }
     }
 
-    fun currentPositionMs(): Int = try {
+    fun currentPositionMs(): Int = runCatching {
         player?.currentPosition ?: _state.value.positionMs
-    } catch (_: Exception) {
-        _state.value.positionMs
-    }
+    }.getOrDefault(_state.value.positionMs)
 
     fun refreshPosition() {
         val mp = player ?: return
-        try {
+        runCatching {
             if (mp.isPlaying) {
                 _state.value = _state.value.copy(
                     positionMs = mp.currentPosition.coerceAtLeast(0),
                     durationMs = mp.duration.coerceAtLeast(0)
                 )
             }
-        } catch (_: Exception) {
         }
     }
 
     fun stop() {
+        resumeAfterTransientLoss = false
         releasePlayer()
+        abandonFocus()
+        unregisterNoisyReceiver()
         _state.value = PlaybackState()
     }
 
     private fun releasePlayer() {
-        try { player?.stop() } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
+        val old = player
         player = null
+        runCatching { old?.stop() }
+        runCatching { old?.release() }
     }
 }

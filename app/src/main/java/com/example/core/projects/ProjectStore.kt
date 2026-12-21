@@ -165,8 +165,17 @@ object ProjectStore {
     private fun preserveCorruptCopy(target: File): File? {
         if (!target.exists() || target.length() <= 0L) return null
         return try {
+            val dir = target.parentFile ?: return null
+            val targetHash = PathSecurity.sha256(target)
+            // Avoid duplicating identical .corrupt.bak files on repeated reads/saves
+            val existing = dir.listFiles { f ->
+                f.isFile && f.name.startsWith("${FILE_NAME}.") && f.name.endsWith(".corrupt.bak")
+            }?.firstOrNull { f ->
+                f.length() == target.length() && runCatching { PathSecurity.sha256(f) == targetHash }.getOrDefault(false)
+            }
+            if (existing != null) return existing
             val bak = PathSecurity.uniqueNonOverwritingFile(
-                target.parentFile ?: return null,
+                dir,
                 "${FILE_NAME}.${System.currentTimeMillis()}.corrupt.bak"
             )
             target.copyTo(bak, overwrite = false)

@@ -134,7 +134,9 @@ object BasicPitchEngine {
 
     /**
      * Reads a WAV file in constant RAM chunks and returns mono float32 audio at 22,050 Hz.
-     * Uses a simple anti-aliasing pre-averaging box filter when downsampling to reduce aliasing.
+     * Applies a cascaded 4th-order Butterworth low-pass anti-aliasing filter (-24 dB/oct)
+     * clocked on EVERY source sample BEFORE decimation/resampling to prevent aliasing
+     * while preserving musical harmonics below ~9 kHz.
      */
     fun decodeWavToMono22k(
         wavFile: File,
@@ -149,69 +151,107 @@ object BasicPitchEngine {
         val outLen = ceil(maxSrcFrames / ratio).toInt().coerceAtLeast(1)
         val out = FloatArray(outLen)
 
+        val useAa = ratio > 1.03
+        // 4th-order Butterworth LPF (two cascaded biquad sections, Q1 = 0.5412, Q2 = 1.3066)
+        // Cutoff at 0.43 * TARGET_SAMPLE_RATE (~9,481 Hz) strictly below 11,025 Hz Nyquist.
+        val fc = (TARGET_SAMPLE_RATE * 0.43).coerceAtMost(srcSr * 0.45)
+        val s1 = if (useAa) BiquadLp(srcSr, fc, 0.5411961) else null
+        val s2 = if (useAa) BiquadLp(srcSr, fc, 1.3065630) else null
+
         val winSize = 2048
         val rawBuf = ByteArray(winSize * header.blockAlign)
         val sampleBuf = DoubleArray(winSize * ch)
-        var winStart = -1L
-        var winCount = 0
+
+        var srcFrameIdx = 0L
+        var filteredPrev = 0.0
+        var filteredCurr = 0.0
+        var filteredCurrIdx = -1L
+        var outIdx = 0
 
         RandomAccessFile(wavFile, "r").use { raf ->
-            // Gentle 1-pole low-pass anti-aliasing filter when downsampling (cutoff ~0.43 * target Nyquist)
-            val useAa = ratio > 1.05
-            val alpha = if (useAa) {
-                val fc = TARGET_SAMPLE_RATE * 0.43
-                val rc = 1.0 / (2.0 * kotlin.math.PI * fc)
-                val dt = 1.0 / srcSr
-                dt / (rc + dt)
-            } else 1.0
-            var aaState = 0.0
-            var lastFilteredFrame = -1L
-
-            for (i in 0 until outLen) {
-                if (i % 4096 == 0 && isCancelled()) {
+            while (srcFrameIdx < maxSrcFrames && outIdx < outLen) {
+                if (isCancelled()) {
                     throw InterruptedException("Resampling cancelled")
                 }
-                val srcPos = i * ratio
-                val idx0 = floor(srcPos).toLong().coerceIn(0L, maxSrcFrames - 1L)
-                val idx1 = (idx0 + 1L).coerceAtMost(maxSrcFrames - 1L)
-                val frac = (srcPos - idx0).toFloat()
+                val take = min(winSize.toLong(), maxSrcFrames - srcFrameIdx).toInt()
+                val got = AudioEditorEngine.decodeFrameChunk(raf, header, srcFrameIdx, take, rawBuf, sampleBuf)
+                if (got <= 0) break
 
-                if (winStart < 0L || idx0 < winStart || idx1 >= winStart + winCount) {
-                    val fetchStart = idx0.coerceAtLeast(0L)
-                    val fetchLen = min(winSize.toLong(), maxSrcFrames - fetchStart).toInt()
-                    winCount = AudioEditorEngine.decodeFrameChunk(raf, header, fetchStart, fetchLen, rawBuf, sampleBuf)
-                    winStart = fetchStart
-                }
-                if (winCount <= 0) break
-
-                val r0 = (idx0 - winStart).toInt().coerceIn(0, winCount - 1)
-                val r1 = (idx1 - winStart).toInt().coerceIn(0, winCount - 1)
-                var m0 = 0.0
-                var m1 = 0.0
-                for (c in 0 until ch) {
-                    m0 += sampleBuf[r0 * ch + c]
-                    m1 += sampleBuf[r1 * ch + c]
-                }
-                val raw0 = m0 / ch
-                val raw1 = m1 / ch
-                val interp = raw0 + (raw1 - raw0) * frac
-                out[i] = if (useAa) {
-                    if (idx0 > lastFilteredFrame) {
-                        aaState += alpha * (interp - aaState)
-                        lastFilteredFrame = idx0
+                for (r in 0 until got) {
+                    val absSrc = srcFrameIdx + r
+                    var monoSum = 0.0
+                    val base = r * ch
+                    for (c in 0 until ch) {
+                        val s = sampleBuf[base + c]
+                        if (s.isFinite()) monoSum += s
                     }
-                    aaState.toFloat()
-                } else {
-                    interp.toFloat()
+                    val monoRaw = monoSum / ch
+                    val filtered = if (useAa && s1 != null && s2 != null) {
+                        val y = s2.process(s1.process(monoRaw))
+                        if (y.isFinite()) y else 0.0
+                    } else {
+                        monoRaw
+                    }
+                    filteredPrev = if (filteredCurrIdx >= 0L) filteredCurr else filtered
+                    filteredCurr = filtered
+                    filteredCurrIdx = absSrc
+
+                    // Emit all output samples whose source position falls in [absSrc - 1, absSrc]
+                    while (outIdx < outLen) {
+                        val srcPos = outIdx * ratio
+                        if (srcPos > absSrc.toDouble()) break
+                        val frac = if (absSrc > 0L) (srcPos - (absSrc - 1L)).coerceIn(0.0, 1.0) else 1.0
+                        val interp = filteredPrev + (filteredCurr - filteredPrev) * frac
+                        out[outIdx] = if (interp.isFinite()) interp.toFloat().coerceIn(-1f, 1f) else 0f
+                        outIdx++
+                    }
                 }
+                srcFrameIdx += got
+            }
+            // Pad any trailing sample caused by floating-point ceiling
+            while (outIdx < outLen) {
+                out[outIdx] = if (filteredCurr.isFinite()) filteredCurr.toFloat().coerceIn(-1f, 1f) else 0f
+                outIdx++
             }
         }
         return out
     }
 
+    /** Direct Form II Transposed low-pass biquad used for full-rate anti-aliasing prior to decimation. */
+    private class BiquadLp(sampleRate: Double, cutoffHz: Double, q: Double) {
+        private val b0: Double
+        private val b1: Double
+        private val b2: Double
+        private val a1: Double
+        private val a2: Double
+        private var z1 = 0.0
+        private var z2 = 0.0
+
+        init {
+            val w0 = 2.0 * kotlin.math.PI * (cutoffHz / sampleRate).coerceIn(0.0005, 0.48)
+            val cosW0 = kotlin.math.cos(w0)
+            val sinW0 = kotlin.math.sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+            val a0 = 1.0 + alpha
+            b0 = ((1.0 - cosW0) * 0.5) / a0
+            b1 = (1.0 - cosW0) / a0
+            b2 = b0
+            a1 = (-2.0 * cosW0) / a0
+            a2 = (1.0 - alpha) / a0
+        }
+
+        fun process(x: Double): Double {
+            val y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+    }
+
     /**
      * Runs real LiteRT inference on [wavFile] using the verified local [modelFile].
-     * Always releases LiteRT buffers and model handles cleanly in `finally` AND via [ModelOrchestrator].
+     * Uses a dedicated [inferenceLock] so a concurrent [ModelOrchestrator.unloadCurrent]
+     * can NEVER close native LiteRT buffers mid-inference (defers release safely until exit).
      * Note: diagnostic logs record technical metrics only — never personal audio data.
      */
     fun transcribeWav(
@@ -247,33 +287,48 @@ object BasicPitchEngine {
         var outputShapes: List<Int> = emptyList()
         var inferenceMs = 0L
 
-        val releaseResources = {
-            inputBuffers.forEach { runCatching { it.close() } }
-            outputBuffers.forEach { runCatching { it.close() } }
-            runCatching { model?.close() }
-            runCatching { env?.close() }
-            Unit
+        val inferenceLock = Any()
+        val unloadRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val released = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val closeNativeNow = {
+            if (released.compareAndSet(false, true)) {
+                inputBuffers.forEach { runCatching { it.close() } }
+                outputBuffers.forEach { runCatching { it.close() } }
+                runCatching { model?.close() }
+                runCatching { env?.close() }
+            }
         }
-        ModelOrchestrator.registerReleaser("basic_pitch_litert", releaseResources)
+
+        // If called from another thread while model.run() is active, request cooperative stop
+        // and let `finally` release native memory safely under inferenceLock.
+        ModelOrchestrator.registerReleaser("basic_pitch_litert") {
+            unloadRequested.set(true)
+            synchronized(inferenceLock) {
+                closeNativeNow()
+            }
+        }
 
         try {
-            env = Environment.create()
-            model = try {
-                if (preferGpu) {
-                    backendUsed = "GPU"
-                    CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.GPU), env)
-                } else {
+            synchronized(inferenceLock) {
+                env = Environment.create()
+                model = try {
+                    if (preferGpu) {
+                        backendUsed = "GPU"
+                        CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.GPU), env)
+                    } else {
+                        CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.CPU), env)
+                    }
+                } catch (_: Throwable) {
+                    backendUsed = "CPU (fallback)"
                     CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.CPU), env)
                 }
-            } catch (_: Throwable) {
-                backendUsed = "CPU (fallback)"
-                CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.CPU), env)
-            }
 
-            inputBuffers = model.createInputBuffers()
-            outputBuffers = model.createOutputBuffers()
-            require(inputBuffers.isNotEmpty() && outputBuffers.size >= 2) {
-                "Unexpected Basic Pitch LiteRT tensor layout (in=${inputBuffers.size}, out=${outputBuffers.size})"
+                inputBuffers = model!!.createInputBuffers()
+                outputBuffers = model!!.createOutputBuffers()
+                require(inputBuffers.isNotEmpty() && outputBuffers.size >= 2) {
+                    "Unexpected Basic Pitch LiteRT tensor layout (in=${inputBuffers.size}, out=${outputBuffers.size})"
+                }
             }
 
             val winBuf = FloatArray(INPUT_SAMPLES)
@@ -285,8 +340,8 @@ object BasicPitchEngine {
 
             val inferStartNs = System.nanoTime()
             while (sampleOffset < mono.size || windowIdx == 0) {
-                if (isCancelled()) {
-                    throw InterruptedException("Basic Pitch transcription cancelled")
+                if (isCancelled() || unloadRequested.get()) {
+                    throw InterruptedException("Basic Pitch transcription cancelled/unloaded")
                 }
                 val copyLen = min(INPUT_SAMPLES, max(0, mono.size - sampleOffset))
                 java.util.Arrays.fill(winBuf, 0f)
@@ -294,10 +349,15 @@ object BasicPitchEngine {
                     System.arraycopy(mono, sampleOffset, winBuf, 0, copyLen)
                 }
 
-                inputBuffers[0].writeFloat(winBuf)
-                model.run(inputBuffers, outputBuffers)
+                val rawOutputs = synchronized(inferenceLock) {
+                    if (released.get() || unloadRequested.get()) {
+                        throw InterruptedException("Basic Pitch unloaded before inference step")
+                    }
+                    inputBuffers[0].writeFloat(winBuf)
+                    model!!.run(inputBuffers, outputBuffers)
+                    outputBuffers.map { it.readFloat() }
+                }
 
-                val rawOutputs = outputBuffers.map { it.readFloat() }
                 if (resolvedMapping == null) {
                     outputShapes = rawOutputs.map { it.size }
                     resolvedMapping = resolveOutputContract(outputShapes)
@@ -321,8 +381,10 @@ object BasicPitchEngine {
             }
             inferenceMs = (System.nanoTime() - inferStartNs) / 1_000_000L
         } finally {
-            releaseResources()
             ModelOrchestrator.unregisterReleaser("basic_pitch_litert")
+            synchronized(inferenceLock) {
+                closeNativeNow()
+            }
         }
 
         val notes = decodeAndStitchWindows(

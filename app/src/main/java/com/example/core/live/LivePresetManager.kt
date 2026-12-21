@@ -19,9 +19,21 @@ data class LivePreset(
     val params: LiveDspParams = LiveDspParams()
 )
 
+sealed class LivePresetLoadResult {
+    data class Empty(val presets: List<LivePreset>) : LivePresetLoadResult()
+    data class Loaded(val presets: List<LivePreset>) : LivePresetLoadResult()
+    data class Corrupted(
+        val reason: String,
+        val backupFile: File?,
+        val fallbackPresets: List<LivePreset>
+    ) : LivePresetLoadResult()
+}
+
 /**
  * Versioned LIVE Preset Manager backed by AndroidX [AtomicFile].
- * Supports CRUD, duplicate, favorites, categories, JSON import/export, and schema migration.
+ * - Never silently swallows corrupted JSON: preserves raw bytes in a deduplicated `.corrupt.bak`
+ *   and refuses blind overwrites until explicitly confirmed.
+ * - Supports CRUD, duplicate, favorites, categories, and JSON import/export.
  */
 object LivePresetManager {
 
@@ -80,27 +92,64 @@ object LivePresetManager {
         )
     )
 
-    fun loadAll(dir: File): List<LivePreset> {
+    fun loadAllDetailed(dir: File): LivePresetLoadResult {
         val target = File(dir, FILE_NAME)
         val backup = File("${target.absolutePath}.bak")
-        if (!target.exists() && !backup.exists()) return BUILT_IN_PRESETS
-        return try {
+        if (!target.exists() && !backup.exists()) {
+            return LivePresetLoadResult.Empty(BUILT_IN_PRESETS)
+        }
+        val text = try {
             val bytes = AtomicFile(target).readFully()
-            if (bytes.isEmpty()) return BUILT_IN_PRESETS
-            val custom = parsePresetsJson(String(bytes, Charsets.UTF_8))
-            BUILT_IN_PRESETS + custom.filter { c -> BUILT_IN_PRESETS.none { it.id == c.id } }
-        } catch (_: IOException) {
-            BUILT_IN_PRESETS
-        } catch (_: Exception) {
-            BUILT_IN_PRESETS
+            if (bytes.isEmpty()) {
+                return LivePresetLoadResult.Corrupted(
+                    reason = "LIVE presets file is empty (0 bytes)",
+                    backupFile = preserveCorruptCopy(target),
+                    fallbackPresets = BUILT_IN_PRESETS
+                )
+            }
+            String(bytes, Charsets.UTF_8)
+        } catch (e: IOException) {
+            return LivePresetLoadResult.Corrupted(
+                reason = "Read error: ${e.message ?: "IO failure"}",
+                backupFile = preserveCorruptCopy(target),
+                fallbackPresets = BUILT_IN_PRESETS
+            )
+        }
+
+        return try {
+            val custom = parsePresetsJson(text)
+            LivePresetLoadResult.Loaded(
+                BUILT_IN_PRESETS + custom.filter { c -> BUILT_IN_PRESETS.none { it.id == c.id } }
+            )
+        } catch (e: Exception) {
+            LivePresetLoadResult.Corrupted(
+                reason = "Corrupted JSON: ${e.message ?: "Parse error"}",
+                backupFile = preserveCorruptCopy(target),
+                fallbackPresets = BUILT_IN_PRESETS
+            )
         }
     }
 
-    fun saveCustom(dir: File, presets: List<LivePreset>) {
+    fun loadAll(dir: File): List<LivePreset> = when (val res = loadAllDetailed(dir)) {
+        is LivePresetLoadResult.Loaded -> res.presets
+        is LivePresetLoadResult.Empty -> res.presets
+        is LivePresetLoadResult.Corrupted -> res.fallbackPresets
+    }
+
+    fun saveCustom(dir: File, presets: List<LivePreset>, allowOverwriteCorrupt: Boolean = false) {
         dir.mkdirs()
+        val target = File(dir, FILE_NAME)
+        if (!allowOverwriteCorrupt && target.exists()) {
+            val status = loadAllDetailed(dir)
+            if (status is LivePresetLoadResult.Corrupted) {
+                throw IllegalStateException(
+                    "Refusing to overwrite corrupted LIVE presets file (${status.reason}). " +
+                        "Backup saved to: ${status.backupFile?.name ?: "none"}"
+                )
+            }
+        }
         val onlyCustom = presets.filter { p -> BUILT_IN_PRESETS.none { it.id == p.id } }
         val payload = exportToJson(onlyCustom).toByteArray(Charsets.UTF_8)
-        val target = File(dir, FILE_NAME)
         val atomic = AtomicFile(target)
         val fos = atomic.startWrite()
         try {
@@ -111,6 +160,28 @@ object LivePresetManager {
         } catch (e: Exception) {
             atomic.failWrite(fos)
             throw e
+        }
+    }
+
+    private fun preserveCorruptCopy(target: File): File? {
+        if (!target.exists() || target.length() <= 0L) return null
+        return try {
+            val dir = target.parentFile ?: return null
+            val targetHash = PathSecurity.sha256(target)
+            val existing = dir.listFiles { f ->
+                f.isFile && f.name.startsWith("${FILE_NAME}.") && f.name.endsWith(".corrupt.bak")
+            }?.firstOrNull { f ->
+                f.length() == target.length() && runCatching { PathSecurity.sha256(f) == targetHash }.getOrDefault(false)
+            }
+            if (existing != null) return existing
+            val bak = PathSecurity.uniqueNonOverwritingFile(
+                dir,
+                "${FILE_NAME}.${System.currentTimeMillis()}.corrupt.bak"
+            )
+            target.copyTo(bak, overwrite = false)
+            bak
+        } catch (_: Exception) {
+            null
         }
     }
 

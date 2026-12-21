@@ -19,12 +19,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.models.AudioTrackItem
+import com.example.core.projects.ProjectLoadResult
 import com.example.core.projects.ProjectStore
 import com.example.core.projects.UaoProject
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.theme.NominalGreen
+import com.example.ui.theme.PeakAmber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,8 +42,12 @@ fun ProjectManagerScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var projects by remember { mutableStateOf(ProjectStore.loadAll(storage.projectsDir)) }
+    val scope = rememberCoroutineScope()
+    var projects by remember { mutableStateOf<List<UaoProject>>(emptyList()) }
+    var corruptState by remember { mutableStateOf<ProjectLoadResult.Corrupted?>(null) }
+    var loading by remember { mutableStateOf(true) }
     var showCreate by remember { mutableStateOf(false) }
+    var confirmResetCorrupt by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<UaoProject?>(null) }
     var newTitle by remember { mutableStateOf("") }
     var newArtist by remember { mutableStateOf("") }
@@ -47,9 +56,38 @@ fun ProjectManagerScreen(
     var newBpm by remember { mutableStateOf("120") }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
-    fun persist(next: List<UaoProject>) {
-        projects = next.sortedByDescending { it.updatedAt }
-        ProjectStore.saveAll(storage.projectsDir, projects)
+    LaunchedEffect(storage.projectsDir) {
+        loading = true
+        when (val res = withContext(Dispatchers.IO) { ProjectStore.loadAllDetailed(storage.projectsDir) }) {
+            is ProjectLoadResult.Loaded -> {
+                projects = res.projects
+                corruptState = null
+            }
+            is ProjectLoadResult.Empty -> {
+                projects = emptyList()
+                corruptState = null
+            }
+            is ProjectLoadResult.Corrupted -> {
+                projects = emptyList()
+                corruptState = res
+            }
+        }
+        loading = false
+    }
+
+    fun persist(next: List<UaoProject>, allowOverwriteCorrupt: Boolean = false) {
+        val sorted = next.sortedByDescending { it.updatedAt }
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ProjectStore.saveAll(storage.projectsDir, sorted, allowOverwriteCorrupt = allowOverwriteCorrupt)
+                }
+                projects = sorted
+                if (allowOverwriteCorrupt) corruptState = null
+            } catch (e: Exception) {
+                onMessage(e.message ?: "Could not save projects safely")
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -63,6 +101,42 @@ fun ProjectManagerScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            corruptState?.let { err ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.error, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "CORRUPTED PROJECTS FILE DETECTED",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                "${err.reason}\nRecovery backup: ${err.backupFile?.name ?: "unavailable"}\nAutomatic writes are blocked to prevent data loss.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                err.backupFile?.let { bak ->
+                                    OutlinedButton(onClick = {
+                                        val intent = storage.buildShareIntent(bak, "application/json")
+                                        context.startActivity(Intent.createChooser(intent, "Export Corrupt Backup"))
+                                    }) { Text("Export Backup") }
+                                }
+                                Button(
+                                    onClick = { confirmResetCorrupt = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.testTag("project_recovery_reset_button")
+                                ) { Text("Reset Safely") }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Button(
                     onClick = {
@@ -74,6 +148,7 @@ fun ProjectManagerScreen(
                         newBpm = "120"
                         showCreate = true
                     },
+                    enabled = !loading && corruptState == null,
                     modifier = Modifier.fillMaxWidth().testTag("project_create_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -81,7 +156,10 @@ fun ProjectManagerScreen(
                     Text("New Project Session")
                 }
             }
-            if (projects.isEmpty()) {
+
+            if (loading) {
+                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            } else if (projects.isEmpty() && corruptState == null) {
                 item {
                     EmptyStatePanel(
                         icon = Icons.Default.FolderOpen,
@@ -137,9 +215,17 @@ fun ProjectManagerScreen(
                                     onMessage("Duplicated → ${dup.title}")
                                 }) { Text("Copy") }
                                 IconButton(onClick = {
-                                    val file = ProjectStore.exportSingleProjectJson(storage.projectsDir, p)
-                                    val intent = storage.buildShareIntent(file, "application/json")
-                                    context.startActivity(Intent.createChooser(intent, "Share Project JSON"))
+                                    scope.launch {
+                                        try {
+                                            val file = withContext(Dispatchers.IO) {
+                                                ProjectStore.exportSingleProjectJson(storage.projectsDir, p)
+                                            }
+                                            val intent = storage.buildShareIntent(file, "application/json")
+                                            context.startActivity(Intent.createChooser(intent, "Share Project JSON"))
+                                        } catch (e: Exception) {
+                                            onMessage("Export failed: ${e.message ?: "Error"}")
+                                        }
+                                    }
                                 }) {
                                     Icon(Icons.Default.Share, contentDescription = "Share project JSON", modifier = Modifier.size(18.dp))
                                 }
@@ -169,6 +255,25 @@ fun ProjectManagerScreen(
                 }
             }
         }
+    }
+
+    if (confirmResetCorrupt) {
+        AlertDialog(
+            onDismissRequest = { confirmResetCorrupt = false },
+            title = { Text("Reset corrupted projects store?") },
+            text = { Text("A backup copy (.corrupt.bak) is preserved in UAO-DATA/PROJECTS/. Confirming starts a clean projects store without touching original audio files.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmResetCorrupt = false
+                        persist(emptyList(), allowOverwriteCorrupt = true)
+                        onMessage("Projects store reset safely (backup preserved).")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PeakAmber)
+                ) { Text("Confirm Reset") }
+            },
+            dismissButton = { TextButton(onClick = { confirmResetCorrupt = false }) { Text("Cancel") } }
+        )
     }
 
     if (showCreate) {

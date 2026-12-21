@@ -46,11 +46,16 @@ class MainActivity : ComponentActivity() {
                 factory = UaoViewModel.Factory(app.repository, app.settingsStore, app.audioPlayer)
             )
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val expMode = com.example.data.prefs.UiExperienceMode.fromId(prefs.uiExperienceMode)
             UaoSystemTheme(
                 darkTheme = prefs.darkTheme,
                 themeId = com.example.ui.theme.UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
             ) {
-                UaoSystemApp(viewModel = viewModel, darkTheme = prefs.darkTheme)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.example.ui.theme.LocalExperienceMode provides expMode
+                ) {
+                    UaoSystemApp(viewModel = viewModel, darkTheme = prefs.darkTheme)
+                }
             }
         }
     }

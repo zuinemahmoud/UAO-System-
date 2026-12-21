@@ -37,6 +37,7 @@ import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.theme.NominalGreen
+import com.example.ui.theme.isExpertExperience
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +56,7 @@ fun MidiStudioScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isExpert = isExpertExperience()
 
     var bpm by remember { mutableIntStateOf(120) }
     var rootPitchClass by remember { mutableIntStateOf(0) } // 0 = C
@@ -154,13 +156,15 @@ fun MidiStudioScreen(
                                 )
                             }
                         }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(MidiScaleType.entries) { sc ->
-                                FilterChip(
-                                    selected = selectedScale == sc,
-                                    onClick = { selectedScale = sc },
-                                    label = { Text(sc.label) }
-                                )
+                        if (isExpert) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(MidiScaleType.entries) { sc ->
+                                    FilterChip(
+                                        selected = selectedScale == sc,
+                                        onClick = { selectedScale = sc },
+                                        label = { Text(sc.label) }
+                                    )
+                                }
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -181,29 +185,38 @@ fun MidiStudioScreen(
                                 },
                                 modifier = Modifier.weight(1f).testTag("midi_generate_button")
                             ) { Text(stringResource(R.string.midi_generate_button), maxLines = 1) }
-                            OutlinedButton(
-                                onClick = {
-                                    genSeed += 31L
-                                    pattern = MidiGenerator.generateVariation(
-                                        base = pattern,
-                                        scale = selectedScale,
-                                        rootPitchClass = rootPitchClass,
-                                        intensity = 0.45f,
-                                        seed = genSeed
-                                    )
-                                    statusBanner = "Applied variation (${pattern.notes.size} notes)"
-                                },
-                                enabled = pattern.notes.isNotEmpty(),
-                                modifier = Modifier.weight(1f).testTag("midi_variation_button")
-                            ) { Text(stringResource(R.string.midi_variation_button), maxLines = 1) }
-                            OutlinedButton(
-                                onClick = { bars = if (bars == 1) 2 else 1 },
-                                modifier = Modifier.widthIn(min = 68.dp)
-                            ) { Text("${bars}B", maxLines = 1) }
+                            if (isExpert) {
+                                OutlinedButton(
+                                    onClick = {
+                                        genSeed += 31L
+                                        pattern = MidiGenerator.generateVariation(
+                                            base = pattern,
+                                            scale = selectedScale,
+                                            rootPitchClass = rootPitchClass,
+                                            intensity = 0.45f,
+                                            seed = genSeed
+                                        )
+                                        statusBanner = "Applied variation (${pattern.notes.size} notes)"
+                                    },
+                                    enabled = pattern.notes.isNotEmpty(),
+                                    modifier = Modifier.weight(1f).testTag("midi_variation_button")
+                                ) { Text(stringResource(R.string.midi_variation_button), maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = { bars = if (bars == 1) 2 else 1 },
+                                    modifier = Modifier.widthIn(min = 68.dp)
+                                ) { Text("${bars}B", maxLines = 1) }
+                            }
                             OutlinedButton(
                                 onClick = { pattern = pattern.copy(notes = emptyList()) },
                                 modifier = Modifier.widthIn(min = 72.dp)
                             ) { Text("Clear", maxLines = 1) }
+                        }
+                        if (!isExpert) {
+                            Text(
+                                "Normal mode simplifies MIDI generation. Switch to Expert in Settings for Scales, Variations & Bar length.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -218,7 +231,11 @@ fun MidiStudioScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "${stringResource(R.string.midi_synth_title)} · ${selectedPreset.oscillator.label} · Cutoff ${selectedPreset.filterCutoffHz.toInt()} Hz",
+                            if (isExpert) {
+                                "${stringResource(R.string.midi_synth_title)} · ${selectedPreset.oscillator.label} · Cutoff ${selectedPreset.filterCutoffHz.toInt()} Hz"
+                            } else {
+                                stringResource(R.string.midi_synth_title)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -231,7 +248,7 @@ fun MidiStudioScreen(
                                 )
                             }
                         }
-                        if (selectedPreset.note.isNotBlank()) {
+                        if (isExpert && selectedPreset.note.isNotBlank()) {
                             Text(selectedPreset.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
