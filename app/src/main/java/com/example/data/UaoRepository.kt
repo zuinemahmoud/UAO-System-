@@ -787,6 +787,35 @@ class UaoRepository(
             com.example.core.library.LibraryDiagnostics.scanLibrary(tracks)
         }
 
+    fun observePlaylistTrackIds(playlistId: Long): Flow<List<Long>> =
+        db.playlistDao().observeTrackIds(playlistId)
+
+    suspend fun markWatchedFolderScanned(id: Long) = withContext(Dispatchers.IO) {
+        db.watchedFolderDao().markScanned(id, System.currentTimeMillis())
+    }
+
+    suspend fun importAudioFromTree(
+        treeUri: Uri,
+        existingSourceUris: Set<String>,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Int = withContext(Dispatchers.IO) {
+        val candidates = storage.listAudioDocumentUris(treeUri)
+        val newUris = candidates.filter { it.toString() !in existingSourceUris }
+        var imported = 0
+        newUris.forEachIndexed { idx, uri ->
+            if (isCancelled()) return@withContext imported
+            onProgress(idx + 1, newUris.size)
+            try {
+                importAudioFromUri(uri)
+                imported++
+            } catch (_: Exception) {
+                // Skip single unreadable file without aborting folder scan
+            }
+        }
+        imported
+    }
+
     suspend fun persistReport(
         module: ModuleType,
         inputName: String,

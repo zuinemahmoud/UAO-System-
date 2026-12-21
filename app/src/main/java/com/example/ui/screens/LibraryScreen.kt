@@ -46,9 +46,22 @@ fun LibraryScreen(
     onPlayTrack: (AudioTrackItem) -> Unit,
     onDeleteTrack: (AudioTrackItem) -> Unit,
     onToggleTheme: () -> Unit,
-    darkTheme: Boolean
+    darkTheme: Boolean,
+    playlists: List<com.example.data.db.PlaylistEntity> = emptyList(),
+    watchedFolders: List<com.example.data.db.WatchedFolderEntity> = emptyList(),
+    onAddWatchedFolder: (android.net.Uri) -> Unit = {},
+    onRescanWatchedFolder: (com.example.data.db.WatchedFolderEntity) -> Unit = {},
+    onRemoveWatchedFolder: (Long) -> Unit = {},
+    onCreatePlaylist: (String) -> Unit = {},
+    onDeletePlaylist: (Long) -> Unit = {},
+    onSelectPlaylist: (Long?) -> Unit = {},
+    onAddTrackToPlaylist: (Long, Long, String) -> Unit = { _, _, _ -> },
+    onRunHealthScan: () -> Unit = {},
+    onDismissHealthScan: () -> Unit = {}
 ) {
     var showSyntheticDialog by remember { mutableStateOf(false) }
+    var showPlaylistsDialog by remember { mutableStateOf(false) }
+    var showFoldersDialog by remember { mutableStateOf(false) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
 
     val audioPicker = rememberLauncherForActivityResult(
@@ -57,8 +70,25 @@ fun LibraryScreen(
         if (uris.isNotEmpty()) onImportUris(uris)
     }
 
-    val filtered = remember(tracks, uiState.searchQuery, uiState.formatFilter, uiState.folderFilter, uiState.sortMode) {
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onAddWatchedFolder(treeUri)
+        }
+    }
+
+    val filtered = remember(
+        tracks,
+        uiState.searchQuery,
+        uiState.formatFilter,
+        uiState.folderFilter,
+        uiState.sortMode,
+        uiState.activePlaylistId,
+        uiState.activePlaylistTrackIds
+    ) {
         val base = tracks.filter { t ->
+            val plOk = uiState.activePlaylistId == null || t.id in uiState.activePlaylistTrackIds
             val qOk = uiState.searchQuery.isBlank() ||
                 t.displayName.contains(uiState.searchQuery, ignoreCase = true) ||
                 t.format.contains(uiState.searchQuery, ignoreCase = true)
@@ -72,7 +102,7 @@ fun LibraryScreen(
                 "MUSIC" -> !t.isProcessed
                 else -> t.format.equals(uiState.formatFilter, ignoreCase = true)
             }
-            qOk && folderOk && fOk
+            plOk && qOk && folderOk && fOk
         }
         when (uiState.sortMode) {
             LibrarySort.DATE_DESC -> base.sortedByDescending { it.importedAt }
@@ -185,6 +215,54 @@ fun LibraryScreen(
                         .fillMaxWidth()
                         .testTag("library_search_input")
                 )
+            }
+
+            // Phase 2 quick actions: Watched SAF Folders, Playlists & Library Diagnostic
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showFoldersDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("watch_folder_button")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Folders (${watchedFolders.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { showPlaylistsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("playlists_button")
+                    ) {
+                        Icon(Icons.Default.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lists (${playlists.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onRunHealthScan,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("health_scan_button")
+                    ) {
+                        Icon(Icons.Default.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan QA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            if (uiState.activePlaylistId != null) {
+                val activePlName = playlists.firstOrNull { it.id == uiState.activePlaylistId }?.name ?: "Playlist"
+                item {
+                    AssistChip(
+                        onClick = { onSelectPlaylist(null) },
+                        label = { Text("Playlist: $activePlName · Clear") },
+                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Clear playlist filter", modifier = Modifier.size(16.dp)) }
+                    )
+                }
             }
 
             // Visible folder tabs (UAO-DATA/MUSIC, OUTPUT, REFERENCES)
@@ -356,9 +434,51 @@ fun LibraryScreen(
                             Text("Clean", maxLines = 1)
                         }
                     }
+                    if (playlists.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text("Add to playlist:", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(playlists, key = { it.id }) { pl ->
+                                AssistChip(
+                                    onClick = { onAddTrackToPlaylist(pl.id, t.id, pl.name) },
+                                    label = { Text(pl.name, maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { detailTrack = null }) { Text("Close") } }
+        )
+    }
+
+    if (showPlaylistsDialog) {
+        PlaylistsDialog(
+            playlists = playlists,
+            activePlaylistId = uiState.activePlaylistId,
+            onSelectPlaylist = onSelectPlaylist,
+            onCreatePlaylist = onCreatePlaylist,
+            onDeletePlaylist = onDeletePlaylist,
+            onDismiss = { showPlaylistsDialog = false }
+        )
+    }
+
+    if (showFoldersDialog) {
+        WatchedFoldersDialog(
+            folders = watchedFolders,
+            onPickNewFolder = { folderPicker.launch(null) },
+            onRescanFolder = onRescanWatchedFolder,
+            onRemoveFolder = onRemoveWatchedFolder,
+            onDismiss = { showFoldersDialog = false }
+        )
+    }
+
+    uiState.healthSummary?.let { summary ->
+        LibraryHealthDialog(
+            summary = summary,
+            onRescan = onRunHealthScan,
+            onDismiss = onDismissHealthScan
         )
     }
 }

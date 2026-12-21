@@ -32,7 +32,9 @@ jobs:
       - name: Install Android 37
         run: |
           yes | sdkmanager --licenses
-          sdkmanager "platforms;android-37" "platform-tools"
+          sdkmanager "platforms;android-37.0" "platform-tools"
+          test -d "$ANDROID_HOME/platforms/android-37.0"
+          ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
 
       - name: Build & verify debug APK (unit tests + assembleDebug)
         run: bash scripts/build_apk.sh

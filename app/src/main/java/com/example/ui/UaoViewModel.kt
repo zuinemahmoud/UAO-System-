@@ -9,6 +9,7 @@ import com.example.core.ai.AiUiState
 import com.example.core.ai.UaoAiService
 import com.example.core.audio.MediaDecoder
 import com.example.core.dsp.AudioComparator
+import com.example.core.library.LibraryHealthSummary
 import com.example.core.models.*
 import com.example.core.playback.AbAudioPlayer
 import com.example.core.playback.PlaybackState
@@ -16,7 +17,9 @@ import com.example.core.reports.UaoJsonReportBuilder
 import com.example.core.security.PathSecurity
 import com.example.data.UaoRepository
 import com.example.data.db.OperationReportEntity
+import com.example.data.db.PlaylistEntity
 import com.example.data.db.PresetEntity
+import com.example.data.db.WatchedFolderEntity
 import com.example.data.prefs.SettingsStore
 import com.example.data.prefs.UaoPreferences
 import kotlinx.coroutines.*
@@ -60,6 +63,9 @@ data class UaoUiState(
     val batchModule: ModuleType = ModuleType.MASTER,
     val activeJob: ActiveJobState = ActiveJobState(),
     val pendingPlan: ProcessingPlan? = null,
+    val activePlaylistId: Long? = null,
+    val activePlaylistTrackIds: Set<Long> = emptySet(),
+    val healthSummary: LibraryHealthSummary? = null,
     val storageUsage: Map<String, Long> = emptyMap(),
     val engineAvailability: EngineAvailability = EngineAvailability(),
     val snackbarMessage: String? = null,
@@ -87,6 +93,12 @@ class UaoViewModel(
     val presets: StateFlow<List<PresetEntity>> = repository.presetsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val playlists: StateFlow<List<PlaylistEntity>> = repository.playlistsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val watchedFolders: StateFlow<List<WatchedFolderEntity>> = repository.watchedFoldersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val preferences: StateFlow<UaoPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UaoPreferences())
 
@@ -94,6 +106,7 @@ class UaoViewModel(
 
     private var currentJob: Job? = null
     private var aiJob: Job? = null
+    private var playlistTracksJob: Job? = null
     private val cancelFlag = AtomicBoolean(false)
     private var pendingAction: (() -> Unit)? = null
 
@@ -882,6 +895,93 @@ class UaoViewModel(
         refreshStorageUsage()
         _uiState.update { it.copy(snackbarMessage = "Cleared ${bytes / 1024} KB from UAO-DATA/TEMP/") }
     }
+
+    // --- Phase 2: Playlists, Watched SAF Folders & Library Diagnostics ---
+    fun createPlaylist(name: String) = viewModelScope.launch {
+        repository.createPlaylist(name)
+        _uiState.update { it.copy(snackbarMessage = "Playlist \"$name\" created") }
+    }
+
+    fun deletePlaylist(playlistId: Long) = viewModelScope.launch {
+        repository.deletePlaylist(playlistId)
+        if (_uiState.value.activePlaylistId == playlistId) {
+            selectPlaylistFilter(null)
+        }
+    }
+
+    fun selectPlaylistFilter(playlistId: Long?) {
+        playlistTracksJob?.cancel()
+        if (playlistId == null) {
+            _uiState.update { it.copy(activePlaylistId = null, activePlaylistTrackIds = emptySet()) }
+            return
+        }
+        _uiState.update { it.copy(activePlaylistId = playlistId, activePlaylistTrackIds = emptySet()) }
+        playlistTracksJob = viewModelScope.launch {
+            repository.observePlaylistTrackIds(playlistId).collect { ids ->
+                _uiState.update { it.copy(activePlaylistTrackIds = ids.toSet()) }
+            }
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, trackId: Long, playlistName: String) = viewModelScope.launch {
+        repository.addTrackToPlaylist(playlistId, trackId)
+        _uiState.update { it.copy(snackbarMessage = "Added track to \"$playlistName\"") }
+    }
+
+    fun addWatchedFolderAndScan(context: Context, treeUri: Uri) {
+        try {
+            val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        } catch (_: Exception) {
+            // Some providers may ignore persistable permissions; still allow current-session scan
+        }
+        runManagedJob("Scan SAF Folder") {
+            val displayName = repository.storage.resolveTreeDisplayName(treeUri)
+            val id = repository.registerWatchedFolder(treeUri.toString(), displayName)
+            val existingUris = tracks.value.map { it.sourceUri }.filter { it.isNotBlank() }.toSet()
+            val count = repository.importAudioFromTree(
+                treeUri = treeUri,
+                existingSourceUris = existingUris,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { done, total ->
+                    setProgress(if (total > 0) done.toFloat() / total else 0.5f, "Scanning $displayName ($done/$total)…")
+                }
+            )
+            if (id > 0L) repository.markWatchedFolderScanned(id)
+            refreshStorageUsage()
+            _uiState.update { it.copy(snackbarMessage = "Scanned \"$displayName\": $count new audio file(s)") }
+        }
+    }
+
+    fun rescanWatchedFolder(folder: WatchedFolderEntity) {
+        val treeUri = Uri.parse(folder.treeUri)
+        runManagedJob("Rescan ${folder.displayName}") {
+            val existingUris = tracks.value.map { it.sourceUri }.filter { it.isNotBlank() }.toSet()
+            val count = repository.importAudioFromTree(
+                treeUri = treeUri,
+                existingSourceUris = existingUris,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { done, total ->
+                    setProgress(if (total > 0) done.toFloat() / total else 0.5f, "Rescanning ${folder.displayName} ($done/$total)…")
+                }
+            )
+            repository.markWatchedFolderScanned(folder.id)
+            refreshStorageUsage()
+            _uiState.update { it.copy(snackbarMessage = "Rescanned \"${folder.displayName}\": $count new file(s)") }
+        }
+    }
+
+    fun removeWatchedFolder(id: Long) = viewModelScope.launch {
+        repository.removeWatchedFolder(id)
+        _uiState.update { it.copy(snackbarMessage = "Watched folder removed (audio files untouched)") }
+    }
+
+    fun runLibraryHealthScan() = viewModelScope.launch {
+        val summary = repository.runLibraryHealthScan(tracks.value)
+        _uiState.update { it.copy(healthSummary = summary) }
+    }
+
+    fun clearHealthSummary() = _uiState.update { it.copy(healthSummary = null) }
 
     fun toggleDarkTheme() = viewModelScope.launch {
         settingsStore.setDarkTheme(!preferences.value.darkTheme)

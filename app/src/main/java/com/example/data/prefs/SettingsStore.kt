@@ -13,7 +13,15 @@ data class UaoPreferences(
     val lowRamMode: Boolean = true,
     val defaultTargetLufs: Float = -14.0f,
     val defaultCeilingDbtp: Float = -1.0f,
-    val autoCleanTempOnExit: Boolean = true
+    val autoCleanTempOnExit: Boolean = true,
+    val setupCompleted: Boolean = false,
+    val setupUserName: String = "",
+    val setupStudio: String = "",
+    val setupRightsOwner: String = "",
+    val setupCopyright: String = "",
+    val setupCountry: String = "",
+    val setupYear: String = "",
+    val setupLanguage: String = "fr"
 )
 
 class SettingsStore(private val context: Context) {
@@ -24,6 +32,14 @@ class SettingsStore(private val context: Context) {
         val DEFAULT_TARGET_LUFS = floatPreferencesKey("default_target_lufs")
         val DEFAULT_CEILING_DBTP = floatPreferencesKey("default_ceiling_dbtp")
         val AUTO_CLEAN_TEMP = booleanPreferencesKey("auto_clean_temp")
+        val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
+        val SETUP_USER_NAME = stringPreferencesKey("setup_user_name")
+        val SETUP_STUDIO = stringPreferencesKey("setup_studio")
+        val SETUP_RIGHTS_OWNER = stringPreferencesKey("setup_rights_owner")
+        val SETUP_COPYRIGHT = stringPreferencesKey("setup_copyright")
+        val SETUP_COUNTRY = stringPreferencesKey("setup_country")
+        val SETUP_YEAR = stringPreferencesKey("setup_year")
+        val SETUP_LANGUAGE = stringPreferencesKey("setup_language")
     }
 
     val preferencesFlow: Flow<UaoPreferences> = context.uaoDataStore.data.map { prefs ->
@@ -32,7 +48,15 @@ class SettingsStore(private val context: Context) {
             lowRamMode = prefs[Keys.LOW_RAM_MODE] ?: true,
             defaultTargetLufs = prefs[Keys.DEFAULT_TARGET_LUFS] ?: -14.0f,
             defaultCeilingDbtp = prefs[Keys.DEFAULT_CEILING_DBTP] ?: -1.0f,
-            autoCleanTempOnExit = prefs[Keys.AUTO_CLEAN_TEMP] ?: true
+            autoCleanTempOnExit = prefs[Keys.AUTO_CLEAN_TEMP] ?: true,
+            setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
+            setupUserName = prefs[Keys.SETUP_USER_NAME] ?: "",
+            setupStudio = prefs[Keys.SETUP_STUDIO] ?: "",
+            setupRightsOwner = prefs[Keys.SETUP_RIGHTS_OWNER] ?: "",
+            setupCopyright = prefs[Keys.SETUP_COPYRIGHT] ?: "",
+            setupCountry = prefs[Keys.SETUP_COUNTRY] ?: "",
+            setupYear = prefs[Keys.SETUP_YEAR] ?: "",
+            setupLanguage = prefs[Keys.SETUP_LANGUAGE] ?: "fr"
         )
     }
 
@@ -50,5 +74,26 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDefaultCeilingDbtp(value: Float) {
         context.uaoDataStore.edit { it[Keys.DEFAULT_CEILING_DBTP] = value.coerceIn(-3f, -0.1f) }
+    }
+
+    suspend fun saveSetupConfig(
+        userName: String,
+        studio: String,
+        rightsOwner: String,
+        copyright: String,
+        country: String,
+        year: String,
+        language: String
+    ) {
+        context.uaoDataStore.edit { prefs ->
+            prefs[Keys.SETUP_COMPLETED] = true
+            prefs[Keys.SETUP_USER_NAME] = userName.trim()
+            prefs[Keys.SETUP_STUDIO] = studio.trim()
+            prefs[Keys.SETUP_RIGHTS_OWNER] = rightsOwner.trim()
+            prefs[Keys.SETUP_COPYRIGHT] = copyright.trim()
+            prefs[Keys.SETUP_COUNTRY] = country.trim()
+            prefs[Keys.SETUP_YEAR] = year.trim()
+            prefs[Keys.SETUP_LANGUAGE] = language.trim().ifBlank { "fr" }
+        }
     }
 }

@@ -67,7 +67,7 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 | Phase | Contenu | État |
 |-------|---------|------|
 | **Phase 1** | Audit complet, cahier des charges aligné, `ArtistProfile` (universel + `MFTH Studio` optionnel), `MfthReferenceChain` protégée, `AudioQualityVerifier` + tests | **Validé** |
-| **Phase 2** | Room v2 (`MIGRATION_1_2` sans perte), tables `playlists`, `playlist_tracks`, `watched_folders`, `LibraryDiagnostics` (doublons SHA-256 + fichiers vides/tronqués/manquants) + workflow `.github/workflows/android-apk.yml` corrigé (`platform-tools`, API 37, `checkout@v5`, `setup-java@v5`) | **Socle livré (UI à suivre)** |
+| **Phase 2** | Room v2 (`MIGRATION_1_2` sans perte), tables `playlists`, `playlist_tracks`, `watched_folders`, `LibraryDiagnostics`, scan SAF `OpenDocumentTree` persisté (`DocumentsContract`), UI modulaire `LibraryPhase2Dialogs.kt` + workflow `.github/workflows/android-apk.yml` | **Validé** |
 | **Phase 3** | Artist Profiles Room + `QUICK TAG` avec aperçu, Setup Assistant (`uao setup`), Albums & Covers Manager (Front/Back/Spine/WebP/Coil) | À faire |
 | **Phase 4** | Audio Analysis graphiques + rapports TXT/JSON, Compare A/B synchronisé + compensation loudness, Dashboard | À faire |
 | **Phase 5** | Intégration UI `MFTH Studio` dans Master, branchement `AudioQualityVerifier` partout, optimisation mémoire `UaoV9MasteringEngine`, Export | À faire |

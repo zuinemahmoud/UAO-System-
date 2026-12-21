@@ -3,6 +3,7 @@ package com.example.core.storage
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.core.security.PathSecurity
@@ -82,6 +83,66 @@ class UaoStorageManager(private val context: Context) {
         } ?: throw IllegalStateException("Unable to open selected audio stream")
         PathSecurity.atomicCommit(tempFile, finalFile, dataRoot)
         return finalFile to finalFile.name
+    }
+
+    fun resolveTreeDisplayName(treeUri: Uri): String {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            var display: String? = null
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) display = c.getString(0)
+            }
+            display?.takeIf { it.isNotBlank() } ?: docId.substringAfterLast(':').ifBlank { "Dossier audio" }
+        } catch (_: Exception) {
+            treeUri.lastPathSegment?.substringAfterLast(':') ?: "Dossier audio"
+        }
+    }
+
+    /**
+     * Lists audio document URIs inside a user-authorized SAF tree URI without broad storage permissions.
+     * Bounded to depth 4 and max 500 audio files for predictable memory usage on 4 GB RAM devices.
+     */
+    fun listAudioDocumentUris(treeUri: Uri, maxDepth: Int = 4, maxFiles: Int = 500): List<Uri> {
+        val results = mutableListOf<Uri>()
+        val audioExts = setOf("wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "aiff", "aif")
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+
+        fun walk(parentDocId: String, depth: Int) {
+            if (depth > maxDepth || results.size >= maxFiles) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            try {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext() && results.size < maxFiles) {
+                        val docId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: ""
+                        val mime = cursor.getString(2) ?: ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            walk(docId, depth + 1)
+                        } else {
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            if (mime.startsWith("audio/") || ext in audioExts) {
+                                results.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId))
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Skip unreadable subfolder cleanly without aborting whole scan
+            }
+        }
+
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        walk(rootDocId, 0)
+        return results
     }
 
     fun createTempFile(prefix: String, extension: String = "wav"): File {

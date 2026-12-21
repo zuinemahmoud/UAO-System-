@@ -60,6 +60,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val watchedFolders by viewModel.watchedFolders.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
 
@@ -329,7 +331,18 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
                                     onDeleteTrack = viewModel::deleteTrack,
                                     onToggleTheme = viewModel::toggleDarkTheme,
-                                    darkTheme = darkTheme
+                                    darkTheme = darkTheme,
+                                    playlists = playlists,
+                                    watchedFolders = watchedFolders,
+                                    onAddWatchedFolder = { uri -> viewModel.addWatchedFolderAndScan(context, uri) },
+                                    onRescanWatchedFolder = viewModel::rescanWatchedFolder,
+                                    onRemoveWatchedFolder = viewModel::removeWatchedFolder,
+                                    onCreatePlaylist = viewModel::createPlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onSelectPlaylist = viewModel::selectPlaylistFilter,
+                                    onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                    onRunHealthScan = viewModel::runLibraryHealthScan,
+                                    onDismissHealthScan = viewModel::clearHealthSummary
                                 )
                                 TopTab.MODULES -> ModulesHubScreen(
                                     activeTrack = activeTrack,

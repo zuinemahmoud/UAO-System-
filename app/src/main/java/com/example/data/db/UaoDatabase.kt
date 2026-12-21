@@ -88,6 +88,36 @@ data class WatchedFolderEntity(
     val lastScannedAt: Long = 0L
 )
 
+@Entity(tableName = "artist_profiles")
+data class ArtistProfileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileName: String,
+    val artistName: String = "",
+    val stageName: String = "",
+    val legalName: String = "",
+    val studio: String = "",
+    val label: String = "",
+    val copyright: String = "",
+    val rightsOwner: String = "",
+    val country: String = "",
+    val city: String = "",
+    val year: String = "",
+    val primaryGenre: String = "",
+    val secondaryGenres: String = "",
+    val defaultAlbum: String = "",
+    val composer: String = "",
+    val producer: String = "",
+    val masteringEngineer: String = "",
+    val comment: String = "",
+    val signature: String = "",
+    val language: String = "fr",
+    val defaultArtworkUri: String = "",
+    val musicBrainzArtistId: String = "",
+    val isDefault: Boolean = false,
+    val isReferencePreset: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface AudioTrackDao {
     @Query("SELECT * FROM audio_tracks ORDER BY importedAt DESC")
@@ -181,6 +211,27 @@ interface WatchedFolderDao {
     suspend fun deleteById(id: Long)
 }
 
+@Dao
+interface ArtistProfileDao {
+    @Query("SELECT * FROM artist_profiles ORDER BY isDefault DESC, isReferencePreset DESC, profileName ASC")
+    fun observeAll(): Flow<List<ArtistProfileEntity>>
+
+    @Query("SELECT COUNT(*) FROM artist_profiles")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ArtistProfileEntity): Long
+
+    @Query("UPDATE artist_profiles SET isDefault = 0")
+    suspend fun clearDefaultFlags()
+
+    @Query("UPDATE artist_profiles SET isDefault = 1 WHERE id = :id")
+    suspend fun setDefaultFlag(id: Long)
+
+    @Query("DELETE FROM artist_profiles WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
 @Database(
     entities = [
         AudioTrackEntity::class,
@@ -188,9 +239,10 @@ interface WatchedFolderDao {
         PresetEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
-        WatchedFolderEntity::class
+        WatchedFolderEntity::class,
+        ArtistProfileEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class UaoDatabase : RoomDatabase() {
@@ -199,6 +251,7 @@ abstract class UaoDatabase : RoomDatabase() {
     abstract fun presetDao(): PresetDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun watchedFolderDao(): WatchedFolderDao
+    abstract fun artistProfileDao(): ArtistProfileDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -243,6 +296,43 @@ abstract class UaoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artist_profiles` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `profileName` TEXT NOT NULL,
+                        `artistName` TEXT NOT NULL,
+                        `stageName` TEXT NOT NULL,
+                        `legalName` TEXT NOT NULL,
+                        `studio` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `copyright` TEXT NOT NULL,
+                        `rightsOwner` TEXT NOT NULL,
+                        `country` TEXT NOT NULL,
+                        `city` TEXT NOT NULL,
+                        `year` TEXT NOT NULL,
+                        `primaryGenre` TEXT NOT NULL,
+                        `secondaryGenres` TEXT NOT NULL,
+                        `defaultAlbum` TEXT NOT NULL,
+                        `composer` TEXT NOT NULL,
+                        `producer` TEXT NOT NULL,
+                        `masteringEngineer` TEXT NOT NULL,
+                        `comment` TEXT NOT NULL,
+                        `signature` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `defaultArtworkUri` TEXT NOT NULL,
+                        `musicBrainzArtistId` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `isReferencePreset` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: UaoDatabase? = null
 
@@ -253,7 +343,7 @@ abstract class UaoDatabase : RoomDatabase() {
                     UaoDatabase::class.java,
                     "uao_system_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build().also { INSTANCE = it }
             }
         }
