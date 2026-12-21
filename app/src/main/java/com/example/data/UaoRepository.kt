@@ -31,6 +31,8 @@ class UaoRepository(
 
     val reportsFlow: Flow<List<OperationReportEntity>> = db.reportDao().observeAll()
     val presetsFlow: Flow<List<PresetEntity>> = db.presetDao().observeAll()
+    val playlistsFlow: Flow<List<PlaylistEntity>> = db.playlistDao().observePlaylists()
+    val watchedFoldersFlow: Flow<List<WatchedFolderEntity>> = db.watchedFolderDao().observeAll()
 
     suspend fun seedDefaultPresetsIfEmpty() = withContext(Dispatchers.IO) {
         if (db.presetDao().count() > 0) return@withContext
@@ -754,6 +756,36 @@ class UaoRepository(
     suspend fun deleteReport(id: Long) = withContext(Dispatchers.IO) {
         db.reportDao().deleteById(id)
     }
+
+    suspend fun createPlaylist(name: String, description: String = ""): Long = withContext(Dispatchers.IO) {
+        db.playlistDao().insertPlaylist(PlaylistEntity(name = name.trim().ifBlank { "Playlist" }, description = description.trim()))
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long) = withContext(Dispatchers.IO) {
+        db.playlistDao().addTrackToPlaylist(PlaylistTrackCrossRef(playlistId, trackId))
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) = withContext(Dispatchers.IO) {
+        db.playlistDao().removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
+        db.playlistDao().clearPlaylistTracks(playlistId)
+        db.playlistDao().deletePlaylistById(playlistId)
+    }
+
+    suspend fun registerWatchedFolder(treeUri: String, displayName: String): Long = withContext(Dispatchers.IO) {
+        db.watchedFolderDao().insert(WatchedFolderEntity(treeUri = treeUri, displayName = displayName))
+    }
+
+    suspend fun removeWatchedFolder(id: Long) = withContext(Dispatchers.IO) {
+        db.watchedFolderDao().deleteById(id)
+    }
+
+    suspend fun runLibraryHealthScan(tracks: List<AudioTrackItem>): com.example.core.library.LibraryHealthSummary =
+        withContext(Dispatchers.IO) {
+            com.example.core.library.LibraryDiagnostics.scanLibrary(tracks)
+        }
 
     suspend fun persistReport(
         module: ModuleType,

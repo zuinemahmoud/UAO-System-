@@ -1,72 +1,85 @@
-# CAHIER DES CHARGES — UAO System (Android)
+# CAHIER DES CHARGES — UAO System (Android Edition)
 
-## 1. Vision & Principes
-Application Android professionnelle de traitement audio numérique, modulaire, locale et hors ligne, compatible avec les appareils modestes grâce au traitement en flux (buffers 1024–4096 frames).
+> **Dépôt Android officiel (référence)** : `https://github.com/zuinemahmoud/UAO-System-`  
+> **Dépôt historique Python/Termux** : `https://github.com/zuinemahmoud/UAO-System`  
+> **Version actuelle** : `1.0` (`versionCode = 1`, `app/build.gradle.kts`)  
+> **Plateforme** : Android natif (Kotlin 2.4.21, Jetpack Compose Material 3, Gradle Kotlin DSL, `compileSdk/targetSdk = 37`, `minSdk = 24`)
 
-- **Confidentialité & IA opt-in** : tout le DSP audio, l'analyse, le fingerprint et le watermark restent 100 % locaux. La permission `INTERNET` est déclarée uniquement pour l'assistant Gemini IA optionnel (Firebase AI Logic + App Check) déclenché manuellement par l'utilisateur : seules les métriques techniques et métadonnées texte sont transmises, jamais les fichiers audio.
-- **Intégrité des fichiers** : originaux conservés intacts dans `UAO-DATA/MUSIC/`, résultats écrits de manière atomique via `UAO-DATA/TEMP/` vers `UAO-DATA/OUTPUT/`, vérification SHA-256 en streaming, protection contre la traversée de répertoires et les liens symboliques.
+---
 
-## 2. État plateforme, version & audit GitHub
-- **Version Android** : `1.0` (`versionCode = 1`, `app/build.gradle.kts`).
-- **État du dépôt / commit** : cet espace de travail AI Studio contient le **projet Android natif autonome (Kotlin/Compose)** sans dossier `.git` local. Il n'est pas poussé sur GitHub `zuinemahmoud/UAO-System` branche `main` (commit `ac76f96`), qui référence actuellement le dépôt Python/Termux (`uao/app.py` et `uao/analyzer.py` sont absents d'ici).
-- `https://github.com/zuinemahmoud/UAO-System` et `https://github.com/zuinemahmoud/MFTH` n'étaient pas accessibles publiquement lors de cette session.
-- Aucun commit ni push n'a été effectué sur GitHub.
-- Le moteur du **Module 3 (Master V9 Pro)** est donc une implémentation *clean-room* Android fidèle aux principes d'architecture UAO V9 et prête à être alignée dès que le propriétaire fournira les fichiers `mfth-v9.py` / `MFTH_AUDIO_ENGINE.py`.
+## 1. Vision & Principes Absolus
+Station audio numérique universelle, modulaire, locale et hors ligne, adaptée aux appareils modestes (cible **4 Go de RAM**).
+- **Universalité** : aucun artiste, studio, label ou copyright n'est imposé par défaut. **MFTH Studio** est fourni uniquement comme profil de référence indépendant, préconfiguré et modifiable (`isDefault = false`).
+- **Sécurité des masters** : les originaux ne sont jamais écrasés ; chaque sortie est écrite atomiquement via `UAO-DATA/TEMP/` vers un dossier séparé, puis vérifiée (taille, lisibilité, durée, canaux, **SHA-256 source inchangé**).
+- **Confidentialité & IA opt-in** : aucun upload audio sans consentement explicite ; aucune clé API codée en dur ou publiée sur GitHub.
+- **Permissions minimales** : zéro permission large de stockage (`READ_EXTERNAL_STORAGE`/`MANAGE_EXTERNAL_STORAGE`) ; accès via Android **SAF** (`OpenMultipleDocuments` / `CreateDocument`) et **Photo Picker**.
 
-## 3. Architecture Technique
-- **UI** : Jetpack Compose, Material 3 (thèmes Dark Studio & Daylight Studio), typographies locales (`Space Grotesk`, `Inter`, `JetBrains Mono`), layouts adaptatifs (`NavigationBar` compact / `NavigationRail` tablette).
-- **État & Persistance** : MVVM (`UaoViewModel` + `StateFlow`), Room (`audio_tracks`, `operation_reports`, `presets`), DataStore (`darkTheme`, `lowRamMode`, cibles LUFS/ceiling).
-- **Moteur audio** :
-  - Pure-Kotlin streaming DSP (double précision sur filtres biquad & K-weighting ITU-R BS.1770-4).
-  - Android `MediaExtractor` / `MediaCodec` / `MediaMuxer` pour décodage des formats compressés (MP3/M4A/FLAC/OGG) et encodage réel AAC `.m4a`.
-  - Aucune dépendance bloquante envers Python, FFmpeg, `fpcalc` ou `audiowmark`.
+---
 
-## 4. État des 12 Modules
-| # | Module | État réel | Détails techniques |
-|---|--------|-----------|--------------------|
-| 01 | Analyze | Implémenté + IA | Format, codec, SR, bit depth, canaux, bitrate, durée, Sample Peak, True Peak 4× (Catmull-Rom), RMS, LUFS intégré BS.1770-4, short-term max, LRA, crest factor, DC offset, corrélation stéréo, clipping, silences, spectre FFT-1024 10 bandes, SHA-256, diagnostic IA opt-in |
-| 02 | Cleaning | Implémenté + IA | Suppression DC, HPF, De-Hum 50/60 Hz (+ 2e harmonique), De-Clip doux, réparation de clics/impulsions, noise gate doux, trim silences optionnel, confirmation préalable, vérification post-rendu |
-| 03 | Master V9 Pro | Implémenté (clean-room) + IA JSON | Chaîne 10 étages : DC → HPF → EQ 4 bandes + Match EQ référence → De-Esser dynamique → Multibande 3 bandes → Glue → M/S Mono-Maker & Side Air & largeur → Saturation bande → gain staging LUFS 2 passes → Soft Clipper + limiteur True Peak 4× lookahead + cibles plateformes + auto-setup IA JSON |
-| 04 | Enhance | Implémenté + IA | Profils (Balanced, Voice, Acoustic, Urban, Electronic), Warmth, Presence, Clarity, exciter harmonique, transient punch, largeur stéréo, leveling RMS bridé ±6 dB, soft ceiling |
-| 05 | Compare A/B/C | Implémenté + IA | Option piste C, similarité spectrale %, superposition FFT 3 courbes, écoute **loudness-matched A/B/C**, lecteur avec boucle et vitesse (0.75×/1.0×/1.25×) |
-| 06 | Metadata | Implémenté + IA | Édition complète, aperçu pochette Photo Picker sans permission, modèle de nommage auto, écriture atomique RIFF `LIST`/`INFO` sur copie WAV, sidecar JSON pour formats compressés |
-| 07 | Fingerprint | Implémenté (local) + IA | Constellation spectrale FFT-1024 déterministe + détection doublons SHA-256 + export JSON. Binaire externe `fpcalc` signalé absent/optionnel |
-| 08 | Watermark | Implémenté (local) + IA | Tatouage BPSK 16.2 kHz spread-spectrum I/Q (profils Discret/Standard/Robuste). Binaire externe `audiowmark` signalé absent/optionnel |
-| 09 | Export / Convert | Implémenté (WAV + AAC) + IA | WAV 16/24-bit (mono/stéréo, rééchantillonnage linéaire, dither TPDF) & AAC `.m4a` via `MediaCodec`/`MediaMuxer`, vérification post-export. FLAC/MP3 marqués optionnels (non embarqués) |
-| 10 | Batch & Pipeline | Implémenté + IA | Pipeline complet automatisé (Clean → Enhance → Master → Watermark → Export) + file séquentielle multi-pistes, erreurs isolées, annulation propre |
-| 11 | Presets | Implémenté + IA | Profils intégrés + personnalisés Room (incluant paramètres V9 Pro et Cleaning), import/export JSON via SAF |
-| 12 | Reports / History | Implémenté + IA | Historique Room persistant, visionneuse JSON, synthèse IA opt-in, partage sécurisé `FileProvider` |
+## 2. Audit Phase 1 du projet Android existant (état réel sur disque)
 
-## 5. Organisation des données Android
-`context.filesDir/UAO-DATA/` :
-- `MUSIC/` : fichiers importés ou signaux de test synthétiques.
-- `OUTPUT/` : résultats traités (noms uniques, jamais d'écrasement).
-- `REFERENCES/` : emplacement réservé aux références.
-- `REPORTS/` : rapports JSON locaux.
-- `TEMP/` : tampons temporaires (nettoyables depuis Réglages).
+### 2.1 Déjà présent et opérationnel
+- **Fondations Android** : Kotlin, Compose BOM `2026.06.01`, Material 3, Navigation, Room `2.7.0` (KSP), DataStore `1.1.7`, Coroutines `1.10.2`, Firebase AI Logic + App Check (`UaoAiService.kt`).
+- **Sécurité & stockage** : `PathSecurity.kt` (anti-traversal, symlink guard, écriture atomique, SHA-256 streaming 32 Ko), `UaoStorageManager.kt` (`UAO-DATA/{MUSIC,OUTPUT,REFERENCES,REPORTS,TEMP}`, droits POSIX `0700`/`0600`), exclusions `backup_rules.xml` & `data_extraction_rules.xml`, `FileProvider` non exporté.
+- **Moteurs DSP/métiers de base (12 modules)** : `AudioAnalyzer` (M1), `AudioCleaner` (M2), `UaoV9MasteringEngine` (M3 V9 Pro 10 étages), `AudioEnhancer` (M4), `AudioComparator` + `AbAudioPlayer` A/B/C loudness-matched (M5), `MetadataEditor` RIFF `INFO` + sidecar JSON (M6), `AudioFingerprinter` local FFT (M7), `AudioWatermarker` BPSK 16,2 kHz I/Q (M8), `AudioConverter` WAV 16/24-bit + AAC `.m4a` via `MediaCodec`/`MediaMuxer` (M9), `runPipeline` & batch séquentiel (M10), `PresetDao` + import/export JSON (M11), `OperationReportDao` + `UaoJsonReportBuilder` (M12).
+- **Nouveaux socles Phase 1 ajoutés** :
+  - `core/models/ReferenceProfiles.kt` (`ArtistProfile`, profil universel neutre + profil de référence optionnel `MFTH Studio`).
+  - `core/dsp/MfthReferenceChain.kt` (chaîne validée protégée exacte : `highpass=f=24,acompressor=threshold=0.85:ratio=1.15:attack=25:release=180,loudnorm=I=-13:TP=-1.15:LRA=11:linear=true`, **zéro EQ/saturation/exciter/widening/multibande/soft-clip**).
+  - `core/qa/AudioQualityVerifier.kt` (contrôle qualité post-traitement : existence, taille, lisibilité WAV, durée, canaux, hash source byte-identique).
+- **Packaging & scripts vérifiés** : `scripts/build_apk.sh` (`dist/UAO.apk` + `.sha256`), `scripts/package_android_zip.sh` (`dist/UAO-System-Android.zip` sous `android/`), `BUILD_ANDROID_TERMUX.md`, `INTEGRATION_GITHUB.md`.
 
-## 6. Sécurité & Tests
-- **Confidentialité des dossiers & sauvegardes** : droits POSIX propriétaire uniquement (`0700` sur les dossiers `UAO-DATA/*`, dont `REPORTS/`, et `0600` sur chaque rapport JSON écrit) ; exclusions explicites dans `backup_rules.xml` et `data_extraction_rules.xml` (`cloud-backup` exclut tout `UAO-DATA/*` ; `device-transfer` exclut `REPORTS/` et `TEMP/`).
-- **Intégrité SHA-256** : `UaoRepository.analyzeTrack` vérifie l'empreinte SHA-256 avant analyse (vs empreinte stockée à l'import) et après analyse (vs empreinte pré-analyse), et consigne `integrityVerified: true` dans le rapport JSON.
-- **Suite de tests automatisés** (`./gradlew :app:testDebugUnitTest`) — **15 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `ExampleRobolectricTest`) couvrant :
-  - Génération WAV synthétique reproductible.
-  - Précision de l'analyseur DSP (Sample Peak, True Peak, RMS, LUFS, clipping, silences, DC offset) et conservation SHA-256 avant/après analyse.
-  - Prévention traversée de répertoires, noms sûrs, écriture atomique non destructive, droits POSIX `0700`/`0600` sur `REPORTS/` et les rapports JSON.
-  - Chaîne Cleaning (DC, clics, De-Hum, De-Clip), Mastering UAO-V9 Pro (multibande, de-esser, saturation, match EQ, soft clip, ceiling True Peak) et Enhance (exciter, transient punch, similarité spectrale).
-  - Déterminisme du Fingerprint local.
-  - Round-trip Watermark embed → detect (positif sur bonne clé, négatif sur mauvaise clé).
-  - Écriture/relecture métadonnées RIFF `LIST`/`INFO`.
-  - Génération des rapports JSON.
+### 2.2 Partiellement présent
+- **Multilingue / Français** : `strings.xml` ne contient que 26 entrées (en anglais) ; libellés majoritairement codés en dur dans les Composables.
+- **Navigation** : 5 onglets (`Library`, `Modules`, `Batch`, `History`, `Settings`) contre 11 destinations cibles (`Dashboard`, `Music Library`, `Audio Tools`, `Artists & Profiles`, `Albums & Covers`, `Fingerprinting`, `Watermark`, `AI Studio`, `Batch Processing`, `Reports`, `Settings`).
+- **Music Library** : import SAF, recherche, filtres, tri, sélection multiple présents ; manquent scan de dossiers persistés, playlists/collections, regroupement Artistes/Albums, détection fichiers incomplets/corrompus, pagination.
+- **Watermark** : marquage numérique I/Q BPSK présent ; séparation explicite A (métadonnées) / B (audible) / C (numérique) à exposer dans l'UI.
+- **Metadata & Covers** : écriture RIFF `INFO` WAV + aperçu Photo Picker présents ; manquent gestion complète Front/Back/Spine/Carré/Promo, crop/resize, WebP, lecture artwork intégré et écriture binaire MP3/FLAC/M4A/OGG/OPUS.
+- **AI Studio** : uniquement Firebase Gemini ; manquent `AI Provider Manager` multi-fournisseurs, Android Keystore pour clés utilisateur, compteur de coût et `Remote Compute Engine` optionnel.
+- **Reports** : JSON persisté + partage `FileProvider` ; manque export TXT et branchement systématique d'`AudioQualityVerifier` sur chaque rendu.
 
-## 7. Compilation APK & Limitations connues
-- **Script de compilation reproductible** : `scripts/build_apk.sh` exécute les tests (désactivables via `--skip-tests`), compile l'APK debug signé avec `debugConfig`, écrit `dist/UAO.apk` + `dist/UAO.apk.sha256`, et copie vers `~/storage/shared/Documents/UAO.apk` sous Termux (`--copy-to-documents`).
-- **Documentation Termux** : voir `BUILD_ANDROID_TERMUX.md` (prérequis SDK/JDK, mode `--low-ram`, limites `aapt2` ARM64 et installation depuis `Documents`).
-- **Permissions audio** : accès sans permission de stockage large via Android SAF (`OpenMultipleDocuments` / `CreateDocument`) et Photo Picker (`PickVisualMedia`).
+### 2.3 Modules absents (à développer dans les phases suivantes)
+- **Dashboard** (vue d'accueil métriques/tâches/stockage/état IA).
+- **Artist Profiles + `QUICK TAG`** (persistance Room, CRUD, aperçu avant écriture en masse).
+- **Setup Assistant (`uao setup`)** (configuration initiale persistée dans DataStore).
+- **Albums & Covers Manager** (entités Room, versions, crop/resize).
+- **WorkManager** (exécution fiable des tâches longues en arrière-plan).
+- **Android Keystore secrets manager** (protection locale des clés API tierces).
+- **Remote Compute Engine** (adaptateur local/distant/hybride).
+- **Playlists & Collections** + **Dossiers surveillés persistés**.
+- **Tests UI Compose (`createComposeRule`) et tests fichiers vides/corrompus/volumineux**.
 
-Limitations restantes :
-1. Audit exact ligne par ligne de `mfth-v9.py` et `MFTH_AUDIO_ENGINE.py` (en attente d'accès au dépôt privé MFTH).
-2. Intégration éventuelle du moteur Python `uao/*.py` (non présent dans cet espace AI Studio ; non embarqué sans accès aux sources).
-3. Encodeurs/outils natifs optionnels non embarqués dans l'APK : FFmpeg/FFprobe Android NDK (`libFLAC`/`LAME`), Chromaprint/`fpcalc`, `audiowmark` (le conteneur de build dispose uniquement de `/usr/bin/ffmpeg` et `/usr/bin/ffprobe` pour l'hôte Linux, non embarqués dans l'APK).
-4. Réécriture binaire directe des tags ID3v2/MP4 (actuellement export sidecar JSON pour MP3/M4A/FLAC).
-5. Validation sur matériel Android physique modeste (ni émulateur ni ADB dans cet environnement cloud).
-6. Push GitHub `zuinemahmoud/UAO-System` (`main`) non exécutable depuis l'agent (utiliser le panneau GitHub d'AI Studio).
+### 2.4 Dépendances
+- **Actives** : Compose BOM `2026.06.01`, Material 3 + Icons Extended, Navigation Compose `2.8.9`, Lifecycle `2.8.7`, Room `2.7.0` (KSP `2.3.14`), DataStore `1.1.7`, Coroutines `1.10.2`, Moshi `1.15.2`, Firebase BOM `35.1.0` (`firebase-ai`, `appcheck-*`), JUnit `4.13.2`, Robolectric `4.16.1`.
+- **Présentes mais commentées dans `app/build.gradle.kts`** : `coil-compose` (`2.7.0`), `okhttp` (`4.10.0`), `retrofit` (`2.12.0`).
+- **À évaluer plus tard (non ajoutées en Phase 1)** : `work-runtime-ktx`, `paging-compose`, binaires natifs optionnels (`ffmpeg`, `fpcalc`, `audiowmark`).
+
+### 2.5 Problèmes d'architecture & risques 4 Go RAM
+1. **Fichiers trop volumineux** : `UaoViewModel.kt` (950 lignes), `UaoRepository.kt` (812), `CompareMetaFpWmScreens.kt` (623), `ExportBatchPresetsReportsSettingsScreens.kt` (613), `CleanMasterEnhanceScreens.kt` (501).
+2. **Couplage Room / ViewModel** : `loadMetadataDraftFor` accède directement à `WavCodec`/`MediaDecoder` dans le ViewModel ; `UaoDatabase` est en `version = 1` avec `exportSchema = false` (migrations à préparer dès Phase 2).
+3. **Tâches longues dans `viewModelScope`** : risque d'interruption si l'OS tue l'activité → migrer vers `WorkManager` en Phase 8.
+4. **GC & mémoire dans `UaoV9MasteringEngine.kt`** : allocations `DoubleArray(ch)` par échantillon en mode multibande/lookahead et `chunkFrames = 2048` codé en dur (à optimiser pour `lowRamMode` en Phase 5/9). *(La nouvelle `MfthReferenceChain.kt` réutilise déjà son buffer `outBuf` et respecte `chunkFrames`.)*
+5. **Bibliothèque non paginée** : `audio_tracks` observe la table complète en mémoire → prévoir pagination dès Phase 2.
+6. **`AbAudioPlayer`** : `MediaPlayer.prepare()` synchrone à passer en `prepareAsync()` ou `Dispatchers.IO`.
+
+---
+
+## 3. Feuille de route par phases
+| Phase | Contenu | État |
+|-------|---------|------|
+| **Phase 1** | Audit complet, cahier des charges aligné, `ArtistProfile` (universel + `MFTH Studio` optionnel), `MfthReferenceChain` protégée, `AudioQualityVerifier` + tests | **Validé** |
+| **Phase 2** | Room v2 (`MIGRATION_1_2` sans perte), tables `playlists`, `playlist_tracks`, `watched_folders`, `LibraryDiagnostics` (doublons SHA-256 + fichiers vides/tronqués/manquants) + workflow `.github/workflows/android-apk.yml` corrigé (`platform-tools`, API 37, `checkout@v5`, `setup-java@v5`) | **Socle livré (UI à suivre)** |
+| **Phase 3** | Artist Profiles Room + `QUICK TAG` avec aperçu, Setup Assistant (`uao setup`), Albums & Covers Manager (Front/Back/Spine/WebP/Coil) | À faire |
+| **Phase 4** | Audio Analysis graphiques + rapports TXT/JSON, Compare A/B synchronisé + compensation loudness, Dashboard | À faire |
+| **Phase 5** | Intégration UI `MFTH Studio` dans Master, branchement `AudioQualityVerifier` partout, optimisation mémoire `UaoV9MasteringEngine`, Export | À faire |
+| **Phase 6** | Fingerprint (stockage local + AcoustID optionnel), Watermark séparé A/B/C | À faire |
+| **Phase 7** | AI Studio (`AI Provider Manager`, Android Keystore, compteur coûts, `Remote Compute Engine` optionnel) | À faire |
+| **Phase 8** | Batch Processing orchestré via `WorkManager` (pause/reprise/annulation sûre) | À faire |
+| **Phase 9** | Localisation FR complète (`strings.xml`), tests UI Compose, optimisation 4 Go RAM, validation appareil physique & APK | À faire |
+
+---
+
+## 4. Transparence Dépôt & Tests
+- **Push GitHub** : cet espace AI Studio n'a pas de dépôt `.git` connecté ni d'identifiants d'écriture vers `zuinemahmoud/UAO-System-` ou `zuinemahmoud/UAO-System`. Le workflow corrigé `.github/workflows/android-apk.yml` est écrit localement ici, prêt à être publié via le panneau GitHub d'AI Studio.
+- **Destination finale APK** : `dist/UAO.apk` (+ `.sha256`), et copie `~/storage/shared/Download/UAO/UAO.apk` sous Termux (`--copy-to-downloads`, auto-détecté sous Termux).
+- **Tests exécutés** (`./gradlew :app:testDebugUnitTest`) : **21 tests** (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `ExampleRobolectricTest`).
+- **FFmpeg / FFprobe** : non embarqués dans l'APK Android (`ffmpegBundled = false`) ; le moteur fonctionne localement en Kotlin pur + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.

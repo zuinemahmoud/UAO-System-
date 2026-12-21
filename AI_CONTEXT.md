@@ -6,7 +6,7 @@ Compact reference for developers and AI assistants working on **UAO System**.
 - **App Name**: `UAO System`
 - **Version**: `1.0` (`versionCode = 1`, `app/build.gradle.kts`)
 - **Package / Namespace**: `com.example` (`applicationId`: `com.aistudio.uaosystem.kqzmbx`)
-- **Automated Tests**: `15` JVM & Robolectric tests (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `ExampleRobolectricTest`) via `./gradlew :app:testDebugUnitTest`
+- **Automated Tests**: `19` JVM & Robolectric tests (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `4` `ExampleRobolectricTest`) via `./gradlew :app:testDebugUnitTest`
 - **Stack**: Kotlin, Jetpack Compose, Material 3, Room (KSP), DataStore Preferences, Coroutines/Flow, pure-Kotlin streaming DSP, Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`, Firebase AI Logic + App Check (opt-in Gemini AI).
 - **Network / Privacy**: Local-first DSP. `INTERNET` permission is declared solely for explicit, user-triggered Gemini AI queries via Firebase AI Logic (App Check attested). Only technical metrics and metadata text are sent — never audio binaries or automatic uploads.
 - **Storage & Backup Privacy**: App sandbox `filesDir/UAO-DATA/{MUSIC,OUTPUT,REFERENCES,REPORTS,TEMP}` with owner-only POSIX permissions (`0700` dirs, `0600` written JSON reports), Android Auto Backup & `cloud-backup` exclusions for `UAO-DATA/*` (`device-transfer` also excludes `REPORTS/` and `TEMP/`), SAF (`OpenMultipleDocuments`, `CreateDocument`), zero-permission Photo Picker (`PickVisualMedia`), and non-exported `FileProvider`.

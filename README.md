@@ -20,7 +20,8 @@
 - **App Version**: `1.0` (`versionCode = 1`, see `app/build.gradle.kts`)
 - **Repository / Commit State**: Standalone AI Studio Android workspace (no local `.git` history; not pushed to GitHub `zuinemahmoud/UAO-System` `main`, where commit `ac76f96` tracks the separate Python/Termux codebase — `uao/*.py` files are not present here).
 - **Audio Permissions**: Zero broad storage permissions — uses Android **Storage Access Framework (SAF)** and **Photo Picker**, keeping originals untouched.
-- **Automated Tests**: `15` JVM & Robolectric tests (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `ExampleRobolectricTest`).
+- **Automated Tests**: `21` JVM & Robolectric tests (`1` `ExampleUnitTest`, `10` `UaoDspUnitTest`, `4` `UaoPhase1FoundationTest`, `2` `UaoPhase2LibraryTest`, `4` `ExampleRobolectricTest`).
+- **CI Workflow**: `.github/workflows/android-apk.yml` (`actions/checkout@v5`, `actions/setup-java@v5`, `android-actions/setup-android@v3` with `platform-tools` only, explicit `platforms;android-37`, `bash scripts/build_apk.sh`).
 - **Integrity & Privacy**: Pre- and post-analysis SHA-256 verification on source audio; owner-only POSIX permissions (`0700` dirs / `0600` report JSONs) and Android Auto Backup / cloud extraction exclusions for `UAO-DATA/`.
 - **FFmpeg / FFprobe Status**: Linux host binaries exist inside the build container (`/usr/bin/ffmpeg`, `/usr/bin/ffprobe`), but **no Android FFmpeg/FFprobe NDK binaries are bundled in the APK**. Audio I/O uses pure-Kotlin streaming WAV + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.
 
@@ -29,8 +30,8 @@
 # Tests + APK debug reproductible -> dist/UAO.apk (+ dist/UAO.apk.sha256)
 bash scripts/build_apk.sh
 
-# Mode téléphone / Termux (mémoire réduite + copie vers Documents/UAO.apk)
-bash scripts/build_apk.sh --low-ram --copy-to-documents
+# Mode téléphone / Termux (mémoire réduite + copie vers Download/UAO/UAO.apk)
+bash scripts/build_apk.sh --low-ram --copy-to-downloads
 # Générer l'archive d'intégration GitHub (sous android/, sans toucher aux fichiers Python) -> dist/UAO-System-Android.zip
 bash scripts/package_android_zip.sh
 ```

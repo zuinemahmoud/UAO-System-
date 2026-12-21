@@ -57,6 +57,37 @@ data class PresetEntity(
     val updatedAt: Long
 )
 
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "playlist_tracks",
+    primaryKeys = ["playlistId", "trackId"],
+    indices = [Index("trackId")]
+)
+data class PlaylistTrackCrossRef(
+    val playlistId: Long,
+    val trackId: Long,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "watched_folders",
+    indices = [Index(value = ["treeUri"], unique = true)]
+)
+data class WatchedFolderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val treeUri: String,
+    val displayName: String,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastScannedAt: Long = 0L
+)
+
 @Dao
 interface AudioTrackDao {
     @Query("SELECT * FROM audio_tracks ORDER BY importedAt DESC")
@@ -64,6 +95,9 @@ interface AudioTrackDao {
 
     @Query("SELECT * FROM audio_tracks WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): AudioTrackEntity?
+
+    @Query("SELECT * FROM audio_tracks WHERE sha256 = :hash LIMIT 1")
+    suspend fun findBySha256(hash: String): AudioTrackEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: AudioTrackEntity): Long
@@ -108,17 +142,107 @@ interface PresetDao {
     suspend fun deleteCustomById(id: Long)
 }
 
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY addedAt ASC")
+    fun observeTrackIds(playlistId: Long): Flow<List<Long>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(entity: PlaylistEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addTrackToPlaylist(ref: PlaylistTrackCrossRef)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun clearPlaylistTracks(playlistId: Long)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deletePlaylistById(id: Long)
+}
+
+@Dao
+interface WatchedFolderDao {
+    @Query("SELECT * FROM watched_folders ORDER BY addedAt DESC")
+    fun observeAll(): Flow<List<WatchedFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(entity: WatchedFolderEntity): Long
+
+    @Query("UPDATE watched_folders SET lastScannedAt = :timestamp WHERE id = :id")
+    suspend fun markScanned(id: Long, timestamp: Long)
+
+    @Query("DELETE FROM watched_folders WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
 @Database(
-    entities = [AudioTrackEntity::class, OperationReportEntity::class, PresetEntity::class],
-    version = 1,
+    entities = [
+        AudioTrackEntity::class,
+        OperationReportEntity::class,
+        PresetEntity::class,
+        PlaylistEntity::class,
+        PlaylistTrackCrossRef::class,
+        WatchedFolderEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class UaoDatabase : RoomDatabase() {
     abstract fun audioTrackDao(): AudioTrackDao
     abstract fun reportDao(): OperationReportDao
     abstract fun presetDao(): PresetDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun watchedFolderDao(): WatchedFolderDao
 
     companion object {
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playlists` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playlist_tracks` (
+                        `playlistId` INTEGER NOT NULL,
+                        `trackId` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`playlistId`, `trackId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_playlist_tracks_trackId` ON `playlist_tracks` (`trackId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `watched_folders` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `treeUri` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastScannedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_watched_folders_treeUri` ON `watched_folders` (`treeUri`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: UaoDatabase? = null
 
@@ -128,7 +252,9 @@ abstract class UaoDatabase : RoomDatabase() {
                     context.applicationContext,
                     UaoDatabase::class.java,
                     "uao_system_local.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build().also { INSTANCE = it }
             }
         }
     }

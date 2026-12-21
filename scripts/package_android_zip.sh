@@ -32,6 +32,7 @@ tmp_zip = out_zip.with_suffix(".zip.tmp")
 
 EXCLUDED_DIRS = {
     ".git",
+    ".github",
     ".gradle",
     ".kotlin",
     ".idea",

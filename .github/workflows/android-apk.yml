@@ -1,53 +1,54 @@
-name: UAO Android APK
+name: Android Debug APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
-permissions:
-  contents: read
-
-concurrency:
-  group: uao-android-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build:
-    name: Test and build APK
+  build-debug-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
-      - name: Java 17
-        uses: actions/setup-java@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
+          cache: gradle
 
       - name: Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android 37
         run: |
           yes | sdkmanager --licenses
           sdkmanager "platforms;android-37" "platform-tools"
 
-      - name: Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Test and build UAO
+      - name: Build & verify debug APK (unit tests + assembleDebug)
         run: bash scripts/build_apk.sh
 
-      - name: Upload APK
+      - name: Verify APK artifacts and SHA-256
+        run: |
+          test -s dist/UAO.apk
+          test -s dist/UAO.apk.sha256
+          ls -lh dist/UAO.apk dist/UAO.apk.sha256
+          (cd dist && sha256sum -c UAO.apk.sha256)
+
+      - name: Upload UAO.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UAO-Android-APK
+          name: UAO-Debug-APK
+          if-no-files-found: error
           path: |
             dist/UAO.apk
             dist/UAO.apk.sha256
-          if-no-files-found: error
-          retention-days: 14

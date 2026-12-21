@@ -11,10 +11,13 @@ APK_SOURCE="${ROOT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 APK_DEST="${DIST_DIR}/UAO.apk"
 SHA_DEST="${DIST_DIR}/UAO.apk.sha256"
 DOCS_DEST="${HOME}/storage/shared/Documents/UAO.apk"
+DOWNLOADS_DIR="${HOME}/storage/shared/Download/UAO"
+DOWNLOADS_DEST="${DOWNLOADS_DIR}/UAO.apk"
 
 RUN_TESTS=1
 LOW_RAM=0
 COPY_TO_DOCS=0
+COPY_TO_DOWNLOADS=0
 
 usage() {
   cat <<'EOF'
@@ -23,6 +26,7 @@ Usage : bash scripts/build_apk.sh [options]
 Options :
   --skip-tests         Ignore les tests unitaires JVM/Robolectric avant la compilation.
   --low-ram            Limite la mémoire Gradle (-Xmx1536m, --no-daemon, 2 workers) pour appareils modestes / Termux.
+  --copy-to-downloads  Copie dist/UAO.apk vers ~/storage/shared/Download/UAO/UAO.apk si accessible.
   --copy-to-documents  Copie dist/UAO.apk vers ~/storage/shared/Documents/UAO.apk si accessible.
   -h, --help           Affiche cette aide.
 EOF
@@ -32,6 +36,7 @@ for arg in "$@"; do
   case "$arg" in
     --skip-tests) RUN_TESTS=0 ;;
     --low-ram) LOW_RAM=1 ;;
+    --copy-to-downloads) COPY_TO_DOWNLOADS=1 ;;
     --copy-to-documents) COPY_TO_DOCS=1 ;;
     -h|--help)
       usage
@@ -45,9 +50,9 @@ for arg in "$@"; do
   esac
 done
 
-# Détection automatique de Termux pour copier vers Documents si le stockage est déjà monté.
-if [[ -n "${TERMUX_VERSION:-}" && -d "${HOME}/storage/shared/Documents" ]]; then
-  COPY_TO_DOCS=1
+# Détection automatique de Termux pour copier vers Download/UAO/UAO.apk si le stockage est monté.
+if [[ -n "${TERMUX_VERSION:-}" && -d "${HOME}/storage/shared/Download" ]]; then
+  COPY_TO_DOWNLOADS=1
 fi
 
 cd "${ROOT_DIR}"
@@ -135,10 +140,24 @@ echo "  Chemin  : ${APK_DEST}"
 echo "  Taille  : ${APK_BYTES} octets"
 echo "  SHA-256 : ${APK_SHA256}"
 
+if [[ "${COPY_TO_DOWNLOADS}" -eq 1 ]]; then
+  if [[ -d "${HOME}/storage/shared/Download" ]]; then
+    mkdir -p "${DOWNLOADS_DIR}"
+    cp -f "${APK_DEST}" "${DOWNLOADS_DEST}.tmp"
+    mv -f "${DOWNLOADS_DEST}.tmp" "${DOWNLOADS_DEST}"
+    chmod 0644 "${DOWNLOADS_DEST}"
+    cp -f "${SHA_DEST}" "${DOWNLOADS_DEST}.sha256"
+    echo "  Copie   : ${DOWNLOADS_DEST}"
+  else
+    echo "  Copie vers Download/UAO ignorée : ${HOME}/storage/shared/Download introuvable (exécutez termux-setup-storage)."
+  fi
+fi
+
 if [[ "${COPY_TO_DOCS}" -eq 1 ]]; then
   if [[ -d "${HOME}/storage/shared/Documents" ]]; then
     cp -f "${APK_DEST}" "${DOCS_DEST}.tmp"
     mv -f "${DOCS_DEST}.tmp" "${DOCS_DEST}"
+    chmod 0644 "${DOCS_DEST}"
     cp -f "${SHA_DEST}" "${DOCS_DEST}.sha256"
     echo "  Copie   : ${DOCS_DEST}"
   else
