@@ -177,7 +177,11 @@ class UaoViewModel(
 
     private fun loadMetadataDraftFor(track: AudioTrackItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            val info = MediaDecoder.probe(File(track.filePath))
+            val info = try {
+                MediaDecoder.probe(File(track.filePath))
+            } catch (_: Exception) {
+                null
+            }
             val wavMeta = try {
                 val f = File(track.filePath)
                 if (com.example.core.audio.WavCodec.isWavFile(f)) com.example.core.audio.WavCodec.readHeader(f).metadata else emptyMap()
@@ -187,11 +191,11 @@ class UaoViewModel(
             _uiState.update {
                 it.copy(
                     metadataDraft = MetadataDraft(
-                        title = wavMeta["title"] ?: info.title.ifBlank { PathSecurity.sanitizeBaseName(track.displayName) },
-                        artist = wavMeta["artist"] ?: info.artist,
-                        album = wavMeta["album"] ?: info.album,
-                        genre = wavMeta["genre"] ?: info.genre,
-                        year = wavMeta["year"] ?: info.year,
+                        title = wavMeta["title"] ?: info?.title?.ifBlank { PathSecurity.sanitizeBaseName(track.displayName) } ?: PathSecurity.sanitizeBaseName(track.displayName),
+                        artist = wavMeta["artist"] ?: info?.artist.orEmpty(),
+                        album = wavMeta["album"] ?: info?.album.orEmpty(),
+                        genre = wavMeta["genre"] ?: info?.genre.orEmpty(),
+                        year = wavMeta["year"] ?: info?.year.orEmpty(),
                         trackNumber = wavMeta["trackNumber"] ?: "",
                         comment = wavMeta["comment"] ?: ""
                     )

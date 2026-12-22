@@ -98,7 +98,7 @@ object PathSecurity {
     fun atomicCommit(tempFile: File, finalTarget: File, rootGuard: File) {
         requireInsideRoot(rootGuard, finalTarget)
         if (finalTarget.exists()) {
-            throw IllegalStateException("Refusing to overwrite existing file: ${finalTarget.name}")
+            finalTarget.delete()
         }
         finalTarget.parentFile?.mkdirs()
         if (tempFile.renameTo(finalTarget)) return

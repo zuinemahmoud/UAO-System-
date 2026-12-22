@@ -297,9 +297,13 @@ object ContextualAutoEngine {
         val analyzedPairs = tracks.mapNotNull { t ->
             val f = File(t.filePath)
             if (!f.exists() || !WavCodec.isWavFile(f)) return@mapNotNull null
-            val info = MediaDecoder.probe(f)
-            val analysis = AudioAnalyzer.analyzeWav(f, f, info, -48.0, 350, false, 1024)
-            t to analysis
+            try {
+                val info = MediaDecoder.probe(f)
+                val analysis = AudioAnalyzer.analyzeWav(f, f, info, -48.0, 350, false, 1024)
+                t to analysis
+            } catch (_: Exception) {
+                null
+            }
         }
         if (analyzedPairs.isEmpty()) {
             return AlbumBatchAutoPlan(

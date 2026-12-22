@@ -9,13 +9,30 @@ import java.io.InputStream
 import kotlin.math.min
 
 /**
- * Pure-Kotlin RFC 9639 lossless FLAC decoder (8/16/24-bit PCM, mono/stereo).
- * Supports CONSTANT, VERBATIM, FIXED (0..4), LPC (1..32), INDEPENDENT/LEFT_SIDE/RIGHT_SIDE/MID_SIDE,
- * wasted-bit shifting, and Partitioned Rice / Rice2 + escaped sub-partitions.
- * Used both as a JVM/universal fallback when MediaExtractor is unavailable and to preserve true
- * 24-bit lossless PCM headroom during post-decode verification and DSP staging.
+ * Pure-Kotlin RFC 9639 lossless FLAC decoder (8/16/24-bit PCM, mono/stereo)
+ * with strict CRC-8 header and CRC-16 frame verification.
  */
 object FlacDecoder {
+
+    private val CRC8_TABLE = IntArray(256).also { table ->
+        for (i in 0 until 256) {
+            var crc = i
+            for (b in 0 until 8) {
+                crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF
+            }
+            table[i] = crc
+        }
+    }
+
+    private val CRC16_TABLE = IntArray(256).also { table ->
+        for (i in 0 until 256) {
+            var crc = i shl 8
+            for (b in 0 until 8) {
+                crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) and 0xFFFF else (crc shl 1) and 0xFFFF
+            }
+            table[i] = crc
+        }
+    }
 
     fun decodeFlacToWav(
         flacFile: File,
@@ -97,23 +114,23 @@ object FlacDecoder {
 
                 while (true) {
                     if (isCancelled()) throw InterruptedException("FLAC decode canceled")
+                    br.startNewFrame()
                     val peek = br.peekByteOrEof()
                     if (peek < 0) break
 
                     val sync = br.readBits(14)
                     if (sync != 0x3FFE) {
-                        // Tolerate trailing zero padding or EOF cleanly
                         if (decodedFrames > 0L && (streamTotalSamples == 0L || decodedFrames >= streamTotalSamples)) break
                         throw IOException("Invalid FLAC frame sync 0x${sync.toString(16)} at frame=$decodedFrames")
                     }
-                    br.readBits(1) // reserved (0)
+                    br.readBits(1) // reserved
                     br.readBits(1) // blocking strategy
 
                     val blockCode = br.readBits(4)
                     val srCode = br.readBits(4)
                     val chAssign = br.readBits(4)
                     val bpsCode = br.readBits(3)
-                    br.readBits(1) // reserved (0)
+                    br.readBits(1) // reserved
 
                     val frameCh = when (chAssign) {
                         in 0..7 -> chAssign + 1
@@ -122,7 +139,7 @@ object FlacDecoder {
                     }
                     if (frameCh > 2) throw IOException("Multi-channel FLAC ($frameCh ch) unsupported")
 
-                    readUtf8Number(br) // sample or frame number
+                    readUtf8Number(br)
 
                     val blockSize = when (blockCode) {
                         1 -> 192
@@ -134,13 +151,17 @@ object FlacDecoder {
                     }
 
                     when (srCode) {
-                        12 -> { br.readBits(8) * 1000 }
-                        13 -> { br.readBits(16) }
-                        14 -> { br.readBits(16) * 10 }
-                        else -> streamSr
+                        12 -> br.readBits(8)
+                        13 -> br.readBits(16)
+                        14 -> br.readBits(16)
+                        else -> Unit
                     }
 
-                    br.readBits(8) // CRC-8
+                    val expectedCrc8 = br.readBits(8)
+                    val computedCrc8 = br.computeHeaderCrc8()
+                    if (computedCrc8 != expectedCrc8) {
+                        throw IOException("FLAC frame header CRC-8 mismatch: expected 0x${expectedCrc8.toString(16)}, got 0x${computedCrc8.toString(16)}")
+                    }
 
                     val frameBps = when (bpsCode) {
                         0 -> streamBps
@@ -171,7 +192,11 @@ object FlacDecoder {
                     }
 
                     br.alignToByte()
-                    br.readBits(16) // CRC-16
+                    val expectedCrc16 = br.readBits(16)
+                    val computedCrc16 = br.computeFrameCrc16()
+                    if (computedCrc16 != expectedCrc16) {
+                        throw IOException("FLAC frame CRC-16 mismatch: expected 0x${expectedCrc16.toString(16)}, got 0x${computedCrc16.toString(16)}")
+                    }
 
                     val scaleInv = 1.0 / (1L shl (frameBps - 1)).toDouble()
                     val leftArr = subSamples[0]
@@ -189,9 +214,9 @@ object FlacDecoder {
                             var l = leftArr[i]
                             var r = rightArr[i]
                             when (chAssign) {
-                                8 -> r = l - r // LEFT_SIDE
-                                9 -> l = r + l // RIGHT_SIDE
-                                10 -> { // MID_SIDE
+                                8 -> r = l - r
+                                9 -> l = r + l
+                                10 -> {
                                     val mid = (l shl 1) + (r and 1)
                                     val side = r
                                     l = (mid + side) shr 1
@@ -228,33 +253,33 @@ object FlacDecoder {
     }
 
     private fun decodeSubframe(br: BitReader, dst: IntArray, n: Int, subBps: Int) {
-        br.readBits(1) // zero padding
+        br.readBits(1)
         val type = br.readBits(6)
         val hasWasted = br.readBits(1) == 1
         val wasted = if (hasWasted) br.readUnary() + 1 else 0
         val effBps = subBps - wasted
 
         when {
-            type == 0 -> { // CONSTANT
+            type == 0 -> {
                 val cVal = br.readSignedBits(effBps)
                 for (i in 0 until n) dst[i] = cVal
             }
-            type == 1 -> { // VERBATIM
+            type == 1 -> {
                 for (i in 0 until n) dst[i] = br.readSignedBits(effBps)
             }
-            type in 8..12 -> { // FIXED order 0..4
+            type in 8..12 -> {
                 val order = type - 8
                 for (i in 0 until order) dst[i] = br.readSignedBits(effBps)
                 decodeResiduals(br, dst, n, order)
                 when (order) {
-                    0 -> Unit // residuals are already samples
+                    0 -> Unit
                     1 -> for (i in 1 until n) dst[i] = dst[i] + dst[i - 1]
                     2 -> for (i in 2 until n) dst[i] = dst[i] + 2 * dst[i - 1] - dst[i - 2]
                     3 -> for (i in 3 until n) dst[i] = dst[i] + 3 * dst[i - 1] - 3 * dst[i - 2] + dst[i - 3]
                     4 -> for (i in 4 until n) dst[i] = dst[i] + 4 * dst[i - 1] - 6 * dst[i - 2] + 4 * dst[i - 3] - dst[i - 4]
                 }
             }
-            type in 32..63 -> { // LPC order 1..32
+            type in 32..63 -> {
                 val order = type - 31
                 for (i in 0 until order) dst[i] = br.readSignedBits(effBps)
                 val coeffPrec = br.readBits(4) + 1
@@ -338,6 +363,20 @@ object FlacDecoder {
     private class BitReader(private val input: InputStream) {
         private var bitAcc = 0L
         private var bitCount = 0
+        private var frameBuf = ByteArray(65536)
+        var frameLen = 0
+            private set
+
+        fun startNewFrame() {
+            frameLen = 0
+        }
+
+        private fun appendFrameByte(b: Int) {
+            if (frameLen >= frameBuf.size) {
+                frameBuf = frameBuf.copyOf(frameBuf.size * 2)
+            }
+            frameBuf[frameLen++] = b.toByte()
+        }
 
         fun peekByteOrEof(): Int {
             if (bitCount >= 8) {
@@ -347,7 +386,8 @@ object FlacDecoder {
             if (next < 0) return -1
             bitAcc = (bitAcc shl 8) or (next and 0xFF).toLong()
             bitCount += 8
-            return ((bitAcc ushr (bitCount - 8)) and 0xFFL).toInt()
+            appendFrameByte(next)
+            return next
         }
 
         private fun ensure(needed: Int) {
@@ -356,6 +396,7 @@ object FlacDecoder {
                 if (b < 0) throw EOFException("Unexpected EOF in FLAC stream")
                 bitAcc = (bitAcc shl 8) or (b and 0xFF).toLong()
                 bitCount += 8
+                appendFrameByte(b)
             }
         }
 
@@ -400,6 +441,27 @@ object FlacDecoder {
                 bitCount -= drop
                 bitAcc = if (bitCount > 0) bitAcc and ((1L shl bitCount) - 1L) else 0L
             }
+        }
+
+        fun computeHeaderCrc8(): Int {
+            // Header bytes are from index 0 up to frameLen - 1 (excluding the CRC-8 byte itself)
+            var crc = 0
+            val end = (frameLen - 1).coerceAtLeast(0)
+            for (i in 0 until end) {
+                crc = CRC8_TABLE[(crc xor (frameBuf[i].toInt() and 0xFF)) and 0xFF]
+            }
+            return crc
+        }
+
+        fun computeFrameCrc16(): Int {
+            // Frame bytes are from index 0 up to frameLen - 2 (excluding the 2-byte CRC-16 footer)
+            var crc = 0
+            val end = (frameLen - 2).coerceAtLeast(0)
+            for (i in 0 until end) {
+                val byteVal = frameBuf[i].toInt() and 0xFF
+                crc = ((crc shl 8) xor CRC16_TABLE[((crc ushr 8) xor byteVal) and 0xFF]) and 0xFFFF
+            }
+            return crc
         }
     }
 }

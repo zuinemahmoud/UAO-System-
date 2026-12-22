@@ -55,6 +55,7 @@ jobs:
           test -s dist/UAO.apk.sha256
           ls -lh dist/UAO.apk dist/UAO.apk.sha256
           (cd dist && sha256sum -c UAO.apk.sha256)
+          unzip -l dist/UAO.apk | grep "assets/basicpitch.tflite"
 
       - name: Upload UAO.apk artifact
         uses: actions/upload-artifact@v4

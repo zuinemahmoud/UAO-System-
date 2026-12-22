@@ -10,6 +10,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -362,38 +363,112 @@ object OggOpusEncoder {
         return v
     }
 
-    private fun parseOggPages(file: File, onPage: (granulePos: Long, packets: List<ByteArray>) -> Boolean) {
-        val bytes = file.readBytes()
-        var pos = 0
-        val pending = ByteArrayOutputStream()
-        while (pos + 27 <= bytes.size) {
-            if (bytes[pos] != 'O'.code.toByte() ||
-                bytes[pos + 1] != 'g'.code.toByte() ||
-                bytes[pos + 2] != 'g'.code.toByte() ||
-                bytes[pos + 3] != 'S'.code.toByte()
-            ) {
-                pos++
-                continue
-            }
-            val granule = readLe64(bytes, pos + 6)
-            val segCount = bytes[pos + 26].toInt() and 0xFF
-            val headerEnd = pos + 27 + segCount
-            if (headerEnd > bytes.size) break
-            var payloadOffset = headerEnd
-            val packets = mutableListOf<ByteArray>()
-            for (s in 0 until segCount) {
-                val segLen = bytes[pos + 27 + s].toInt() and 0xFF
-                if (payloadOffset + segLen > bytes.size) break
-                pending.write(bytes, payloadOffset, segLen)
-                payloadOffset += segLen
-                if (segLen < 255) {
-                    packets.add(pending.toByteArray())
-                    pending.reset()
-                }
-            }
-            pos = payloadOffset
-            if (packets.isNotEmpty() && !onPage(granule, packets)) break
+    private fun updateOggCrc32(currentCrc: Int, data: ByteArray, off: Int = 0, len: Int = data.size): Int {
+        var crc = currentCrc
+        val end = off + len
+        for (i in off until end) {
+            val idx = ((crc ushr 24) xor (data[i].toInt() and 0xFF)) and 0xFF
+            crc = (crc shl 8) xor OGG_CRC_TABLE[idx]
         }
+        return crc
+    }
+
+    private fun parseOggPages(
+        file: File,
+        verifyCrc: Boolean = true,
+        onPage: (granulePos: Long, isEos: Boolean, packets: List<ByteArray>) -> Boolean
+    ) {
+        java.io.BufferedInputStream(java.io.FileInputStream(file), 64 * 1024).use { bis ->
+            val pending = ByteArrayOutputStream()
+            val headerBuf = ByteArray(27)
+            while (true) {
+                var found = false
+                var b = bis.read()
+                while (b != -1) {
+                    if (b == 'O'.code) {
+                        bis.mark(4)
+                        val next3 = ByteArray(3)
+                        if (bis.read(next3) == 3 && next3[0] == 'g'.code.toByte() && next3[1] == 'g'.code.toByte() && next3[2] == 'S'.code.toByte()) {
+                            found = true
+                            break
+                        }
+                        bis.reset()
+                    }
+                    b = bis.read()
+                }
+                if (!found) break
+
+                headerBuf[0] = 'O'.code.toByte()
+                headerBuf[1] = 'g'.code.toByte()
+                headerBuf[2] = 'g'.code.toByte()
+                headerBuf[3] = 'S'.code.toByte()
+                if (bis.readNBytesCompat(headerBuf, 4, 23) < 23) {
+                    throw java.io.EOFException("Truncated Ogg page header in ${file.name}")
+                }
+
+                val headerType = headerBuf[5].toInt() and 0xFF
+                val isEos = (headerType and 0x04) != 0
+                val granule = readLe64(headerBuf, 6)
+                val expectedCrc = readLe32(headerBuf, 22)
+                val segCount = headerBuf[26].toInt() and 0xFF
+                val lacing = ByteArray(segCount)
+                if (bis.readNBytesCompat(lacing, 0, segCount) < segCount) {
+                    throw java.io.EOFException("Truncated Ogg page lacing in ${file.name}")
+                }
+
+                var totalPayload = 0
+                val segLens = IntArray(segCount)
+                for (i in 0 until segCount) {
+                    val sl = lacing[i].toInt() and 0xFF
+                    segLens[i] = sl
+                    totalPayload += sl
+                }
+
+                val payload = ByteArray(totalPayload)
+                if (bis.readNBytesCompat(payload, 0, totalPayload) < totalPayload) {
+                    throw java.io.EOFException("Truncated Ogg page payload in ${file.name}")
+                }
+
+                if (verifyCrc) {
+                    headerBuf[22] = 0
+                    headerBuf[23] = 0
+                    headerBuf[24] = 0
+                    headerBuf[25] = 0
+                    var runningCrc = updateOggCrc32(0, headerBuf, 0, 27)
+                    runningCrc = updateOggCrc32(runningCrc, lacing, 0, segCount)
+                    runningCrc = updateOggCrc32(runningCrc, payload, 0, totalPayload)
+                    if (runningCrc != expectedCrc) {
+                        throw java.io.IOException(
+                            "Corrupt Ogg page in ${file.name}: CRC-32 mismatch (expected 0x${expectedCrc.toUInt().toString(16)}, got 0x${runningCrc.toUInt().toString(16)})"
+                        )
+                    }
+                }
+
+                var payOff = 0
+                val packets = mutableListOf<ByteArray>()
+                for (s in 0 until segCount) {
+                    val segLen = segLens[s]
+                    pending.write(payload, payOff, segLen)
+                    payOff += segLen
+                    if (segLen < 255) {
+                        packets.add(pending.toByteArray())
+                        pending.reset()
+                    }
+                }
+                if (packets.isNotEmpty() && !onPage(granule, isEos, packets)) break
+                if (isEos) break
+            }
+        }
+    }
+
+    private fun InputStream.readNBytesCompat(buf: ByteArray, off: Int, len: Int): Int {
+        var total = 0
+        while (total < len) {
+            val r = read(buf, off + total, len - total)
+            if (r <= 0) break
+            total += r
+        }
+        return total
     }
 
     fun probeOggOpus(file: File): AudioContainerInfo? {
@@ -414,57 +489,62 @@ object OggOpusEncoder {
         var genre = ""
         var year = ""
 
-        parseOggPages(file) { granule, packets ->
-            if (granule > 0L) lastGranule = granule
-            for (pkt in packets) {
-                if (pkt.size >= 19 &&
-                    pkt[0] == 'O'.code.toByte() && pkt[1] == 'p'.code.toByte() &&
-                    pkt[2] == 'u'.code.toByte() && pkt[3] == 's'.code.toByte() &&
-                    pkt[4] == 'H'.code.toByte() && pkt[5] == 'e'.code.toByte() &&
-                    pkt[6] == 'a'.code.toByte() && pkt[7] == 'd'.code.toByte()
-                ) {
-                    foundOpus = true
-                    channels = (pkt[9].toInt() and 0xFF).coerceIn(1, 2)
-                    preSkip = readLe16(pkt, 10)
-                } else if (pkt.size >= 16 &&
-                    pkt[0] == 'O'.code.toByte() && pkt[1] == 'p'.code.toByte() &&
-                    pkt[2] == 'u'.code.toByte() && pkt[3] == 's'.code.toByte() &&
-                    pkt[4] == 'T'.code.toByte() && pkt[5] == 'a'.code.toByte() &&
-                    pkt[6] == 'g'.code.toByte() && pkt[7] == 's'.code.toByte()
-                ) {
-                    var off = 8
-                    if (off + 4 <= pkt.size) {
-                        val vendorLen = readLe32(pkt, off)
-                        off += 4 + vendorLen.coerceAtLeast(0)
-                    }
-                    if (off + 4 <= pkt.size) {
-                        val count = readLe32(pkt, off).coerceIn(0, 128)
-                        off += 4
-                        repeat(count) {
-                            if (off + 4 <= pkt.size) {
-                                val len = readLe32(pkt, off).coerceIn(0, pkt.size - off - 4)
-                                off += 4
-                                val comment = String(pkt, off, len, Charsets.UTF_8)
-                                off += len
-                                val eq = comment.indexOf('=')
-                                if (eq > 0) {
-                                    val k = comment.substring(0, eq).uppercase()
-                                    val v = comment.substring(eq + 1)
-                                    when (k) {
-                                        "TITLE" -> title = v
-                                        "ARTIST" -> artist = v
-                                        "ALBUM" -> album = v
-                                        "GENRE" -> genre = v
-                                        "DATE" -> year = v
+        try {
+            parseOggPages(file, verifyCrc = true) { granule, _, packets ->
+                if (granule > 0L) lastGranule = granule
+                for (pkt in packets) {
+                    if (pkt.size >= 19 &&
+                        pkt[0] == 'O'.code.toByte() && pkt[1] == 'p'.code.toByte() &&
+                        pkt[2] == 'u'.code.toByte() && pkt[3] == 's'.code.toByte() &&
+                        pkt[4] == 'H'.code.toByte() && pkt[5] == 'e'.code.toByte() &&
+                        pkt[6] == 'a'.code.toByte() && pkt[7] == 'd'.code.toByte()
+                    ) {
+                        foundOpus = true
+                        channels = (pkt[9].toInt() and 0xFF).coerceIn(1, 2)
+                        preSkip = readLe16(pkt, 10)
+                    } else if (pkt.size >= 16 &&
+                        pkt[0] == 'O'.code.toByte() && pkt[1] == 'p'.code.toByte() &&
+                        pkt[2] == 'u'.code.toByte() && pkt[3] == 's'.code.toByte() &&
+                        pkt[4] == 'T'.code.toByte() && pkt[5] == 'a'.code.toByte() &&
+                        pkt[6] == 'g'.code.toByte() && pkt[7] == 's'.code.toByte()
+                    ) {
+                        var off = 8
+                        if (off + 4 <= pkt.size) {
+                            val vendorLen = readLe32(pkt, off)
+                            off += 4 + vendorLen.coerceAtLeast(0)
+                        }
+                        if (off + 4 <= pkt.size) {
+                            val count = readLe32(pkt, off).coerceIn(0, 128)
+                            off += 4
+                            repeat(count) {
+                                if (off + 4 <= pkt.size) {
+                                    val len = readLe32(pkt, off).coerceIn(0, pkt.size - off - 4)
+                                    off += 4
+                                    val comment = String(pkt, off, len, Charsets.UTF_8)
+                                    off += len
+                                    val eq = comment.indexOf('=')
+                                    if (eq > 0) {
+                                        val k = comment.substring(0, eq).uppercase()
+                                        val v = comment.substring(eq + 1)
+                                        when (k) {
+                                            "TITLE" -> title = v
+                                            "ARTIST" -> artist = v
+                                            "ALBUM" -> album = v
+                                            "GENRE" -> genre = v
+                                            "DATE" -> year = v
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                true
             }
-            true
+        } catch (_: Exception) {
+            return null
         }
+
         if (!foundOpus) return null
         val totalSamples = (lastGranule - preSkip).coerceAtLeast(0L)
         val durationMs = (totalSamples * 1000L) / OPUS_RATE
@@ -494,19 +574,13 @@ object OggOpusEncoder {
         var initialPreSkip = 0
         var preSkipRemaining = 0
         var decoder: io.github.jaredmdobson.concentus.OpusDecoder? = null
-        var lastGranule = 0L
         var totalFramesWritten = 0L
         val pcmShort = ShortArray(5760 * 2)
         val pcmDouble = DoubleArray(5760 * 2)
 
-        parseOggPages(opusFile) { granule, _ ->
-            if (granule > 0L) lastGranule = granule
-            true
-        }
-
         var writer: WavCodec.StreamingWavWriter? = null
         try {
-            parseOggPages(opusFile) { _, packets ->
+            parseOggPages(opusFile, verifyCrc = true) { granule, isEos, packets ->
                 if (isCancelled()) throw InterruptedException("Opus decode canceled")
                 for (pkt in packets) {
                     if (pkt.size >= 8 &&
@@ -536,12 +610,11 @@ object OggOpusEncoder {
                             preSkipRemaining -= skip
                             val usable = decodedFrames - skip
                             if (usable > 0) {
-                                val targetTotal = if (lastGranule > initialPreSkip) {
-                                    (lastGranule - initialPreSkip).coerceAtLeast(0L)
-                                } else Long.MAX_VALUE
-                                val maxAllowed = if (lastGranule > initialPreSkip) {
+                                val maxAllowed = if (isEos && granule > initialPreSkip) {
+                                    val targetTotal = (granule - initialPreSkip).coerceAtLeast(0L)
                                     ((targetTotal - totalFramesWritten).coerceAtLeast(0L)).coerceAtMost(usable.toLong()).toInt()
                                 } else usable
+
                                 if (maxAllowed > 0) {
                                     val totalSamples = maxAllowed * channels
                                     val startSample = skip * channels

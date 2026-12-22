@@ -247,12 +247,36 @@ object ModelOrchestrator {
             val check = ModelCatalog.validateModelFileForInstall(tmpFile, spec.category, spec.expectedSha256)
             if (!check.valid) {
                 tmpFile.delete()
+                updateState(spec.id) {
+                    it.copy(
+                        state = ModelInstallState.FAILED,
+                        progress = 0f,
+                        message = check.error ?: "Asset integrity check failed"
+                    )
+                }
                 return null
             }
             PathSecurity.atomicCommit(tmpFile, targetFile, modelsDir.parentFile ?: modelsDir)
+            updateState(spec.id) {
+                it.copy(
+                    state = ModelInstallState.INSTALLED,
+                    progress = 1f,
+                    installedPath = targetFile.absolutePath,
+                    verifiedSha256 = check.actualSha256,
+                    fileSizeBytes = check.actualSizeBytes,
+                    message = "Ready (${check.actualSizeBytes / 1024} KB verified)"
+                )
+            }
             targetFile
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             if (tmpFile.exists()) tmpFile.delete()
+            updateState(spec.id) {
+                it.copy(
+                    state = ModelInstallState.FAILED,
+                    progress = 0f,
+                    message = "Failed to extract asset '${spec.bundledAssetName}': ${e.message}"
+                )
+            }
             null
         }
     }

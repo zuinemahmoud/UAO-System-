@@ -53,10 +53,7 @@ object AutopilotJobStore {
         val tmp = File(tempDir, "$CHECKPOINT_FILE.tmp")
         val target = File(tempDir, CHECKPOINT_FILE)
         tmp.writeText(obj.toString(2), Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(obj.toString(2), Charsets.UTF_8)
-            tmp.delete()
-        }
+        PathSecurity.atomicCommit(tmp, target, tempDir)
     }
 
     fun loadCheckpoint(tempDir: File): AutopilotCheckpoint? {

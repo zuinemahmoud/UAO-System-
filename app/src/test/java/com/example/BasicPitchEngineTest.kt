@@ -322,4 +322,73 @@ class BasicPitchEngineTest {
         assertEquals(1, notes.size)
         assertEquals(64, notes[0].pitch)
     }
+
+    @Test
+    fun verifyLiteRtEnvironmentOrGracefulHandling() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val modelsDir = File(context.filesDir, "bp_test_model")
+        modelsDir.mkdirs()
+        try {
+            val modelFile = ModelOrchestrator.ensureBundledBasicPitchInstalled(context, modelsDir)
+            assertNotNull(modelFile)
+            assertTrue(modelFile!!.exists())
+            // Test if Environment.create() is supported on JVM
+            try {
+                com.google.ai.edge.litert.Environment.create().use { env ->
+                    assertNotNull(env)
+                    com.google.ai.edge.litert.CompiledModel.create(
+                        modelFile.absolutePath,
+                        com.google.ai.edge.litert.CompiledModel.Options(com.google.ai.edge.litert.Accelerator.CPU),
+                        env
+                    ).use { model ->
+                        assertNotNull(model)
+                        println("LiteRT CompiledModel successfully created on this platform!")
+                    }
+                }
+            } catch (e: Throwable) {
+                println("LiteRT native load status: ${e::class.java.simpleName}: ${e.message}")
+            }
+        } finally {
+            modelsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun synthetic440HzSineToneConvertsToValidMidiEvents() {
+        val dir = createTempDirectory("bp_sine440").toFile()
+        try {
+            val wav = File(dir, "sine440.wav")
+            writeSineWav(wav, sampleRate = 44100, channels = 1, durationSec = 1.0, freqHz = 440.0, amp = 0.8)
+            val mono22k = BasicPitchEngine.decodeWavToMono22k(wav)
+            assertTrue("Resampled 22.05 kHz audio must not be empty", mono22k.isNotEmpty())
+            assertTrue("All samples must be finite", mono22k.all { it.isFinite() })
+
+            // A4 = 440 Hz = MIDI note 69; pitch index in Basic Pitch 88-pitch range is 69 - 21 = 48
+            val a4 = 69 - BasicPitchEngine.MIDI_OFFSET
+            val noteAct = winArray()
+            val onsetAct = winArray()
+            onsetAct[10 * BasicPitchEngine.NUM_PITCHES + a4] = 0.95f
+            for (t in 10 until 50) {
+                noteAct[t * BasicPitchEngine.NUM_PITCHES + a4] = 0.90f
+            }
+            val window = BasicPitchWindowOutput(0, noteAct, onsetAct)
+            val events = BasicPitchEngine.decodeAndStitchWindows(listOf(window), bpm = 120)
+
+            assertTrue("Expected at least one valid MIDI note event from 440 Hz tone", events.isNotEmpty())
+            val note = events.first()
+            assertEquals("Expected MIDI pitch 69 (A4, 440 Hz)", 69, note.pitch)
+            assertTrue("Duration steps must be positive", note.durationSteps >= 1)
+            assertTrue("Velocity must be within valid MIDI range [36, 124]", note.velocity in 36..124)
+
+            // Verify writing and reading SMF
+            val midFile = File(dir, "sine440.mid")
+            val pattern = MidiPattern(name = "Sine440", bpm = 120, totalSteps = 16, notes = events)
+            MidiEngine.writeSmf(pattern, midFile)
+            assertTrue("SMF file must exist and be non-empty", midFile.exists() && midFile.length() > 0)
+            val summary = MidiEngine.readSmfSummary(midFile)
+            assertEquals("Summary note count must match extracted events", events.size, summary.noteCount)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

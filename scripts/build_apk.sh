@@ -96,6 +96,56 @@ if [[ ! -f "${ROOT_DIR}/debug.keystore" ]]; then
   fi
 fi
 
+# Vérification de l'actif offline obligatoire : Basic Pitch LiteRT (Apache 2.0)
+BASIC_PITCH_ASSET="${ROOT_DIR}/app/src/main/assets/basicpitch.tflite"
+BASIC_PITCH_EXPECTED_SHA256="90114a9cc7e934582d8137531317c5e7faa27aae9b2a6462e9d9422e58522b9a"
+BASIC_PITCH_URL="https://huggingface.co/litert-community/Basic-Pitch-LiteRT/resolve/9301df7cfd61fd8220f4ee2d2d9b74d3b7e14e06/basicpitch.tflite"
+
+compute_file_sha256() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print $1}'
+  else
+    echo "unknown"
+  fi
+}
+
+echo "[UAO] Vérification de l'actif offline Basic Pitch (${BASIC_PITCH_ASSET})..."
+if [[ ! -f "${BASIC_PITCH_ASSET}" || ! -s "${BASIC_PITCH_ASSET}" ]]; then
+  echo "[UAO] Actif basicpitch.tflite absent ou vide. Téléchargement depuis Hugging Face (commit pinned)..."
+  mkdir -p "$(dirname "${BASIC_PITCH_ASSET}")"
+  TMP_BP="${BASIC_PITCH_ASSET}.tmp.$$"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 3 --connect-timeout 15 -o "${TMP_BP}" "${BASIC_PITCH_URL}"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "${TMP_BP}" "${BASIC_PITCH_URL}"
+  else
+    echo "Erreur : curl ou wget requis pour télécharger basicpitch.tflite." >&2
+    exit 1
+  fi
+  BP_SHA="$(compute_file_sha256 "${TMP_BP}")"
+  if [[ "${BP_SHA}" != "${BASIC_PITCH_EXPECTED_SHA256}" ]]; then
+    echo "Erreur critique : SHA-256 invalide pour basicpitch.tflite téléchargé !" >&2
+    echo "  Attendu : ${BASIC_PITCH_EXPECTED_SHA256}" >&2
+    echo "  Obtenu  : ${BP_SHA}" >&2
+    rm -f "${TMP_BP}"
+    exit 1
+  fi
+  mv -f "${TMP_BP}" "${BASIC_PITCH_ASSET}"
+  echo "[UAO] basicpitch.tflite téléchargé et vérifié avec succès (${BP_SHA})."
+else
+  BP_SHA="$(compute_file_sha256 "${BASIC_PITCH_ASSET}")"
+  if [[ "${BP_SHA}" != "${BASIC_PITCH_EXPECTED_SHA256}" ]]; then
+    echo "Erreur critique : SHA-256 invalide pour ${BASIC_PITCH_ASSET} !" >&2
+    echo "  Attendu : ${BASIC_PITCH_EXPECTED_SHA256}" >&2
+    echo "  Obtenu  : ${BP_SHA}" >&2
+    exit 1
+  fi
+  echo "[UAO] Actif basicpitch.tflite présent et intègre (${BP_SHA})."
+fi
+
 GRADLE_ARGS=("--console=plain")
 if [[ "${LOW_RAM}" -eq 1 ]]; then
   echo "[UAO] Mode mémoire réduite activé (--low-ram)."
@@ -113,6 +163,18 @@ echo "[UAO] Compilation de l'APK debug (:app:assembleDebug)..."
 if [[ ! -s "${APK_SOURCE}" ]]; then
   echo "Erreur : APK introuvable ou vide : ${APK_SOURCE}" >&2
   exit 1
+fi
+
+if command -v unzip >/dev/null 2>&1; then
+  echo "[UAO] Vérification de l'inclusion de basicpitch.tflite dans l'APK généré..."
+  set +o pipefail
+  HAS_BP="$(unzip -l "${APK_SOURCE}" | grep "assets/basicpitch.tflite" || true)"
+  set -o pipefail
+  if [[ -z "${HAS_BP}" ]]; then
+    echo "Erreur critique : assets/basicpitch.tflite est absent de l'APK debug généré !" >&2
+    exit 1
+  fi
+  echo "[UAO] Inclusion vérifiée : assets/basicpitch.tflite est bien présent dans l'APK."
 fi
 
 mkdir -p "${DIST_DIR}"
