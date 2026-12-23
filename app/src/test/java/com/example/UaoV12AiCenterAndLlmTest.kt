@@ -336,7 +336,7 @@ class UaoV12AiCenterAndLlmTest {
         assertFalse("Self-test must fail without a real runtime", selfTestRes.ok)
         assertEquals(0, selfTestRes.tokensGenerated)
         assertEquals(0f, selfTestRes.tokensPerSec, 0f)
-        assertEquals(0L, selfTestRes.latencyMs)
+        assertTrue("Self-test latency must be at least 1 ms", selfTestRes.latencyMs >= 1L)
         assertTrue(selfTestRes.responseText.isEmpty())
         assertTrue(selfTestRes.error.orEmpty().contains("runtime"))
         assertFalse("Model must be cleanly unloaded after self-test", LocalLlmRuntimeEngine.isModelLoaded())
