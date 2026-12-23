@@ -212,8 +212,21 @@ fun ExtensionCenterDialog(
                                 onTest = {
                                     scope.launch {
                                         statusMessage = "Test du composant ${report.name}..."
-                                        runDiagnostics()
-                                        statusMessage = "Test de ${report.name} terminé : ${if (report.selfTestPassed) "SUCCÈS" else "ÉCHEC"}"
+                                        val refreshed = withContext(Dispatchers.IO) {
+                                            EmbeddedComponentRegistry.runDiagnostics(
+                                                context,
+                                                File(context.cacheDir, "ext_diag").apply { mkdirs() }
+                                            )
+                                        }
+                                        val tested = refreshed.firstOrNull { it.id == report.id }
+                                        reports = refreshed
+                                        statusMessage = if (tested == null) {
+                                            "Composant introuvable lors du diagnostic."
+                                        } else if (tested.selfTestPassed) {
+                                            "Test réel de ${tested.name} : SUCCÈS"
+                                        } else {
+                                            "Test réel de ${tested.name} : ÉCHEC${tested.lastError?.let { " — $it" }.orEmpty()}"
+                                        }
                                     }
                                 }
                             )

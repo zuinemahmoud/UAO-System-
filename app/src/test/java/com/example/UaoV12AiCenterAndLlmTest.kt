@@ -201,24 +201,32 @@ class UaoV12AiCenterAndLlmTest {
         assertTrue("Must contain Llama 3.2 1B", modelIds.contains("llama32_1b_instruct_q4"))
         assertTrue("Must contain TinyLlama 1.1B", modelIds.contains("tinyllama_11b_q4"))
         assertTrue("Must contain Granite 1B", modelIds.contains("granite_1b_q4"))
+        assertTrue(
+            "LLM entries must stay non-selectable without a verified runtime",
+            catalog.filter { it.category == ModelCategory.LLM }.none {
+                it.selectable || ModelCatalog.isSpecSelectable(it)
+            }
+        )
     }
 
     @Test
     fun testGalaxyA05sHardwareSafetyAssessment() {
         val smol = ModelCatalog.findV12ModelById("smollm2_135m_q4")!!
         val smolVerdict = ModelCatalog.assessHardwareSafety(smol)
-        assertEquals(RamCompatibility.RECOMMENDED, smolVerdict.status)
-        assertTrue(smolVerdict.tag.contains("COMPATIBLE"))
+        assertEquals(RamCompatibility.DEFERRED, smolVerdict.status)
+        assertTrue(smolVerdict.tag.contains("NON VÉRIFIÉ"))
+        assertTrue(smolVerdict.explanation.contains("llama.cpp est intégré"))
+        assertFalse(ModelCatalog.isSpecSelectable(smol))
 
         val llama = ModelCatalog.findV12ModelById("llama32_1b_instruct_q4")!!
         val llamaVerdict = ModelCatalog.assessHardwareSafety(llama)
-        assertEquals(RamCompatibility.CAUTION, llamaVerdict.status)
-        assertTrue(llamaVerdict.tag.contains("RISQUÉ"))
+        assertEquals(RamCompatibility.DEFERRED, llamaVerdict.status)
+        assertTrue(llamaVerdict.tag.contains("NON VÉRIFIÉ"))
 
         val gemma = ModelCatalog.findV12ModelById("gemma2_2b_q4")!!
         val gemmaVerdict = ModelCatalog.assessHardwareSafety(gemma)
         assertEquals(RamCompatibility.DEFERRED, gemmaVerdict.status)
-        assertTrue(gemmaVerdict.tag.contains("DÉCONSEILLÉ"))
+        assertTrue(gemmaVerdict.tag.contains("NON VÉRIFIÉ"))
     }
 
     // -------------------------------------------------------------------------
@@ -289,23 +297,21 @@ class UaoV12AiCenterAndLlmTest {
         )
         val spec2 = spec1.copy(id = "m2", name = "Model 2", fileName = "model2.gguf")
 
-        // Load model 1
+        // GGUF parsing is not inference; never claim an absent runtime loaded the model.
         val res1 = LocalLlmRuntimeEngine.loadModel(context, spec1, gguf1)
-        assertTrue(res1.isSuccess)
-        assertEquals("m1", LocalLlmRuntimeEngine.getLoadedModelId())
+        assertTrue(res1.isFailure)
+        assertNull(LocalLlmRuntimeEngine.getLoadedModelId())
 
-        // Load model 2: must auto-unload model 1
         val res2 = LocalLlmRuntimeEngine.loadModel(context, spec2, gguf2)
-        assertTrue(res2.isSuccess)
-        assertEquals("m2", LocalLlmRuntimeEngine.getLoadedModelId())
+        assertTrue(res2.isFailure)
+        assertNull(LocalLlmRuntimeEngine.getLoadedModelId())
 
-        // Unload
         LocalLlmRuntimeEngine.unloadModel()
         assertFalse(LocalLlmRuntimeEngine.isModelLoaded())
     }
 
     @Test
-    fun testLocalModelSelfTestAndTokenGeneration() = runBlocking {
+    fun testLocalModelSelfTestReportsModelLoadFailureSafely() = runBlocking {
         val gguf = File(tempDir, "self_test_model.gguf").apply { writeDummyGguf(this) }
         val spec = LocalModelSpec(
             id = "test_self",
@@ -327,11 +333,17 @@ class UaoV12AiCenterAndLlmTest {
         )
 
         val selfTestRes = LocalLlmRuntimeEngine.runSelfTest(context, spec, gguf)
-        assertTrue("Self-test must pass", selfTestRes.ok)
-        assertTrue("Must generate tokens", selfTestRes.tokensGenerated > 0)
-        assertTrue("Tokens/sec must be positive", selfTestRes.tokensPerSec > 0f)
-        assertTrue("Latency must be positive", selfTestRes.latencyMs > 0L)
+        assertFalse("Self-test must fail without a real runtime", selfTestRes.ok)
+        assertEquals(0, selfTestRes.tokensGenerated)
+        assertEquals(0f, selfTestRes.tokensPerSec, 0f)
+        assertTrue("Self-test latency must be at least 1 ms", selfTestRes.latencyMs >= 1L)
+        assertTrue(selfTestRes.responseText.isEmpty())
+        assertTrue("Self-test must expose a failure reason", !selfTestRes.error.isNullOrBlank())
         assertFalse("Model must be cleanly unloaded after self-test", LocalLlmRuntimeEngine.isModelLoaded())
+
+        val generation = runCatching { LocalLlmRuntimeEngine.generateText("Test prompt") }
+        assertTrue(generation.isFailure)
+        assertTrue("Generation must be rejected when no model is loaded", generation.exceptionOrNull()?.message.orEmpty().contains("No local llama.cpp model loaded"))
     }
 
     @Test
@@ -358,6 +370,20 @@ class UaoV12AiCenterAndLlmTest {
         val importedFile = File(targetDir, spec.fileName)
         assertTrue("Imported file must exist in target dir", importedFile.exists())
         assertEquals(dummyData.size.toLong(), importedFile.length())
+    }
+
+    @Test
+    fun testSafModelImportRejectsNonGgufFile() = runBlocking {
+        val targetDir = File(tempDir, "invalid_model_import")
+        val result = LocalLlmRuntimeEngine.importModelFromStream(
+            context = context,
+            inputStream = ByteArrayInputStream("not a model".toByteArray()),
+            originalFileName = "invalid.gguf",
+            targetDir = targetDir
+        )
+
+        assertTrue(result.isFailure)
+        assertTrue(targetDir.listFiles().orEmpty().isEmpty())
     }
 
     // -------------------------------------------------------------------------

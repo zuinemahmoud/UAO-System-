@@ -171,6 +171,19 @@ object UaoAiService {
         }
     }
 
+    suspend fun probeModel(modelName: String, prompt: String): String {
+        require(modelName.isNotBlank()) { "Firebase model name cannot be blank" }
+        val response = StringBuilder()
+        createTextModel(modelName.trim(), ThinkingLevel.MINIMAL)
+            .generateContentStream(prompt)
+            .collect { chunk ->
+                chunk.text?.let { delta ->
+                    if (delta.isNotEmpty()) response.append(delta)
+                }
+            }
+        return response.toString()
+    }
+
     /**
      * Routes text advice through [AIFallbackManager] when a non-Firebase default provider is active
      * (preserving consent gates, quotas, fallback chain, and Keystore isolation), while retaining

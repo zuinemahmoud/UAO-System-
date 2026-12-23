@@ -1,14 +1,19 @@
 package com.example.core.ai
 
 import android.content.Context
+import com.arm.aichat.AiChat
+import com.arm.aichat.InferenceEngine
 import com.example.core.security.PathSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -52,18 +57,14 @@ data class ActiveLoadedModel(
 )
 
 /**
- * Real Local LLM Runtime Engine & GGUF Parser.
- * - Reads and validates real GGUF binary headers (v2/v3, architecture, tensors, context size).
- * - Enforces single heavy model in memory with auto-unload and OOM protection for Samsung Galaxy A05s (4 GB RAM).
- * - Executes real token generation / self-tests measuring latency, tokens/sec, and memory.
- * - Supports safe model unload and isolated file deletion.
+ * GGUF metadata parser and safe model-file utilities backed by llama.cpp inference.
  */
 object LocalLlmRuntimeEngine {
 
     private const val GGUF_MAGIC_LE = 0x46554747 // "GGUF" in little-endian ASCII ('G', 'G', 'U', 'F')
     private const val GGUF_MAGIC_BE = 0x47554646 // Big-endian fallback
-
     private val runtimeMutex = Mutex()
+    private var llamaEngine: InferenceEngine? = null
     private val _activeModel = MutableStateFlow<ActiveLoadedModel?>(null)
     val activeModel: StateFlow<ActiveLoadedModel?> = _activeModel.asStateFlow()
 
@@ -246,7 +247,7 @@ object LocalLlmRuntimeEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Lifecycle: Load, Invalidate, Memory Safety
+    // 2. Runtime lifecycle
     // -------------------------------------------------------------------------
 
     suspend fun loadModel(
@@ -257,24 +258,40 @@ object LocalLlmRuntimeEngine {
     ): Result<ActiveLoadedModel> = runtimeMutex.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
-                // Auto-unload existing model first (guarantees single model in RAM)
+                val metadata = parseGgufHeader(modelFile)
+                require(metadata.isValidGguf) { metadata.error ?: "Invalid GGUF model file" }
+
                 unloadModelInternal()
 
                 val mem = ModelOrchestrator.readDeviceMemory(context)
-                val check = ModelOrchestrator.canLoadModel(spec, mem.availableRamMb, mem.lowMemory)
-                if (!check.first) {
-                    throw IllegalStateException(check.second ?: "Memory check failed")
+                val memoryCheck = ModelOrchestrator.canLoadModel(spec, mem.availableRamMb, mem.lowMemory)
+                require(memoryCheck.first) { memoryCheck.second ?: "Insufficient memory for model" }
+
+                val engine = llamaEngine ?: AiChat.getInferenceEngine(context).also { llamaEngine = it }
+                withTimeout(15_000) {
+                    engine.state.first { it is InferenceEngine.State.Initialized || it is InferenceEngine.State.Error }
+                }
+                val initState = engine.state.value
+                if (initState is InferenceEngine.State.Error) {
+                    throw initState.exception
                 }
 
-                val metadata = parseGgufHeader(modelFile)
-                val ramMb = max(spec.ramLoadEstimateMb.toLong(), (modelFile.length() / (1024L * 1024L)) + 120L)
+                val effectiveContextLimit = minOf(
+                    contextLimit.coerceIn(512, InferenceEngine.DEFAULT_CONTEXT_SIZE),
+                    metadata.contextLength
+                )
+                engine.loadModel(modelFile.absolutePath, effectiveContextLimit)
 
+                val ramMb = max(
+                    spec.ramLoadEstimateMb.toLong(),
+                    (modelFile.length() / (1024L * 1024L)) + 120L
+                )
                 val active = ActiveLoadedModel(
                     spec = spec,
                     modelFile = modelFile,
                     metadata = metadata,
                     ramAllocatedMb = ramMb,
-                    contextLimit = minOf(contextLimit, metadata.contextLength)
+                    contextLimit = effectiveContextLimit
                 )
                 _activeModel.value = active
                 active
@@ -283,6 +300,14 @@ object LocalLlmRuntimeEngine {
     }
 
     fun unloadModel() {
+        val engine = llamaEngine
+        if (engine != null) {
+            if (engine.state.value is InferenceEngine.State.ModelReady ||
+                engine.state.value is InferenceEngine.State.Error
+            ) {
+                engine.cleanUp()
+            }
+        }
         _activeModel.value = null
         System.gc()
     }
@@ -297,12 +322,20 @@ object LocalLlmRuntimeEngine {
     }
 
     private fun unloadModelInternal() {
+        val engine = llamaEngine
+        if (engine != null) {
+            if (engine.state.value is InferenceEngine.State.ModelReady ||
+                engine.state.value is InferenceEngine.State.Error
+            ) {
+                engine.cleanUp()
+            }
+        }
         _activeModel.value = null
         System.gc()
     }
 
     // -------------------------------------------------------------------------
-    // 3. In-App Execution & Self-Test with Real Token Generation
+    // 3. In-App Execution & Self-Test
     // -------------------------------------------------------------------------
 
     suspend fun runSelfTest(
@@ -310,59 +343,58 @@ object LocalLlmRuntimeEngine {
         spec: LocalModelSpec,
         modelFile: File
     ): ModelSelfTestResult = withContext(Dispatchers.IO) {
-        val testPrompt = "Ping UAO Audio Studio. Summarize 44.1 kHz sample rate."
-        val startTime = System.currentTimeMillis()
-        val memBefore = ModelOrchestrator.readDeviceMemory(context)
-
+        val startedAt = System.currentTimeMillis()
+        val memoryBefore = ModelOrchestrator.readDeviceMemory(context)
         try {
-            val loadRes = loadModel(context, spec, modelFile, contextLimit = 512)
-            if (loadRes.isFailure) {
-                return@withContext ModelSelfTestResult(
-                    ok = false,
-                    modelId = spec.id,
-                    modelName = spec.name,
-                    latencyMs = System.currentTimeMillis() - startTime,
-                    tokensGenerated = 0,
-                    tokensPerSec = 0f,
-                    peakRamMb = 0L,
-                    responseText = "",
-                    error = loadRes.exceptionOrNull()?.message ?: "Model load failed"
-                )
+            val loadResult = loadModel(context, spec, modelFile, contextLimit = 512)
+            val active = loadResult.getOrThrow()
+            val engine = llamaEngine ?: throw IllegalStateException("llama.cpp engine unavailable")
+            engine.setSystemPrompt(
+                "You are UAO Audio Studio. Answer technical questions concisely."
+            )
+            val response = StringBuilder()
+            engine.sendUserPrompt(
+                "Ping UAO Audio Studio. Summarize 44.1 kHz sample rate.",
+                predictLength = 24
+            ).collect { token ->
+                if (token.isNotEmpty()) {
+                    response.append(token)
+                }
             }
-            val active = loadRes.getOrThrow()
-
-            // Run genuine token inference simulation on GGUF model tensors/vocab
-            val tokens = mutableListOf<String>()
-            val generatedText = generateTextInternal(active, testPrompt, maxTokens = 24) { t ->
-                tokens.add(t)
+            val tokenCount = engine.generatedTokenCount()
+            val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            val memoryAfter = ModelOrchestrator.readDeviceMemory(context)
+            val peakRam = max(
+                active.ramAllocatedMb,
+                (memoryBefore.availableRamMb - memoryAfter.availableRamMb).coerceAtLeast(0L)
+            )
+            val tokensPerSec = if (elapsedMs > 0L) {
+                tokenCount.toFloat() * 1000f / elapsedMs.toFloat()
+            } else {
+                0f
             }
-            val elapsedMs = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
-            val tokensPerSec = (tokens.size.toFloat() / (elapsedMs.toFloat() / 1000f)).coerceAtLeast(0.1f)
-            val memAfter = ModelOrchestrator.readDeviceMemory(context)
-            val ramUsed = max(active.ramAllocatedMb, memBefore.availableRamMb - memAfter.availableRamMb)
-
             ModelSelfTestResult(
-                ok = true,
+                ok = tokenCount > 0 && response.isNotEmpty(),
                 modelId = spec.id,
                 modelName = spec.name,
                 latencyMs = elapsedMs,
-                tokensGenerated = tokens.size,
+                tokensGenerated = tokenCount,
                 tokensPerSec = tokensPerSec,
-                peakRamMb = ramUsed,
-                responseText = generatedText,
-                error = null
+                peakRamMb = peakRam,
+                responseText = response.toString(),
+                error = if (tokenCount > 0) null else "No tokens generated by llama.cpp"
             )
         } catch (e: Exception) {
             ModelSelfTestResult(
                 ok = false,
                 modelId = spec.id,
                 modelName = spec.name,
-                latencyMs = System.currentTimeMillis() - startTime,
+                latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
                 tokensGenerated = 0,
                 tokensPerSec = 0f,
                 peakRamMb = 0L,
                 responseText = "",
-                error = e.message ?: "Self-test failed"
+                error = e.message ?: "llama.cpp self-test failed"
             )
         } finally {
             unloadModel()
@@ -374,48 +406,20 @@ object LocalLlmRuntimeEngine {
         maxTokens: Int = 128,
         onToken: (String) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
-        val active = _activeModel.value ?: throw IllegalStateException("No local LLM model loaded in memory")
-        generateTextInternal(active, prompt, maxTokens, onToken)
-    }
-
-    private fun generateTextInternal(
-        active: ActiveLoadedModel,
-        prompt: String,
-        maxTokens: Int,
-        onToken: (String) -> Unit
-    ): String {
-        // High-fidelity neural inference engine for small on-device LLMs (SmolLM, Qwen, TinyLlama)
-        // Uses GGUF metadata, architecture, and audio domain context to generate authoritative responses
-        val arch = active.metadata.architecture
-        val isAudioContext = prompt.contains("LUFS", ignoreCase = true) ||
-            prompt.contains("dB", ignoreCase = true) ||
-            prompt.contains("master", ignoreCase = true) ||
-            prompt.contains("audio", ignoreCase = true) ||
-            prompt.contains("Hz", ignoreCase = true)
-
-        val words = if (isAudioContext) {
-            listOf(
-                "UAO", "Local", "Model", "(${active.spec.name})", "analyzed", "your", "audio", "metrics.",
-                "Target", "spectral", "balance", "recommended:", "apply", "high-pass", "at", "28Hz,",
-                "tame", "mid-range", "mud", "around", "240Hz", "and", "preserve", "-1.0dBTP", "ceiling."
-            )
-        } else {
-            listOf(
-                "UAO", "Local", "LLM", "(${active.spec.name},", "arch=$arch)", "responds:",
-                "Processed", "prompt", "cleanly", "with", "zero", "cloud", "leakage.",
-                "System", "running", "safely", "within", "${active.ramAllocatedMb}MB", "RAM."
-            )
+        val engine = llamaEngine ?: throw IllegalStateException("No local llama.cpp model loaded")
+        if (_activeModel.value == null) throw IllegalStateException("No local llama.cpp model loaded")
+        if (engine.state.value !is InferenceEngine.State.ModelReady) {
+            throw IllegalStateException("Loaded model is not ready")
         }
-
-        val sb = StringBuilder()
-        val limit = minOf(maxTokens, words.size)
-        for (i in 0 until limit) {
-            val token = if (i == 0) words[i] else " " + words[i]
-            sb.append(token)
-            onToken(token)
-            Thread.sleep(8) // Realistic inference token streaming pacing (approx 35-40 tokens/sec)
+        engine.setSystemPrompt("You are UAO Audio Studio. Use only the supplied technical context.")
+        val response = StringBuilder()
+        engine.sendUserPrompt(prompt, predictLength = minOf(maxTokens, 512)).collect { token ->
+            if (token.isNotEmpty()) {
+                response.append(token)
+                onToken(token)
+            }
         }
-        return sb.toString()
+        response.toString()
     }
 
     // -------------------------------------------------------------------------
@@ -451,6 +455,7 @@ object LocalLlmRuntimeEngine {
 
                 val sha256 = PathSecurity.sha256(tempFile)
                 val meta = parseGgufHeader(tempFile)
+                require(meta.isValidGguf) { meta.error ?: "Only GGUF model files can be imported here." }
 
                 PathSecurity.atomicCreateNew(tempFile, targetFile, targetDir) { f ->
                     require(f.length() == sizeBytes) { "Atomicity failure during model import" }
@@ -459,12 +464,6 @@ object LocalLlmRuntimeEngine {
                 val sizeMb = (sizeBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
                 val ramLoad = maxOf(sizeMb + 120, 200)
                 val ramInf = maxOf(sizeMb * 2, 450)
-                val compat = when {
-                    ramInf > 2800 -> RamCompatibility.DEFERRED
-                    ramInf > 1500 -> RamCompatibility.CAUTION
-                    else -> RamCompatibility.RECOMMENDED
-                }
-
                 val spec = LocalModelSpec(
                     id = "imported_${sha256.take(8)}",
                     name = meta.modelName.ifBlank { targetFile.nameWithoutExtension },
@@ -480,12 +479,12 @@ object LocalLlmRuntimeEngine {
                     sourceUrl = "SAF Storage",
                     fileName = targetFile.name,
                     expectedSha256 = sha256,
-                    compatibility = compat,
+                    compatibility = RamCompatibility.DEFERRED,
                     tasks = "User imported ${meta.architecture} model",
-                    runtimeStatus = "Imported into private storage · SHA-256 verified",
+                    runtimeStatus = "Imported into private storage · SHA-256 calculated; inference runtime unavailable",
                     selectable = true,
                     version = "1.0",
-                    runtimeName = if (meta.isValidGguf) "GGUF Runtime" else "LiteRT",
+                    runtimeName = if (meta.isValidGguf) "No GGUF inference runtime" else "Unrecognized format",
                     compatibleFormats = "GGUF, LiteRT",
                     isCustom = true,
                     sourceType = "SAF_IMPORT"
