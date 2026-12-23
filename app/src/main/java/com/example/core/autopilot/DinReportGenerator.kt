@@ -138,7 +138,9 @@ object DinReportGenerator {
         val b = din.beforeMetrics
         val a = din.afterMetrics
         val exp = din.afterExportMetrics
-        sb.appendLine("Source Container : ${b.format}/${b.codec} | ${b.sampleRate}Hz/${b.bitDepth}b/${b.channels}ch | Size=${b.sizeBytes}B | LossyDecoded=${b.isLossyDecoded}")
+        val srcBits = if (b.bitDepth > 0) "${b.bitDepth}b" else "Non disponible"
+        val srcCh = if (b.channels > 0) "${b.channels}ch" else "Non disponible"
+        sb.appendLine("Source Container : ${b.format}/${b.codec} | ${b.sampleRate}Hz/$srcBits/$srcCh | Size=${b.sizeBytes}B | LossyDecoded=${b.isLossyDecoded}")
         sb.appendLine("Before DSP       : LUFS=${"%.2f".format(b.lufsIntegrated)}, TP=${"%.2f".format(b.truePeakDbtp)} dBTP, Peak=${"%.2f".format(b.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(b.rmsDbfs)}, Crest=${"%.2f".format(b.crestFactorDb)} dB, LRA=${"%.2f".format(b.loudnessRangeLu)}, Clip=${b.clippingSamples}, Corr=${"%.2f".format(b.stereoCorrelation)}")
         if (a != null) {
             sb.appendLine("After DSP (PCM)  : LUFS=${"%.2f".format(a.lufsIntegrated)}, TP=${"%.2f".format(a.truePeakDbtp)} dBTP, Peak=${"%.2f".format(a.samplePeakDbfs)} dBFS, RMS=${"%.2f".format(a.rmsDbfs)}, Crest=${"%.2f".format(a.crestFactorDb)} dB, LRA=${"%.2f".format(a.loudnessRangeLu)}, Clip=${a.clippingSamples}, Corr=${"%.2f".format(a.stereoCorrelation)}")
@@ -146,7 +148,9 @@ object DinReportGenerator {
             sb.appendLine("After DSP (PCM)  : No DSP modification rendered (source preserved)")
         }
         if (exp != null) {
-            sb.appendLine("After Export Dec : QA=${if (exp.passed) "PASS" else "FAIL"} | LUFS=${"%.2f".format(exp.lufsIntegrated)}, TP=${"%.2f".format(exp.truePeakDbtp)} dBTP, RMS=${"%.2f".format(exp.rmsDbfs)}, Clip=${exp.clippingSamples}, Corr=${"%.2f".format(exp.stereoCorrelation)} | ${exp.format}/${exp.codec} ${exp.sampleRate}Hz/${exp.bitDepth}b ${exp.bitrateKbps}kbps")
+            val expBits = if (exp.bitDepth > 0) "${exp.bitDepth}b" else "Non disponible"
+            val expBr = if (exp.bitrateKbps > 0) "${exp.bitrateKbps}kbps" else "Non disponible"
+            sb.appendLine("After Export Dec : QA=${if (exp.passed) "PASS" else "FAIL"} | LUFS=${"%.2f".format(exp.lufsIntegrated)}, TP=${"%.2f".format(exp.truePeakDbtp)} dBTP, RMS=${"%.2f".format(exp.rmsDbfs)}, Clip=${exp.clippingSamples}, Corr=${"%.2f".format(exp.stereoCorrelation)} | ${exp.format}/${exp.codec} ${exp.sampleRate}Hz/$expBits $expBr")
         }
         sb.appendLine()
         sb.appendLine("[6] VALIDATIONS, METADATA, COVER, FINGERPRINT & WATERMARK")
@@ -159,7 +163,9 @@ object DinReportGenerator {
         sb.appendLine()
         sb.appendLine("[7] EXPORT & DESTINATION")
         sb.appendLine("- Performed          : ${din.exportSummary.performed}")
-        sb.appendLine("- Format / Params    : ${din.exportSummary.format} | ${din.exportSummary.sampleRate} Hz | ${din.exportSummary.bitDepth}b | ${din.exportSummary.bitrateKbps} kbps | PostDecodeQA=${din.exportSummary.postDecodeVerified}")
+        val sumBits = if (din.exportSummary.bitDepth > 0) "${din.exportSummary.bitDepth}b" else "Non disponible"
+        val sumBr = if (din.exportSummary.bitrateKbps > 0) "${din.exportSummary.bitrateKbps} kbps" else "Non disponible"
+        sb.appendLine("- Format / Params    : ${din.exportSummary.format} | ${din.exportSummary.sampleRate} Hz | $sumBits | $sumBr | PostDecodeQA=${din.exportSummary.postDecodeVerified}")
         sb.appendLine("- Destination Path   : ${din.destinationPath}")
         sb.appendLine("- Output SHA-256     : ${din.outputSha256}")
         sb.appendLine()

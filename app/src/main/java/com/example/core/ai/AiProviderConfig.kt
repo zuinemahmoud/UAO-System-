@@ -21,37 +21,156 @@ enum class AiProviderId(
         id = "openai",
         label = "OpenAI (BYO Key)",
         requiresUserKey = true,
-        isLiveAdapter = false,
-        note = "Encrypted Keystore slot · Adapter standby"
+        isLiveAdapter = true,
+        note = "Encrypted Keystore · Live HTTP adapter"
+    ),
+    DEEPSEEK(
+        id = "deepseek",
+        label = "DeepSeek (BYO Key)",
+        requiresUserKey = true,
+        isLiveAdapter = true,
+        note = "Encrypted Keystore · Live OpenAI-compatible HTTP"
     ),
     ANTHROPIC(
         id = "anthropic",
-        label = "Anthropic (BYO Key)",
+        label = "Anthropic Claude (BYO Key)",
         requiresUserKey = true,
-        isLiveAdapter = false,
-        note = "Encrypted Keystore slot · Adapter standby"
+        isLiveAdapter = true,
+        note = "Encrypted Keystore · Live Messages HTTP adapter"
     ),
     REMOTE_COMPUTE(
         id = "remote_compute",
-        label = "Remote Compute Endpoint",
-        requiresUserKey = true,
-        isLiveAdapter = false,
-        note = "Self-hosted adapter slot · Local DSP active"
+        label = "Custom / Local OpenAI-Compatible Endpoint",
+        requiresUserKey = false,
+        isLiveAdapter = true,
+        note = "Custom URL · Local server or OpenAI-compatible API"
     ),
     ACOUSTID(
         id = "acoustid",
         label = "AcoustID Lookup (Optional)",
         requiresUserKey = true,
-        isLiveAdapter = false,
-        note = "Optional external lookup · Local fingerprint active"
+        isLiveAdapter = true,
+        note = "Real AcoustID v2 client · Consent gated"
     );
 }
+
+enum class AiProviderType(
+    val id: String,
+    val label: String,
+    val defaultEndpoint: String,
+    val defaultModel: String,
+    val defaultRequiresKey: Boolean
+) {
+    GEMINI_FIREBASE(
+        id = "gemini_firebase",
+        label = "Gemini (Firebase AI Logic)",
+        defaultEndpoint = "firebase://ai-logic",
+        defaultModel = "gemini-4-hydrogen",
+        defaultRequiresKey = false
+    ),
+    GEMINI_DIRECT_API(
+        id = "gemini_direct_api",
+        label = "Gemini Direct API (BYO Key)",
+        defaultEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        defaultModel = "gemini-2.0-flash",
+        defaultRequiresKey = true
+    ),
+    OPENAI(
+        id = "openai",
+        label = "OpenAI",
+        defaultEndpoint = "https://api.openai.com/v1/chat/completions",
+        defaultModel = "gpt-4o-mini",
+        defaultRequiresKey = true
+    ),
+    DEEPSEEK(
+        id = "deepseek",
+        label = "DeepSeek",
+        defaultEndpoint = "https://api.deepseek.com/chat/completions",
+        defaultModel = "deepseek-chat",
+        defaultRequiresKey = true
+    ),
+    ANTHROPIC(
+        id = "anthropic",
+        label = "Anthropic Claude",
+        defaultEndpoint = "https://api.anthropic.com/v1/messages",
+        defaultModel = "claude-3-5-sonnet-latest",
+        defaultRequiresKey = true
+    ),
+    CUSTOM_OPENAI_COMPATIBLE(
+        id = "custom_openai_compatible",
+        label = "Custom OpenAI-Compatible",
+        defaultEndpoint = "https://api.example.com/v1/chat/completions",
+        defaultModel = "custom-model",
+        defaultRequiresKey = true
+    ),
+    LOCAL_SERVER(
+        id = "local_server",
+        label = "Local Server (Ollama / LM Studio / LocalAI)",
+        defaultEndpoint = "http://127.0.0.1:11434/v1/chat/completions",
+        defaultModel = "llama3.2",
+        defaultRequiresKey = false
+    );
+
+    companion object {
+        fun fromId(raw: String?): AiProviderType =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: CUSTOM_OPENAI_COMPATIBLE
+    }
+}
+
+enum class AiCapability(val label: String) {
+    DIAGNOSIS("Audio Diagnosis"),
+    PLANNING("DIN Orchestration"),
+    MASTERING_ADVICE("Mastering Plan"),
+    METADATA_REVIEW("Metadata & Tag Review"),
+    REPORT_SYNTHESIS("Audit Synthesis"),
+    TEXT_CHAT("Studio Assistant")
+}
+
+data class AiRoutingChainConfig(
+    val primaryId: String = "gemini_firebase",
+    val backup1Id: String? = "openai",
+    val backup2Id: String? = "deepseek",
+    val allowPaidFallback: Boolean = false
+)
+
+data class AiProviderProfile(
+    val id: String,
+    val displayName: String,
+    val type: AiProviderType,
+    val endpointUrl: String,
+    val modelName: String,
+    val temperature: Float = 0.25f,
+    val maxTokens: Int = 1024,
+    val quotaLimitRequests: Int = 200,
+    val timeoutMs: Long = 20_000L,
+    val priority: Int = 10,
+    val enabled: Boolean = false,
+    val isDefault: Boolean = false,
+    val isCustom: Boolean = false,
+    val requiresApiKey: Boolean = type.defaultRequiresKey,
+    val fallbackProviderId: String? = null,
+    val capabilities: Set<AiCapability> = AiCapability.entries.toSet(),
+    val usageRequests: Int = 0,
+    val usageInputChars: Long = 0L,
+    val usageOutputChars: Long = 0L,
+    val lastLatencyMs: Long? = null,
+    val lastError: String? = null,
+    val lastTestedOk: Boolean? = null
+)
 
 data class AiUsageSnapshot(
     val requestCount: Int = 0,
     val inputChars: Long = 0L,
     val outputChars: Long = 0L,
     val lastProviderId: String = AiProviderId.GEMINI_FIREBASE.id
+)
+
+data class CloudConsentState(
+    val allowExternalAiTextMetrics: Boolean = true,
+    val allowAudioOrFingerprintUpload: Boolean = false,
+    val allowAcoustIdLookup: Boolean = false,
+    val allowMusicBrainzLookup: Boolean = false
 )
 
 /**

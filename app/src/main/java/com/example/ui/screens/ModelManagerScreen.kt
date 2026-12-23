@@ -85,17 +85,124 @@ fun ModelManagerScreen(
         }
     }
 
-    val models = remember(selectedCategory) { ModelCatalog.filterByCategory(selectedCategory) }
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Models, 1 = Embedded Components
+    var componentReports by remember { mutableStateOf<List<com.example.core.runtime.EmbeddedComponentReport>>(emptyList()) }
+    var diagRunning by remember { mutableStateOf(false) }
+    var maxMemoryMb by remember { mutableIntStateOf(ModelOrchestrator.getMaxMemoryLimitMb(context)) }
+    var pauseTokens by remember { mutableStateOf<Map<String, AtomicBoolean>>(emptyMap()) }
+    var showAddCustomModel by remember { mutableStateOf(false) }
+    var modelListTick by remember { mutableIntStateOf(0) }
+
+    val allCustomAndOfficial = remember(modelListTick, selectedCategory) {
+        val base = ModelCatalog.selectableEntries + ModelCatalog.loadCustomModels(context)
+        base.filter { selectedCategory == null || it.category == selectedCategory }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = stringResource(R.string.model_manager_title),
-            subtitle = "STRICT < 900 MiB LLM CAP · ON-DEMAND SHA-256 MODELS",
+            subtitle = "STRICT < 900 MiB LLM CAP · EMBEDDED COMPONENT DIAGNOSTICS",
             onBack = onBack
         )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                label = { Text("Models (${allCustomAndOfficial.size})") },
+                modifier = Modifier.weight(1f).testTag("model_tab_models")
+            )
+            FilterChip(
+                selected = activeTab == 1,
+                onClick = {
+                    activeTab = 1
+                    if (componentReports.isEmpty() && !diagRunning) {
+                        diagRunning = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                com.example.core.runtime.EmbeddedComponentRegistry.runDiagnostics(context, storage.tempDir)
+                            }
+                            componentReports = res
+                            diagRunning = false
+                        }
+                    }
+                },
+                label = { Text("Embedded Engines") },
+                modifier = Modifier.weight(1f).testTag("model_tab_components")
+            )
+        }
+
+        if (activeTab == 1) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Button(
+                        onClick = {
+                            diagRunning = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    com.example.core.runtime.EmbeddedComponentRegistry.runDiagnostics(context, storage.tempDir)
+                                }
+                                componentReports = res
+                                diagRunning = false
+                                onMessage("Diagnostic complete: ${res.count { it.selfTestPassed }}/${res.size} passed self-test")
+                            }
+                        },
+                        enabled = !diagRunning,
+                        modifier = Modifier.fillMaxWidth().testTag("run_component_diag_button")
+                    ) {
+                        Text(if (diagRunning) "Running real self-tests…" else "Run Real Runtime Diagnostics")
+                    }
+                }
+                items(componentReports, key = { it.id }) { rep ->
+                    val statusColor = when (rep.status) {
+                        com.example.core.runtime.ComponentStatus.TESTED -> NominalGreen
+                        com.example.core.runtime.ComponentStatus.IMPLEMENTED -> MaterialTheme.colorScheme.primary
+                        com.example.core.runtime.ComponentStatus.PARTIAL -> PeakAmber
+                        com.example.core.runtime.ComponentStatus.UNAVAILABLE -> PeakAmber
+                        com.example.core.runtime.ComponentStatus.FAILED -> MaterialTheme.colorScheme.error
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(rep.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                Text(rep.status.label, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                            }
+                            Text("v${rep.version} · ${rep.license} · ${rep.architectures}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Bundled: ${if (rep.bundledInApk) "YES" else "NO"} · Installed: ${if (rep.installed) "YES" else "NO"} · Init: ${if (rep.initialized) "YES" else "NO"} · Self-test: ${if (rep.selfTestPassed) "PASS" else "NO"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (rep.selfTestPassed) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rep.capabilities.isNotEmpty()) {
+                                Text("Capabilities: ${rep.capabilities.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (rep.installNote.isNotBlank()) {
+                                Text(rep.installNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            rep.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                                Text("Error: $err", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
@@ -112,6 +219,13 @@ fun ModelManagerScreen(
                                 (activeEngineId?.let { " · Active: $it" } ?: ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                        Text("Configured Memory Budget: $maxMemoryMb MB", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = maxMemoryMb.toFloat(),
+                            onValueChange = { maxMemoryMb = it.toInt() },
+                            onValueChangeFinished = { ModelOrchestrator.setMaxMemoryLimitMb(context, maxMemoryMb) },
+                            valueRange = 256f..3072f
                         )
                     }
                 }
@@ -137,10 +251,10 @@ fun ModelManagerScreen(
                         FilterChip(
                             selected = selectedCategory == null,
                             onClick = { selectedCategory = null },
-                            label = { Text("All (${ModelCatalog.selectableEntries.size})") }
+                            label = { Text("All") }
                         )
                     }
-                    items(ModelCategory.entries.filter { it != ModelCategory.STEM }) { cat ->
+                    items(ModelCategory.entries) { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
@@ -150,13 +264,28 @@ fun ModelManagerScreen(
                 }
             }
             item {
-                OutlinedButton(
-                    onClick = { hashPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth().testTag("verify_model_sha_button")
-                ) {
-                    Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Verify Local Model File SHA-256 (SAF)")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { hashPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f).testTag("verify_model_sha_button")
+                    ) {
+                        Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Verify SHA-256")
+                    }
+                    OutlinedButton(
+                        onClick = { showAddCustomModel = true },
+                        modifier = Modifier.weight(1f).testTag("add_custom_model_button")
+                    ) {
+                        Text("+ Custom URL")
+                    }
+                    TextButton(
+                        onClick = {
+                            val removed = ModelOrchestrator.cleanupUnusedTempDownloads(storage.tempDir)
+                            onMessage("Cleaned $removed temporary model download file(s)")
+                        },
+                        modifier = Modifier.testTag("cleanup_model_temp_button")
+                    ) { Text("Clean") }
                 }
             }
             verifiedHashInfo?.let { info ->
@@ -170,16 +299,10 @@ fun ModelManagerScreen(
                     }
                 }
             }
-            item {
-                Text(
-                    "Built-in DSP 4-Stem Separator (HPSS + Mid/Side + Band Masking) runs offline in Vocal & Sample Studio. Heavy neural Demucs & local LLMs stay deferred.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            items(models, key = { it.id }) { m ->
+            items(allCustomAndOfficial, key = { it.id }) { m ->
                 val runtime = modelStates[m.id] ?: ModelRuntimeEntry(m.id)
                 val isDownloading = runtime.state == ModelInstallState.DOWNLOADING
+                val isPaused = runtime.state == ModelInstallState.PAUSED
                 val isInstalled = runtime.state == ModelInstallState.INSTALLED || runtime.state == ModelInstallState.RUNNING
                 val tint = when (m.compatibility) {
                     RamCompatibility.RECOMMENDED -> NominalGreen
@@ -204,33 +327,36 @@ fun ModelManagerScreen(
                             Text(m.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                             Text(runtime.state.label, style = MaterialTheme.typography.labelSmall, color = if (isInstalled) NominalGreen else tint)
                         }
-                        Text("${m.developer} · ${m.quantization} · ${m.license}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${m.developer} · v${m.version} · ${m.runtimeName} · ${m.license}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            "File: ~${m.sizeMb} MiB · Load RAM: ~${m.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${m.ramInferenceEstimateMb} MB · Temp disk: ~${m.tempStorageMb} MB",
+                            "File: ~${m.sizeMb} MiB · Load RAM: ~${m.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${m.ramInferenceEstimateMb} MB · ABIs: ${m.supportedAbis}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
+                        if (m.ramInferenceEstimateMb > maxMemoryMb) {
+                            Text("Warning: peak RAM exceeds configured budget ($maxMemoryMb MB).", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
+                        }
                         if (!ramOk && ramMsg != null) {
                             Text(ramMsg, style = MaterialTheme.typography.labelSmall, color = PeakAmber)
                         }
                         Text(m.tasks, style = MaterialTheme.typography.bodySmall)
-                        Text(m.runtimeStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (m.pinnedRevision.isNotBlank()) {
-                            Text("Pinned rev: ${m.pinnedRevision.take(12)} · SHA-256: ${m.expectedSha256.take(12)}…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
                         runtime.message?.let { msg ->
                             Text(msg, style = MaterialTheme.typography.labelSmall, color = if (runtime.state == ModelInstallState.FAILED) MaterialTheme.colorScheme.error else NominalGreen)
                         }
-                        if (isDownloading) {
+                        if (isDownloading || isPaused) {
                             LinearProgressIndicator(progress = { runtime.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             if (isDownloading) {
+                                OutlinedButton(
+                                    onClick = { pauseTokens[m.id]?.set(true) },
+                                    modifier = Modifier.weight(1f).testTag("pause_${m.id}_button")
+                                ) { Text("Pause") }
                                 OutlinedButton(
                                     onClick = { cancelTokens[m.id]?.set(true) },
                                     modifier = Modifier.weight(1f).testTag("cancel_${m.id}_button")
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.action_cancel))
                                 }
@@ -253,7 +379,7 @@ fun ModelManagerScreen(
                                     },
                                     modifier = Modifier.weight(1f).testTag("install_bundled_${m.id}_button")
                                 ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Install Offline (APK)")
                                 }
@@ -261,13 +387,16 @@ fun ModelManagerScreen(
                                 Button(
                                     onClick = {
                                         val token = AtomicBoolean(false)
+                                        val pToken = AtomicBoolean(false)
                                         cancelTokens = cancelTokens + (m.id to token)
+                                        pauseTokens = pauseTokens + (m.id to pToken)
                                         scope.launch {
                                             val outcome = ModelOrchestrator.downloadModel(
                                                 spec = m,
                                                 modelsDir = storage.modelsDir,
                                                 tempDir = storage.tempDir,
-                                                cancelFlag = token
+                                                cancelFlag = token,
+                                                pauseFlag = pToken
                                             )
                                             onMessage(
                                                 if (outcome.success) "${m.name} installed & SHA-256 verified"
@@ -277,20 +406,31 @@ fun ModelManagerScreen(
                                     },
                                     modifier = Modifier.weight(1f).testTag("download_${m.id}_button")
                                 ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.model_download_button))
+                                    Text(if (isPaused) "Resume" else stringResource(R.string.model_download_button))
                                 }
                             }
                             if (isInstalled) {
                                 OutlinedButton(
                                     onClick = {
+                                        val (_, msg) = ModelOrchestrator.testModelRuntime(m, storage.modelsDir)
+                                        onMessage(msg)
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("test_${m.id}_button")
+                                ) { Text("Self-Test") }
+                                OutlinedButton(
+                                    onClick = {
                                         val deleted = ModelOrchestrator.deleteModel(m, storage.modelsDir)
+                                        if (m.isCustom) {
+                                            ModelCatalog.removeCustomModel(context, m.id)
+                                            modelListTick++
+                                        }
                                         onMessage(if (deleted) "${m.name} deleted" else "Could not delete ${m.name}")
                                     },
                                     modifier = Modifier.weight(1f).testTag("delete_${m.id}_button")
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.model_delete_button))
                                 }
@@ -298,13 +438,6 @@ fun ModelManagerScreen(
                         }
                     }
                 }
-            }
-            item {
-                Text(
-                    "Note: Local LLMs (LiteRT-LM) and heavy neural Demucs remain excluded/deferred per device policy; Basic Pitch LiteRT is embedded offline.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
             val deferredModels = ModelCatalog.entries.filter { !ModelCatalog.isSpecSelectable(it) }
             if (deferredModels.isNotEmpty()) {
@@ -327,7 +460,7 @@ fun ModelManagerScreen(
                                 Text("DEFERRED", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
                             }
                             Text(
-                                "File: ~${dm.sizeMb} MiB (< 900 MiB) · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB · Temp: ~${dm.tempStorageMb} MB",
+                                "File: ~${dm.sizeMb} MiB (< 900 MiB) · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -337,5 +470,58 @@ fun ModelManagerScreen(
                 }
             }
         }
+    }
+
+    if (showAddCustomModel) {
+        var name by remember { mutableStateOf("") }
+        var url by remember { mutableStateOf("https://") }
+        var sha by remember { mutableStateOf("") }
+        var cat by remember { mutableStateOf(ModelCategory.AUDIO_ANALYSIS) }
+        AlertDialog(
+            onDismissRequest = { showAddCustomModel = false },
+            title = { Text("Register Custom HTTPS Model") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Model Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS Download URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = sha, onValueChange = { sha = it }, label = { Text("Expected SHA-256 (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            dismissButton = { TextButton(onClick = { showAddCustomModel = false }) { Text("Cancel") } },
+            confirmButton = {
+                Button(onClick = {
+                    val spec = LocalModelSpec(
+                        id = "custom_${System.currentTimeMillis()}",
+                        name = name.trim(),
+                        developer = "Custom",
+                        family = "User Model",
+                        category = cat,
+                        sizeMb = 16,
+                        ramLoadEstimateMb = 64,
+                        ramInferenceEstimateMb = 128,
+                        tempStorageMb = 48,
+                        quantization = "Custom",
+                        license = "User",
+                        sourceUrl = url.trim(),
+                        downloadUrl = url.trim(),
+                        expectedSha256 = sha.trim(),
+                        fileName = "${PathSecurity.sanitizeBaseName(name)}.tflite",
+                        compatibility = RamCompatibility.RECOMMENDED,
+                        tasks = "User-registered model",
+                        runtimeStatus = "Custom HTTPS model",
+                        selectable = true,
+                        isCustom = true
+                    )
+                    val (ok, err) = ModelCatalog.registerCustomModel(context, spec)
+                    if (ok) {
+                        modelListTick++
+                        showAddCustomModel = false
+                        onMessage("Registered custom model: ${spec.name}")
+                    } else {
+                        onMessage(err ?: "Invalid custom model")
+                    }
+                }) { Text("Save") }
+            }
+        )
     }
 }

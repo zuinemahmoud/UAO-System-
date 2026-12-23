@@ -37,6 +37,8 @@ class UaoRepository(
     val artistProfilesFlow: Flow<List<ArtistProfile>> = db.artistProfileDao().observeAll().map { list ->
         list.map { it.toDomain() }
     }
+    val fingerprintHistoryFlow: Flow<List<FingerprintHistoryEntity>> = db.fingerprintHistoryDao().observeAll()
+    val v7AuditReportsFlow: Flow<List<V7AuditReportEntity>> = db.v7AuditReportDao().observeAll()
 
     suspend fun seedDefaultPresetsIfEmpty() = withContext(Dispatchers.IO) {
         if (db.presetDao().count() > 0) return@withContext
@@ -1225,6 +1227,49 @@ class UaoRepository(
         } finally {
             if (temp.exists()) temp.delete()
         }
+    }
+
+    suspend fun saveV7FingerprintHistory(profile: com.example.core.fingerprint.AudioFingerprintProfile): Long =
+        withContext(Dispatchers.IO) {
+            db.fingerprintHistoryDao().insert(
+                FingerprintHistoryEntity(
+                    profileId = profile.id,
+                    fileName = profile.fileName,
+                    filePath = profile.filePath,
+                    fileSha256 = profile.fileSha256,
+                    compactCode = profile.compactCode,
+                    localSignatureHex = profile.localSignatureHex,
+                    durationMs = profile.durationMs,
+                    acoustId = profile.acoustId.orEmpty(),
+                    musicBrainzRecordingId = profile.musicBrainzRecordingId.orEmpty(),
+                    mfthReferenceProtected = profile.mfthReferenceProtected,
+                    createdAt = profile.createdAt
+                )
+            )
+        }
+
+    suspend fun saveV7AuditReport(
+        report: com.example.core.reports.ComprehensiveAuditReport,
+        jobId: String,
+        bundle: com.example.core.reports.AuditExportBundle,
+        canonicalMasterPath: String,
+        canonicalMasterSha256: String
+    ): Long = withContext(Dispatchers.IO) {
+        db.v7AuditReportDao().insert(
+            V7AuditReportEntity(
+                reportId = report.reportId,
+                jobId = jobId,
+                sourceFileName = report.sourceFileName,
+                finalStatus = report.finalVerdictStatus,
+                sectionCount = report.sections.size,
+                canonicalMasterPath = canonicalMasterPath,
+                canonicalMasterSha256 = canonicalMasterSha256,
+                jsonPath = bundle.jsonFile.absolutePath,
+                txtPath = bundle.txtFile.absolutePath,
+                pdfPath = bundle.pdfFile.absolutePath,
+                createdAt = report.generatedAtMs
+            )
+        )
     }
 
     private fun ArtistProfile.toEntity() = ArtistProfileEntity(

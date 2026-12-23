@@ -6,21 +6,38 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.core.ai.AIProviderManager
 import com.example.core.ai.AiUiState
 import com.example.core.ai.UaoAiService
+import com.example.core.analysis.ForensicAudioReport
 import com.example.core.audio.MediaDecoder
+import com.example.core.audio.WavCodec
 import com.example.core.autopilot.*
 import com.example.core.dsp.AudioComparator
+import com.example.core.external.AcoustIDClient
+import com.example.core.external.MetadataMergePlanner
+import com.example.core.external.MusicBrainzClient
+import com.example.core.external.SafeMergePlan
 import com.example.core.library.LibraryHealthSummary
+import com.example.core.metadata.AudioMetadataEngine
+import com.example.core.metadata.AudioMetadataRecord
 import com.example.core.models.*
 import com.example.core.playback.AbAudioPlayer
 import com.example.core.playback.PlaybackState
+import com.example.core.reports.AudioAuditReportGenerator
+import com.example.core.reports.AuditExportBundle
+import com.example.core.reports.ComprehensiveAuditReport
 import com.example.core.reports.UaoJsonReportBuilder
 import com.example.core.security.PathSecurity
+import com.example.core.watermark.WatermarkEngine
+import com.example.core.watermark.WatermarkProtectionOutcome
+import com.example.core.watermark.WatermarkProtectionSpec
 import com.example.data.UaoRepository
+import com.example.data.db.FingerprintHistoryEntity
 import com.example.data.db.OperationReportEntity
 import com.example.data.db.PlaylistEntity
 import com.example.data.db.PresetEntity
+import com.example.data.db.V7AuditReportEntity
 import com.example.data.db.WatchedFolderEntity
 import com.example.data.prefs.SettingsStore
 import com.example.data.prefs.UaoPreferences
@@ -82,6 +99,21 @@ data class UaoUiState(
     val thermalSnapshot: ThermalSnapshot = ThermalSnapshot(),
     val backgroundWorkStatus: String = "",
     val backgroundWorkRunning: Boolean = false,
+    // --- V7 Mission State ---
+    val dinControlMode: DinControlMode = DinControlMode.AUTOMATIQUE,
+    val dinCommandText: String = DINWorkflowEngine.COMMAND_ANALYZE_OPTIMIZE,
+    val dinEnableMultiAi: Boolean = true,
+    val dinEnableExternalLookup: Boolean = false,
+    val dinEnableWatermark: Boolean = false,
+    val dinEnableStemsAudit: Boolean = false,
+    val dinWorkflowResult: DinWorkflowResult? = null,
+    val comprehensiveAuditReport: ComprehensiveAuditReport? = null,
+    val comprehensiveAuditBundle: AuditExportBundle? = null,
+    val resumableV7Checkpoint: ProcessingCheckpoint? = null,
+    val latestForensicReport: ForensicAudioReport? = null,
+    val latestExternalMergePlan: SafeMergePlan? = null,
+    val externalLookupDiagnostic: String? = null,
+    val latestWatermarkOutcome: WatermarkProtectionOutcome? = null,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -116,6 +148,12 @@ class UaoViewModel(
     val artistProfiles: StateFlow<List<ArtistProfile>> = repository.artistProfilesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val v7AuditReports: StateFlow<List<V7AuditReportEntity>> = repository.v7AuditReportsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val v7FingerprintHistory: StateFlow<List<FingerprintHistoryEntity>> = repository.fingerprintHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val preferences: StateFlow<UaoPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UaoPreferences())
 
@@ -138,6 +176,9 @@ class UaoViewModel(
             }
             AutopilotJobStore.loadCheckpoint(repository.storage.tempDir)?.let { apCp ->
                 _uiState.update { it.copy(resumableCheckpoint = apCp) }
+            }
+            ProcessingCheckpointStore.load(repository.storage.tempDir)?.let { v7Cp ->
+                _uiState.update { it.copy(resumableV7Checkpoint = v7Cp) }
             }
             refreshStorageUsage()
         }
@@ -318,15 +359,20 @@ class UaoViewModel(
         _aiState.value = AiUiState.Loading
         aiJob = viewModelScope.launch {
             try {
-                val finalText = UaoAiService.streamAdvice(prompt) { partial ->
+                val (finalText, usedProviderId) = UaoAiService.streamAdviceRouted(
+                    context = repository.storage.appContext,
+                    prompt = prompt
+                ) { partial ->
                     _aiState.value = AiUiState.Streaming(partial, module.id)
                 }
-                com.example.core.ai.AiUsageTracker.record(
-                    repository.storage.appContext,
-                    com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id,
-                    prompt.length,
-                    finalText.length
-                )
+                if (usedProviderId == com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id) {
+                    com.example.core.ai.AiUsageTracker.record(
+                        repository.storage.appContext,
+                        usedProviderId,
+                        prompt.length,
+                        finalText.length
+                    )
+                }
                 _aiState.value = AiUiState.Success(text = finalText, moduleId = module.id)
             } catch (e: CancellationException) {
                 throw e
@@ -1548,6 +1594,248 @@ class UaoViewModel(
                 _uiState.update { it.copy(batchQueue = queue.toList(), latestDinResult = res) }
             }
             _uiState.update { it.copy(snackbarMessage = "Album Auto done: $ok processed, ${plan.skippedCleanCount} clean track(s) skipped.") }
+        }
+    }
+
+    // --- V7 DIN / Multi-IA / Forensic / External Lookup / Keystore Watermark ---
+    fun setDinV7Mode(mode: DinControlMode) = _uiState.update { it.copy(dinControlMode = mode) }
+
+    fun updateDinV7Options(
+        commandText: String = _uiState.value.dinCommandText,
+        enableMultiAi: Boolean = _uiState.value.dinEnableMultiAi,
+        enableExternalLookup: Boolean = _uiState.value.dinEnableExternalLookup,
+        enableWatermark: Boolean = _uiState.value.dinEnableWatermark,
+        enableStemsAudit: Boolean = _uiState.value.dinEnableStemsAudit
+    ) {
+        _uiState.update {
+            it.copy(
+                dinCommandText = commandText,
+                dinEnableMultiAi = enableMultiAi,
+                dinEnableExternalLookup = enableExternalLookup,
+                dinEnableWatermark = enableWatermark,
+                dinEnableStemsAudit = enableStemsAudit
+            )
+        }
+    }
+
+    fun runDinV7Command(
+        track: AudioTrackItem,
+        approvedAssisted: Boolean = false,
+        resumeCp: ProcessingCheckpoint? = null
+    ) {
+        val state = _uiState.value
+        val appCtx = repository.storage.appContext
+        val preferMfth = state.masterParams.useMfthReferenceChain
+        val metaRecord = AudioMetadataRecord.fromDraft(state.metadataDraft)
+        val req = DinWorkflowRequest(
+            sourceFile = File(track.filePath),
+            commandText = state.dinCommandText.ifBlank { DINWorkflowEngine.COMMAND_ANALYZE_OPTIMIZE },
+            mode = resumeCp?.mode ?: state.dinControlMode,
+            goal = state.autopilotPrefs.goal,
+            preferMfthReference = preferMfth,
+            metadataOverride = metaRecord,
+            enableMultiAiPlanning = state.dinEnableMultiAi,
+            enableExternalLookup = state.dinEnableExternalLookup,
+            enableMetadataWrite = true,
+            enableWatermark = state.dinEnableWatermark,
+            watermarkStrengthDb = state.watermarkStrength.gainDb,
+            enableStemsAndInteropAudit = state.dinEnableStemsAudit
+        )
+        autopilotControlRef = PauseControlState.RUNNING
+        runManagedJob("DIN V7 (${req.mode.label})") {
+            val result = DINWorkflowEngine.runWorkflow(
+                context = appCtx,
+                storage = repository.storage,
+                request = req,
+                resumeCheckpoint = resumeCp,
+                planApprovedInAssistedMode = approvedAssisted,
+                controlState = {
+                    if (cancelFlag.get()) PauseControlState.CANCELED else autopilotControlRef
+                },
+                onProgress = { prog ->
+                    setProgress(prog.progress, "${prog.stage.label}: ${prog.message}")
+                }
+            )
+            result.canonicalMasterFile?.takeIf { it.exists() }?.let { masterFile ->
+                try {
+                    repository.registerOutputFile(masterFile, track.id)
+                } catch (_: Exception) {
+                }
+            }
+            (result.fingerprintAfter ?: result.fingerprintBefore)?.let { fp ->
+                try {
+                    repository.saveV7FingerprintHistory(fp)
+                } catch (_: Exception) {
+                }
+            }
+            val auditReport = AudioAuditReportGenerator.buildComprehensiveReport(appCtx, result)
+            val bundle = withContext(Dispatchers.IO) {
+                AudioAuditReportGenerator.exportAllFormats(auditReport, repository.storage)
+            }
+            try {
+                repository.saveV7AuditReport(
+                    report = auditReport,
+                    jobId = result.jobId,
+                    bundle = bundle,
+                    canonicalMasterPath = result.canonicalMasterFile?.absolutePath.orEmpty(),
+                    canonicalMasterSha256 = result.canonicalMasterSha256
+                )
+            } catch (_: Exception) {
+            }
+            val nextCp = ProcessingCheckpointStore.load(repository.storage.tempDir)
+            _uiState.update {
+                it.copy(
+                    dinWorkflowResult = result,
+                    comprehensiveAuditReport = auditReport,
+                    comprehensiveAuditBundle = bundle,
+                    resumableV7Checkpoint = nextCp,
+                    latestForensicReport = result.forensicReport,
+                    latestExternalMergePlan = result.mergePlan ?: it.latestExternalMergePlan,
+                    latestWatermarkOutcome = result.watermarkOutcome ?: it.latestWatermarkOutcome,
+                    latestAnalysis = result.masteringResult?.afterMetrics ?: result.forensicReport.baseAnalysis,
+                    snackbarMessage = when (result.finalStatus) {
+                        "PAUSED_AWAITING_APPROVAL" -> "DIN V7 Assisté: plan prêt — approuvez pour écrire le Master FLAC 24b/48kHz."
+                        "PAUSED" -> "DIN V7 mis en pause avec checkpoint atomique."
+                        "COMPLETED" -> "DIN V7 terminé · Audit 20 sections prêt (${result.canonicalMasterFile?.name ?: "OK"})."
+                        else -> "DIN V7 terminé (${result.finalStatus})."
+                    }
+                )
+            }
+        }
+    }
+
+    fun approveAndResumeDinV7() {
+        val cp = _uiState.value.resumableV7Checkpoint
+            ?: ProcessingCheckpointStore.load(repository.storage.tempDir)
+        if (cp == null) {
+            _uiState.update { it.copy(errorMessage = "Aucun checkpoint DIN V7 disponible.") }
+            return
+        }
+        val track = tracks.value.firstOrNull { it.filePath == cp.sourceFilePath }
+            ?: selectedTrack()
+            ?: run {
+                _uiState.update { it.copy(errorMessage = "Fichier source introuvable pour reprise DIN V7.") }
+                return
+            }
+        runDinV7Command(track = track, approvedAssisted = true, resumeCp = cp)
+    }
+
+    fun lookupExternalMetadataV7(track: AudioTrackItem) {
+        val appCtx = repository.storage.appContext
+        val draft = _uiState.value.metadataDraft
+        val consent = AIProviderManager.getConsentState(appCtx)
+        if (!consent.allowMusicBrainzLookup && !consent.allowAcoustIdLookup) {
+            _uiState.update {
+                it.copy(
+                    externalLookupDiagnostic = "Recherche externe bloquée : activez le consentement MusicBrainz ou AcoustID dans AI Provider & Keystore Vault.",
+                    errorMessage = "Consentement requis dans AI Provider & Keystore Vault pour interroger MusicBrainz / AcoustID."
+                )
+            }
+            return
+        }
+        runManagedJob("06 · Identification MusicBrainz / AcoustID") {
+            setProgress(0.3f, "Consultation open metadata…")
+            val queryTitle = draft.title.ifBlank { PathSecurity.sanitizeBaseName(track.displayName) }
+            val queryArtist = draft.artist
+            val queryAlbum = draft.album
+            val mbResult = if (consent.allowMusicBrainzLookup) {
+                MusicBrainzClient.searchRecordings(
+                    context = appCtx,
+                    title = queryTitle,
+                    artist = queryArtist,
+                    album = queryAlbum
+                )
+            } else null
+
+            val firstMatch = mbResult?.matches?.firstOrNull()
+            val mergePlan = firstMatch?.let {
+                MetadataMergePlanner.planSafeMerge(
+                    local = AudioMetadataRecord.fromDraft(draft),
+                    external = it,
+                    overwriteConfirmedLocalFields = false
+                )
+            }
+            val diag = mbResult?.diagnosticMessage ?: "MusicBrainz désactivé par consentement."
+            _uiState.update {
+                it.copy(
+                    latestExternalMergePlan = mergePlan,
+                    externalLookupDiagnostic = diag,
+                    snackbarMessage = if (firstMatch != null) {
+                        "Correspondance trouvée: ${firstMatch.title} — ${firstMatch.artist} (${mergePlan?.diffs?.size ?: 0} champ(s) proposé(s))"
+                    } else diag
+                )
+            }
+        }
+    }
+
+    fun applySafeMergedTagsV7(track: AudioTrackItem) {
+        val plan = _uiState.value.latestExternalMergePlan
+        val record = plan?.proposedRecord ?: AudioMetadataRecord.fromDraft(_uiState.value.metadataDraft)
+        runManagedJob("06 · Écriture métadonnées multi-conteneurs") {
+            val src = File(track.filePath)
+            val ext = src.extension.ifBlank { "wav" }.lowercase()
+            val base = PathSecurity.sanitizeBaseName(track.displayName)
+            val outFile = repository.storage.createUniqueOutputFile("${base}_tagged_v7.$ext")
+            setProgress(0.5f, "Écriture atomique & relecture de vérification…")
+            val verification = withContext(Dispatchers.IO) {
+                AudioMetadataEngine.writeMetadataCopy(src, outFile, record)
+            }
+            val indexed = repository.registerOutputFile(verification.outputFile, track.id)
+            _uiState.update {
+                it.copy(
+                    metadataDraft = verification.readBackInventory.normalized.toDraft(),
+                    snackbarMessage = "Copie taggée & relue: ${indexed.displayName} (vérifié=${verification.verified})"
+                )
+            }
+        }
+    }
+
+    fun embedAndVerifyWatermarkV7(
+        track: AudioTrackItem,
+        ownerLabel: String,
+        strengthDb: Double,
+        runRobustness: Boolean = false
+    ) {
+        val appCtx = repository.storage.appContext
+        runManagedJob("08 · Watermark Keystore V7") {
+            setProgress(0.25f, "Préparation & scellement Keystore HMAC…")
+            val src = File(track.filePath)
+            val base = PathSecurity.sanitizeBaseName(track.displayName)
+            val outWav = repository.storage.createUniqueOutputFile("${base}_wm_v7.wav")
+            val outcome = withContext(Dispatchers.IO) {
+                val decWav = if (WavCodec.isWavFile(src)) src
+                else repository.storage.createTempFile("wm7_in", "wav").also { tmp ->
+                    MediaDecoder.decodeToTempWav(src, tmp) { cancelFlag.get() }
+                }
+                try {
+                    val protId = WatermarkEngine.buildProtectionId(ownerLabel, track.sha256)
+                    WatermarkEngine.embedAndVerifyWav(
+                        context = appCtx,
+                        sourceWav = decWav,
+                        outputWav = outWav,
+                        spec = WatermarkProtectionSpec(
+                            protectionId = protId,
+                            ownerLabel = ownerLabel.ifBlank { "MFTH Studio" },
+                            mfthProfileId = "MFTH-STUDIO",
+                            trackIdentifier = track.sha256.take(16),
+                            strengthDb = strengthDb
+                        ),
+                        tempDir = repository.storage.tempDir,
+                        runRobustnessSuite = runRobustness,
+                        isCancelled = { cancelFlag.get() }
+                    )
+                } finally {
+                    if (decWav.canonicalPath != src.canonicalPath && decWav.exists()) decWav.delete()
+                }
+            }
+            repository.registerOutputFile(outcome.outputWav, track.id)
+            _uiState.update {
+                it.copy(
+                    latestWatermarkOutcome = outcome,
+                    latestWatermark = outcome.detectResult,
+                    snackbarMessage = outcome.auditMessage
+                )
+            }
         }
     }
 

@@ -23,18 +23,141 @@ fun CreativeAiStudioScreen(
     onBack: () -> Unit,
     onMessage: (String) -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) } // 0 = Scripts, 1 = Lyrics
+    var tab by remember { mutableIntStateOf(0) } // 0 = Scripts, 1 = Lyrics, 2 = Assistant
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "17 · Scripts & Lyrics",
-            subtitle = "SANDBOXED WORKFLOW RECIPES & ORIGINAL LYRICS (OPT-IN AI)",
+            title = "17 · Studio AI & Scripts",
+            subtitle = "SCRIPTS, LYRICS & MULTI-TURN ASSISTANT (OPT-IN AI)",
             onBack = onBack
         )
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Script Generator") }, modifier = Modifier.weight(1f).testTag("creative_tab_scripts"))
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Lyrics Generator") }, modifier = Modifier.weight(1f).testTag("creative_tab_lyrics"))
+            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Scripts") }, modifier = Modifier.weight(1f).testTag("creative_tab_scripts"))
+            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Lyrics") }, modifier = Modifier.weight(1f).testTag("creative_tab_lyrics"))
+            FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("Assistant") }, modifier = Modifier.weight(1f).testTag("creative_tab_assistant"))
         }
-        if (tab == 0) ScriptGeneratorTab(storage, onMessage) else LyricsGeneratorTab(storage, onMessage)
+        when (tab) {
+            0 -> ScriptGeneratorTab(storage, onMessage)
+            1 -> LyricsGeneratorTab(storage, onMessage)
+            else -> MultiTurnAssistantTab(storage, onMessage)
+        }
+    }
+}
+
+@Composable
+private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String) -> Unit) {
+    val context = storage.appContext
+    val scope = rememberCoroutineScope()
+    var messages by remember { mutableStateOf(AiConversationStore.loadMessages(context)) }
+    var draft by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+            items(listOf("Analyze loudness & peaks", "Detect defects & phase", "Mastering plan", "Tag & ISRC check", "DIN report summary")) { prompt ->
+                AssistChip(onClick = { draft = prompt }, label = { Text(prompt) })
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
+        ) {
+            items(messages, key = { it.id }) { m ->
+                val isUser = m.role == "user"
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (isUser) "You · ${m.intent.label}" else "Assistant · ${m.providerId.ifBlank { "AI" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(m.content, style = MaterialTheme.typography.bodySmall)
+                        if (m.requiresConfirmation && !m.confirmedByUser && !isUser) {
+                            OutlinedButton(
+                                onClick = {
+                                    messages = AiConversationStore.markConfirmed(context, m.id)
+                                    onMessage("Approved suggestion for ${m.intent.targetModuleHint}")
+                                },
+                                modifier = Modifier.testTag("confirm_ai_action_${m.id}")
+                            ) {
+                                Text("Approve for ${m.intent.targetModuleHint}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = { Text("Ask studio assistant…") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("assistant_chat_input")
+            )
+            Button(
+                onClick = {
+                    val q = draft.trim()
+                    if (q.isEmpty()) return@Button
+                    val intent = AiConversationStore.classifyIntent(q)
+                    val ctxPrompt = AiConversationStore.buildContextPrompt(messages, q)
+                    messages = AiConversationStore.appendMessage(
+                        context,
+                        AiChatMessage(role = "user", content = q, intent = intent)
+                    )
+                    draft = ""
+                    busy = true
+                    scope.launch {
+                        try {
+                            val (reply, usedProvider) = UaoAiService.streamAdviceRouted(
+                                context = context,
+                                prompt = ctxPrompt,
+                                capability = AiCapability.TEXT_CHAT
+                            ) {}
+                            messages = AiConversationStore.appendMessage(
+                                context,
+                                AiChatMessage(
+                                    role = "assistant",
+                                    content = reply,
+                                    intent = intent,
+                                    providerId = usedProvider,
+                                    requiresConfirmation = intent.requiresUserConfirmation
+                                )
+                            )
+                        } catch (e: Exception) {
+                            messages = AiConversationStore.appendMessage(
+                                context,
+                                AiChatMessage(
+                                    role = "assistant",
+                                    content = "Offline fallback: AI unavailable (${e.message ?: "check network/key"}). Core DSP & local diagnostics remain operational in ${intent.targetModuleHint}.",
+                                    intent = intent,
+                                    providerId = "offline_guard"
+                                )
+                            )
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy && draft.isNotBlank(),
+                modifier = Modifier.testTag("assistant_send_button")
+            ) { Text(if (busy) "…" else "Send") }
+        }
+        TextButton(
+            onClick = {
+                AiConversationStore.clear(context)
+                messages = emptyList()
+                onMessage("Conversation cleared")
+            },
+            modifier = Modifier.testTag("assistant_clear_button")
+        ) { Text("Clear Chat") }
     }
 }
 
@@ -148,9 +271,15 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                     busy = true
                     scope.launch {
                         try {
-                            val text = UaoAiService.streamAdvice(prompt) { partial -> output = partial }
+                            val (text, usedProviderId) = UaoAiService.streamAdviceRouted(
+                                context = storage.appContext,
+                                prompt = prompt,
+                                capability = AiCapability.TEXT_CHAT
+                            ) { partial -> output = partial }
                             output = text
-                            AiUsageTracker.record(storage.appContext, AiProviderId.GEMINI_FIREBASE.id, prompt.length, text.length)
+                            if (usedProviderId == AiProviderId.GEMINI_FIREBASE.id) {
+                                AiUsageTracker.record(storage.appContext, usedProviderId, prompt.length, text.length)
+                            }
                         } catch (e: Exception) {
                             onMessage("AI Lyrics unavailable (check connection / opt-in AI): ${e.message ?: "Error"}")
                         } finally {

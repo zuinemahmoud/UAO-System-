@@ -211,4 +211,120 @@ class UaoFlacIntegrityTest {
         assertFalse("Corrupted FLAC file must NEVER pass quality verification", qa.passed)
         assertTrue("QA must report decode errors for corrupt file", qa.errors.isNotEmpty())
     }
+
+    private fun computeFlacCrc8(bytes: ByteArray, length: Int): Int {
+        var crc = 0
+        for (i in 0 until length) {
+            crc = crc xor (bytes[i].toInt() and 0xFF)
+            repeat(8) {
+                crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF
+            }
+        }
+        return crc
+    }
+
+    private fun buildMinimalStreamInfoFlac(sr: Int = 44100, ch: Int = 2, bps: Int = 16, streamInfoLen: Int = 34): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write("fLaC".toByteArray(Charsets.US_ASCII))
+        // Last metadata block flag (0x80) | blockType 0
+        out.write(0x80)
+        out.write((streamInfoLen ushr 16) and 0xFF)
+        out.write((streamInfoLen ushr 8) and 0xFF)
+        out.write(streamInfoLen and 0xFF)
+        val info = ByteArray(streamInfoLen)
+        if (streamInfoLen >= 18) {
+            // min/max block size 4096
+            info[0] = 0x10; info[1] = 0x00; info[2] = 0x10; info[3] = 0x00
+            val packed0 = ((sr and 0xFFFFF) shl 12) or
+                (((ch - 1) and 0x7) shl 9) or
+                (((bps - 1) and 0x1F) shl 4)
+            info[10] = ((packed0 ushr 24) and 0xFF).toByte()
+            info[11] = ((packed0 ushr 16) and 0xFF).toByte()
+            info[12] = ((packed0 ushr 8) and 0xFF).toByte()
+            info[13] = (packed0 and 0xFF).toByte()
+            info[17] = 100.toByte()
+        }
+        out.write(info)
+        return out.toByteArray()
+    }
+
+    @Test
+    fun malformedStreamInfoLengthAndOutOfRangeValuesAreRejectedLoudly() {
+        // 1. STREAMINFO length != 34 (RFC 9639 violation)
+        val badLenFlac = storage.createTempFile("flac_bad_len", "flac")
+        val outWav1 = storage.createTempFile("flac_bad_len_out", "wav")
+        tempFiles.addAll(listOf(badLenFlac, outWav1))
+        badLenFlac.writeBytes(buildMinimalStreamInfoFlac(streamInfoLen = 40))
+
+        val exLen = assertThrows(IOException::class.java) {
+            FlacDecoder.decodeFlacToWav(badLenFlac, outWav1)
+        }
+        assertTrue(exLen.message?.contains("STREAMINFO length") == true)
+
+        // 2. Out-of-range sample rate = 123 Hz (must NOT silently coerce to 8000 Hz)
+        val badSrFlac = storage.createTempFile("flac_bad_sr", "flac")
+        val outWav2 = storage.createTempFile("flac_bad_sr_out", "wav")
+        tempFiles.addAll(listOf(badSrFlac, outWav2))
+        badSrFlac.writeBytes(buildMinimalStreamInfoFlac(sr = 123, ch = 2, bps = 16, streamInfoLen = 34))
+
+        val exSr = assertThrows(IOException::class.java) {
+            FlacDecoder.decodeFlacToWav(badSrFlac, outWav2)
+        }
+        assertTrue(exSr.message?.contains("sample rate") == true)
+    }
+
+    @Test
+    fun oversizedMalformedFrameExceedingBufferLimitThrowsIOExceptionWithoutOom() {
+        val flacFile = storage.createTempFile("flac_oversize", "flac")
+        val outWav = storage.createTempFile("flac_oversize_out", "wav")
+        tempFiles.addAll(listOf(flacFile, outWav))
+
+        val bos = java.io.ByteArrayOutputStream()
+        bos.write(buildMinimalStreamInfoFlac(sr = 44100, ch = 2, bps = 16))
+        // Frame header: sync 0x3FFE, blockSize=4096 (0xC), sr=44100 (0x9), ch=2 (0x1), bps=16 (0x4), frameNum=0
+        val hdr = byteArrayOf(0xFF.toByte(), 0xF8.toByte(), 0xC9.toByte(), 0x18.toByte(), 0x00)
+        bos.write(hdr)
+        bos.write(computeFlacCrc8(hdr, hdr.size))
+        // Subframe FIXED order 0 -> byte (0 << 7) | (8 << 1) | 0 = 0x10
+        // followed by codingMethod=00, partOrder=0000, k=0000, and > MAX_FRAME_BUFFER_BYTES of zero bits (infinite unary)
+        bos.write(0x10)
+        val poisonSize = FlacDecoder.MAX_FRAME_BUFFER_BYTES + 4096
+        bos.write(ByteArray(poisonSize))
+        flacFile.writeBytes(bos.toByteArray())
+
+        val ex = assertThrows(IOException::class.java) {
+            FlacDecoder.decodeFlacToWav(flacFile, outWav)
+        }
+        assertTrue(
+            "Expected bounded buffer rejection, got: ${ex.message}",
+            ex.message?.contains("bounded buffer limit") == true ||
+                ex.message?.contains("unary") == true
+        )
+    }
+
+    @Test
+    fun invalidResidualPartitionOrderRejectsLoudlyWithoutOutOfBounds() {
+        val flacFile = storage.createTempFile("flac_bad_part", "flac")
+        val outWav = storage.createTempFile("flac_bad_part_out", "wav")
+        tempFiles.addAll(listOf(flacFile, outWav))
+
+        val bos = java.io.ByteArrayOutputStream()
+        bos.write(buildMinimalStreamInfoFlac(sr = 44100, ch = 1, bps = 16))
+        val hdr = byteArrayOf(0xFF.toByte(), 0xF8.toByte(), 0xC9.toByte(), 0x08.toByte(), 0x00)
+        bos.write(hdr)
+        bos.write(computeFlacCrc8(hdr, hdr.size))
+        // Subframe FIXED order 0 (0x10), then codingMethod=00 (2 bits) + partOrder=1111 (15 -> 32768 > 4096) => 0x3C
+        bos.write(0x10)
+        bos.write(0x3C)
+        bos.write(ByteArray(64))
+        flacFile.writeBytes(bos.toByteArray())
+
+        val ex = assertThrows(IOException::class.java) {
+            FlacDecoder.decodeFlacToWav(flacFile, outWav)
+        }
+        assertTrue(
+            "Expected partition count error, got: ${ex.message}",
+            ex.message?.contains("partition") == true
+        )
+    }
 }

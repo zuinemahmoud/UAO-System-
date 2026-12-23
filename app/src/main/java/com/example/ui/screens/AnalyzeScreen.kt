@@ -398,9 +398,14 @@ fun AnalyzeScreen(
                             TechRow("Source Mode", analysis.containerDetails)
                             TechRow("Duration", "${formatDuration(analysis.durationMs)} (${analysis.durationMs} ms)")
                             TechRow("Sample Rate", "${analysis.sampleRate} Hz")
-                            TechRow("Bit Depth", "${analysis.bitDepth}-bit")
-                            TechRow("Channels", if (analysis.channels == 1) "1 (Mono)" else "${analysis.channels} (Stereo)")
-                            TechRow("Bitrate", "${analysis.bitrateKbps} kbps")
+                            TechRow("Bit Depth", if (analysis.bitDepth > 0) "${analysis.bitDepth}-bit" else "Non disponible")
+                            TechRow("Channels", when {
+                                analysis.channels <= 0 -> "Non disponible"
+                                analysis.channels == 1 -> "1 (Mono)"
+                                analysis.channels == 2 -> "2 (Stereo)"
+                                else -> "${analysis.channels} ch"
+                            })
+                            TechRow("Bitrate", if (analysis.bitrateKbps > 0) "${analysis.bitrateKbps} kbps" else "Non disponible")
                             TechRow("File Size", formatBytes(analysis.sizeBytes))
                             TechRow("DC Offset", "${formatDb(analysis.dcOffsetDb, "dBFS")} (${"%.4f".format(analysis.dcOffsetLinear)})")
                             TechRow("SHA-256", analysis.sha256.take(28) + "…")

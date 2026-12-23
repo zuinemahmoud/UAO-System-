@@ -84,7 +84,7 @@ class UaoStorageManager(private val context: Context) {
                 output.flush()
             }
         } ?: throw IllegalStateException("Unable to open selected audio stream")
-        PathSecurity.atomicCommit(tempFile, finalFile, dataRoot)
+        PathSecurity.atomicCreateNew(tempFile, finalFile, dataRoot)
         return finalFile to finalFile.name
     }
 
@@ -150,7 +150,8 @@ class UaoStorageManager(private val context: Context) {
 
     fun createTempFile(prefix: String, extension: String = "wav"): File {
         ensureDirectories()
-        val name = PathSecurity.sanitizeFileName("${prefix}_${System.nanoTime()}.$extension")
+        val cleanExt = extension.trimStart('.').ifBlank { "tmp" }
+        val name = PathSecurity.sanitizeFileName("${prefix}_${System.nanoTime()}.$cleanExt")
         return PathSecurity.resolveSafeChild(tempDir, name)
     }
 
@@ -170,7 +171,7 @@ class UaoStorageManager(private val context: Context) {
         val tempFile = createTempFile("report_tmp", "json")
         val targetFile = PathSecurity.uniqueNonOverwritingFile(reportsDir, fileName)
         tempFile.writeText(json, Charsets.UTF_8)
-        PathSecurity.atomicCommit(tempFile, targetFile, dataRoot)
+        PathSecurity.atomicCreateNew(tempFile, targetFile, dataRoot)
         applyOwnerOnlyPermissions(targetFile, isDir = false)
         return targetFile
     }
@@ -181,7 +182,7 @@ class UaoStorageManager(private val context: Context) {
         val tempFile = createTempFile("report_txt", "txt")
         val targetFile = PathSecurity.uniqueNonOverwritingFile(reportsDir, fileName)
         tempFile.writeText(content, Charsets.UTF_8)
-        PathSecurity.atomicCommit(tempFile, targetFile, dataRoot)
+        PathSecurity.atomicCreateNew(tempFile, targetFile, dataRoot)
         applyOwnerOnlyPermissions(targetFile, isDir = false)
         return targetFile
     }

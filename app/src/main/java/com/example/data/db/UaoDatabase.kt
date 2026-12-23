@@ -118,6 +118,38 @@ data class ArtistProfileEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "fingerprint_history")
+data class FingerprintHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: String,
+    val fileName: String,
+    val filePath: String,
+    val fileSha256: String,
+    val compactCode: String,
+    val localSignatureHex: String,
+    val durationMs: Long,
+    val acoustId: String = "",
+    val musicBrainzRecordingId: String = "",
+    val mfthReferenceProtected: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "v7_audit_reports")
+data class V7AuditReportEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val reportId: String,
+    val jobId: String,
+    val sourceFileName: String,
+    val finalStatus: String,
+    val sectionCount: Int,
+    val canonicalMasterPath: String = "",
+    val canonicalMasterSha256: String = "",
+    val jsonPath: String = "",
+    val txtPath: String = "",
+    val pdfPath: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface AudioTrackDao {
     @Query("SELECT * FROM audio_tracks ORDER BY importedAt DESC")
@@ -232,6 +264,33 @@ interface ArtistProfileDao {
     suspend fun deleteById(id: Long)
 }
 
+@Dao
+interface FingerprintHistoryDao {
+    @Query("SELECT * FROM fingerprint_history ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<FingerprintHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: FingerprintHistoryEntity): Long
+
+    @Query("SELECT * FROM fingerprint_history WHERE fileSha256 = :sha256 LIMIT 1")
+    suspend fun findBySha256(sha256: String): FingerprintHistoryEntity?
+
+    @Query("DELETE FROM fingerprint_history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface V7AuditReportDao {
+    @Query("SELECT * FROM v7_audit_reports ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<V7AuditReportEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: V7AuditReportEntity): Long
+
+    @Query("DELETE FROM v7_audit_reports WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
 @Database(
     entities = [
         AudioTrackEntity::class,
@@ -240,9 +299,11 @@ interface ArtistProfileDao {
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
         WatchedFolderEntity::class,
-        ArtistProfileEntity::class
+        ArtistProfileEntity::class,
+        FingerprintHistoryEntity::class,
+        V7AuditReportEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class UaoDatabase : RoomDatabase() {
@@ -252,6 +313,8 @@ abstract class UaoDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun watchedFolderDao(): WatchedFolderDao
     abstract fun artistProfileDao(): ArtistProfileDao
+    abstract fun fingerprintHistoryDao(): FingerprintHistoryDao
+    abstract fun v7AuditReportDao(): V7AuditReportDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -333,6 +396,47 @@ abstract class UaoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fingerprint_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `fileSha256` TEXT NOT NULL,
+                        `compactCode` TEXT NOT NULL,
+                        `localSignatureHex` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `acoustId` TEXT NOT NULL,
+                        `musicBrainzRecordingId` TEXT NOT NULL,
+                        `mfthReferenceProtected` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `v7_audit_reports` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `reportId` TEXT NOT NULL,
+                        `jobId` TEXT NOT NULL,
+                        `sourceFileName` TEXT NOT NULL,
+                        `finalStatus` TEXT NOT NULL,
+                        `sectionCount` INTEGER NOT NULL,
+                        `canonicalMasterPath` TEXT NOT NULL,
+                        `canonicalMasterSha256` TEXT NOT NULL,
+                        `jsonPath` TEXT NOT NULL,
+                        `txtPath` TEXT NOT NULL,
+                        `pdfPath` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: UaoDatabase? = null
 
@@ -343,7 +447,7 @@ abstract class UaoDatabase : RoomDatabase() {
                     UaoDatabase::class.java,
                     "uao_system_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build().also { INSTANCE = it }
             }
         }

@@ -171,6 +171,42 @@ object UaoAiService {
         }
     }
 
+    /**
+     * Routes text advice through [AIFallbackManager] when a non-Firebase default provider is active
+     * (preserving consent gates, quotas, fallback chain, and Keystore isolation), while retaining
+     * low-latency token streaming when Gemini (Firebase AI Logic) is the active default provider.
+     */
+    suspend fun streamAdviceRouted(
+        context: android.content.Context,
+        prompt: String,
+        capability: AiCapability = AiCapability.DIAGNOSIS,
+        idempotencyKey: String? = null,
+        onChunk: (String) -> Unit
+    ): Pair<String, String> {
+        val defaultProvider = AIProviderManager.listProviders(context).firstOrNull { it.isDefault && it.enabled }
+        if (defaultProvider == null || defaultProvider.type == AiProviderType.GEMINI_FIREBASE) {
+            val text = streamAdvice(prompt, onChunk)
+            return text to AiProviderId.GEMINI_FIREBASE.id
+        }
+        val sys = "You are UAO Studio Engineer, a concise senior mastering & DSP audio assistant inside UAO System. " +
+            "Respond in clear, practical French when the prompt is in French (otherwise match the user language). " +
+            "Never invent measurements not present in the context."
+        val fb = AIFallbackManager.executeWithFallback(
+            context = context,
+            taskKind = "studio_advice",
+            capability = capability,
+            systemPrompt = sys,
+            userPrompt = prompt,
+            includesPrivateAudioOrFingerprint = false,
+            idempotencyKey = idempotencyKey
+        )
+        if (fb.succeeded && fb.response != null) {
+            onChunk(fb.response.text)
+            return fb.response.text to fb.response.providerId
+        }
+        throw IllegalStateException(fb.fallbackSummary)
+    }
+
     suspend fun suggestMasteringParams(
         goalPrompt: String,
         baseParams: MasterParams,

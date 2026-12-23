@@ -243,7 +243,21 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 backgroundWorkStatus = uiState.backgroundWorkStatus,
                                 backgroundWorkRunning = uiState.backgroundWorkRunning,
                                 onRunBackgroundAutopilot = { t -> viewModel.scheduleBackgroundAutopilot(context, t) },
-                                onCancelBackgroundAutopilot = { viewModel.cancelBackgroundAutopilot(context) }
+                                onCancelBackgroundAutopilot = { viewModel.cancelBackgroundAutopilot(context) },
+                                dinControlMode = uiState.dinControlMode,
+                                dinCommandText = uiState.dinCommandText,
+                                dinEnableMultiAi = uiState.dinEnableMultiAi,
+                                dinEnableExternalLookup = uiState.dinEnableExternalLookup,
+                                dinEnableWatermark = uiState.dinEnableWatermark,
+                                dinEnableStemsAudit = uiState.dinEnableStemsAudit,
+                                resumableV7Checkpoint = uiState.resumableV7Checkpoint,
+                                dinV7Result = uiState.dinWorkflowResult,
+                                comprehensiveAuditReport = uiState.comprehensiveAuditReport,
+                                comprehensiveAuditBundle = uiState.comprehensiveAuditBundle,
+                                onSelectDinV7Mode = viewModel::setDinV7Mode,
+                                onUpdateDinV7Options = viewModel::updateDinV7Options,
+                                onRunDinV7 = { t -> viewModel.runDinV7Command(t) },
+                                onApproveDinV7Assisted = viewModel::approveAndResumeDinV7
                             )
                         } else if (currentModule != null) {
                             when (currentModule) {
@@ -361,7 +375,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.METADATA, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.METADATA, activeTrack) },
+                                    externalMergePlan = uiState.latestExternalMergePlan,
+                                    externalLookupDiagnostic = uiState.externalLookupDiagnostic,
+                                    onLookupExternalMetadata = viewModel::lookupExternalMetadataV7,
+                                    onApplySafeMergedTagsV7 = viewModel::applySafeMergedTagsV7
                                 )
                                 ModuleType.FINGERPRINT -> FingerprintScreen(
                                     track = activeTrack,
@@ -393,7 +411,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.WATERMARK, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.WATERMARK, activeTrack) },
+                                    watermarkOutcomeV7 = uiState.latestWatermarkOutcome,
+                                    onEmbedVerifyWatermarkV7 = viewModel::embedAndVerifyWatermarkV7
                                 )
                                 ModuleType.EXPORT -> ExportScreen(
                                     track = activeTrack,

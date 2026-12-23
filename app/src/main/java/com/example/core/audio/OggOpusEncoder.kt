@@ -479,7 +479,7 @@ object OggOpusEncoder {
             headCheck[2] != 'g'.code.toByte() || headCheck[3] != 'S'.code.toByte()
         ) return null
 
-        var channels = 2
+        var channels = 0
         var preSkip = 0
         var lastGranule = 0L
         var foundOpus = false
@@ -499,8 +499,10 @@ object OggOpusEncoder {
                         pkt[4] == 'H'.code.toByte() && pkt[5] == 'e'.code.toByte() &&
                         pkt[6] == 'a'.code.toByte() && pkt[7] == 'd'.code.toByte()
                     ) {
+                        val rawChannels = pkt[9].toInt() and 0xFF
+                        if (rawChannels !in 1..8) return@parseOggPages false
                         foundOpus = true
-                        channels = (pkt[9].toInt() and 0xFF).coerceIn(1, 2)
+                        channels = rawChannels
                         preSkip = readLe16(pkt, 10)
                     } else if (pkt.size >= 16 &&
                         pkt[0] == 'O'.code.toByte() && pkt[1] == 'p'.code.toByte() &&
@@ -545,15 +547,15 @@ object OggOpusEncoder {
             return null
         }
 
-        if (!foundOpus) return null
+        if (!foundOpus || channels <= 0) return null
         val totalSamples = (lastGranule - preSkip).coerceAtLeast(0L)
         val durationMs = (totalSamples * 1000L) / OPUS_RATE
-        val bitrateKbps = if (durationMs > 0L) ((file.length() * 8L) / durationMs).toInt().coerceAtLeast(1) else 0
+        val bitrateKbps = if (durationMs > 0L) ((file.length() * 8L) / durationMs).toInt() else 0
         return AudioContainerInfo(
             format = "OPUS",
             codec = "audio/opus",
             sampleRate = OPUS_RATE,
-            bitDepth = 16,
+            bitDepth = 0, // Lossy MDCT/Opus stream has no fixed PCM bit depth
             channels = channels,
             durationMs = durationMs,
             bitrateKbps = bitrateKbps,
@@ -561,7 +563,10 @@ object OggOpusEncoder {
             artist = artist,
             album = album,
             genre = genre,
-            year = year
+            year = year,
+            bitDepthProvenance = MetadataProvenance.UNKNOWN,
+            channelsProvenance = MetadataProvenance.CONTAINER_HEADER,
+            bitrateProvenance = if (bitrateKbps > 0) MetadataProvenance.ESTIMATED else MetadataProvenance.UNKNOWN
         )
     }
 

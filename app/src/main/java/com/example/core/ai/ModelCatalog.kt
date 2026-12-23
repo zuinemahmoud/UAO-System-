@@ -5,8 +5,13 @@ import java.io.File
 
 enum class ModelCategory(val label: String) {
     LLM("Local LLM"),
+    AUDIO_ANALYSIS("Audio Analysis"),
+    SPEECH_RECOGNITION("Speech / STT"),
     STEM("Stem Separation"),
-    MIDI("Audio-to-MIDI")
+    MIDI("Audio-to-MIDI"),
+    VOCAL_PROCESSING("Vocal Processing"),
+    RESTORATION("Audio Restoration"),
+    MUSIC_ASSISTANCE("Music Assistance")
 }
 
 enum class RamCompatibility(val label: String) {
@@ -56,7 +61,13 @@ data class LocalModelSpec(
     val tasks: String,
     val runtimeStatus: String,
     val selectable: Boolean = true,
-    val bundledAssetName: String = ""
+    val bundledAssetName: String = "",
+    val version: String = "1.0",
+    val runtimeName: String = "LiteRT",
+    val compatibleFormats: String = "WAV, FLAC, MP3, M4A, OGG",
+    val supportedAbis: String = "arm64-v8a, armeabi-v7a, x86_64",
+    val isCustom: Boolean = false,
+    val sourceType: String = "OFFICIAL"
 )
 
 data class ModelValidationResult(
@@ -74,6 +85,9 @@ data class ModelValidationResult(
  * - No model is claimed Galaxy A05s-verified without real physical device measurement.
  */
 object ModelCatalog {
+
+    private const val PREFS_CUSTOM_MODELS = "uao_v7_custom_models"
+    private const val KEY_CUSTOM_MODELS_JSON = "custom_models_json"
 
     const val MAX_LLM_MIB: Int = 900
     const val MAX_LLM_BYTES: Long = 900L * 1024L * 1024L // 943,718,400 bytes strict upper bound
@@ -112,7 +126,12 @@ object ModelCatalog {
             tasks = "Polyphonic audio-to-MIDI (22.05 kHz mono 2s windows, onset + note + contour)",
             runtimeStatus = "Bundled offline in APK assets · SHA-256 verified · LiteRT CPU/GPU",
             selectable = true,
-            bundledAssetName = BASIC_PITCH_FILE
+            bundledAssetName = BASIC_PITCH_FILE,
+            version = "rev-${BASIC_PITCH_REVISION.take(8)}",
+            runtimeName = "LiteRT 2.4.2",
+            compatibleFormats = "WAV, FLAC, MP3, M4A, OGG",
+            supportedAbis = "arm64-v8a, armeabi-v7a, x86_64",
+            sourceType = "BUNDLED_ASSET"
         ),
         // Local LLMs strictly < 900 MiB file size are DEFERRED (selectable = false) until LiteRT-LM runtime
         // is genuinely integrated, sources verified, and RAM measured on Galaxy A05s (4 GB RAM).
@@ -133,7 +152,10 @@ object ModelCatalog {
             compatibility = RamCompatibility.DEFERRED,
             tasks = "Deferred — optional text/lyrics/scripts (never required for DSP or MIDI)",
             runtimeStatus = "DEFERRED · LiteRT-LM runtime NOT integrated · Not tested on Galaxy A05s 4 GB RAM",
-            selectable = false
+            selectable = false,
+            version = "1.0-deferred",
+            runtimeName = "LiteRT-LM (not integrated)",
+            compatibleFormats = "Text"
         ),
         LocalModelSpec(
             id = "llama32_1b_q4",
@@ -152,7 +174,10 @@ object ModelCatalog {
             compatibility = RamCompatibility.DEFERRED,
             tasks = "Deferred — optional lightweight text summaries & scripts",
             runtimeStatus = "DEFERRED · LiteRT-LM runtime NOT integrated · Not tested on Galaxy A05s 4 GB RAM",
-            selectable = false
+            selectable = false,
+            version = "3.2-deferred",
+            runtimeName = "LiteRT-LM (not integrated)",
+            compatibleFormats = "Text"
         )
     )
 
@@ -174,6 +199,111 @@ object ModelCatalog {
         selectableEntries.filter { category == null || it.category == category }
 
     fun findById(id: String): LocalModelSpec? = selectableEntries.firstOrNull { it.id == id }
+
+    fun loadCustomModels(context: android.content.Context): List<LocalModelSpec> {
+        val raw = context.getSharedPreferences(PREFS_CUSTOM_MODELS, android.content.Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_MODELS_JSON, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val cat = ModelCategory.entries.firstOrNull { it.name == o.optString("category") }
+                        ?: ModelCategory.AUDIO_ANALYSIS
+                    val sizeMb = o.optInt("sizeMb", 1).coerceAtLeast(1)
+                    if (cat == ModelCategory.LLM && !isLlmSizeMbAllowed(sizeMb)) continue
+                    add(
+                        LocalModelSpec(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            developer = o.optString("developer", "Custom"),
+                            family = o.optString("family", "Custom Model"),
+                            category = cat,
+                            sizeMb = sizeMb,
+                            ramLoadEstimateMb = o.optInt("ramLoadEstimateMb", sizeMb),
+                            ramInferenceEstimateMb = o.optInt("ramInferenceEstimateMb", sizeMb * 2),
+                            tempStorageMb = o.optInt("tempStorageMb", sizeMb * 2),
+                            quantization = o.optString("quantization", "Custom"),
+                            license = o.optString("license", "User-provided"),
+                            sourceUrl = o.optString("sourceUrl"),
+                            downloadUrl = o.optString("downloadUrl"),
+                            expectedSha256 = o.optString("expectedSha256"),
+                            fileName = o.optString("fileName"),
+                            compatibility = if (sizeMb > 450) RamCompatibility.CAUTION else RamCompatibility.RECOMMENDED,
+                            tasks = o.optString("tasks", "User-registered model"),
+                            runtimeStatus = o.optString("runtimeStatus", "Custom user model (verify SHA-256 & RAM on device)"),
+                            selectable = true,
+                            version = o.optString("version", "custom"),
+                            runtimeName = o.optString("runtimeName", "LiteRT / Custom"),
+                            compatibleFormats = o.optString("compatibleFormats", "WAV, FLAC"),
+                            supportedAbis = o.optString("supportedAbis", "arm64-v8a"),
+                            isCustom = true,
+                            sourceType = o.optString("sourceType", "CUSTOM_URL")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun loadAllEntries(context: android.content.Context): List<LocalModelSpec> =
+        entries + loadCustomModels(context)
+
+    fun registerCustomModel(context: android.content.Context, spec: LocalModelSpec): Pair<Boolean, String?> {
+        if (spec.id.isBlank() || spec.name.isBlank()) return false to "Model ID and name are required."
+        if (spec.downloadUrl.isNotBlank() && !spec.downloadUrl.startsWith("https://")) {
+            return false to "Custom model download URL must use HTTPS."
+        }
+        if (spec.category == ModelCategory.LLM && !isLlmSizeMbAllowed(spec.sizeMb)) {
+            return false to "Custom LLM exceeds strict < $MAX_LLM_MIB MiB limit."
+        }
+        val safeSpec = spec.copy(isCustom = true, fileName = PathSecurity.sanitizeFileName(spec.fileName.ifBlank { "${spec.id}.tflite" }))
+        val current = loadCustomModels(context).filterNot { it.id == safeSpec.id } + safeSpec
+        saveCustomModels(context, current)
+        return true to null
+    }
+
+    fun removeCustomModel(context: android.content.Context, modelId: String): Boolean {
+        val current = loadCustomModels(context)
+        val updated = current.filterNot { it.id == modelId }
+        if (updated.size == current.size) return false
+        saveCustomModels(context, updated)
+        return true
+    }
+
+    private fun saveCustomModels(context: android.content.Context, list: List<LocalModelSpec>) {
+        val arr = org.json.JSONArray()
+        list.forEach { m ->
+            arr.put(org.json.JSONObject().apply {
+                put("id", m.id)
+                put("name", m.name)
+                put("developer", m.developer)
+                put("family", m.family)
+                put("category", m.category.name)
+                put("sizeMb", m.sizeMb)
+                put("ramLoadEstimateMb", m.ramLoadEstimateMb)
+                put("ramInferenceEstimateMb", m.ramInferenceEstimateMb)
+                put("tempStorageMb", m.tempStorageMb)
+                put("quantization", m.quantization)
+                put("license", m.license)
+                put("sourceUrl", m.sourceUrl)
+                put("downloadUrl", m.downloadUrl)
+                put("expectedSha256", m.expectedSha256)
+                put("fileName", m.fileName)
+                put("tasks", m.tasks)
+                put("runtimeStatus", m.runtimeStatus)
+                put("version", m.version)
+                put("runtimeName", m.runtimeName)
+                put("compatibleFormats", m.compatibleFormats)
+                put("supportedAbis", m.supportedAbis)
+                put("sourceType", m.sourceType)
+            })
+        }
+        context.getSharedPreferences(PREFS_CUSTOM_MODELS, android.content.Context.MODE_PRIVATE)
+            .edit().putString(KEY_CUSTOM_MODELS_JSON, arr.toString()).apply()
+    }
 
     /**
      * Validates a real downloaded or SAF-imported model file before installation or execution.

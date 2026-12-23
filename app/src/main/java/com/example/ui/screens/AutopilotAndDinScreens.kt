@@ -57,7 +57,22 @@ fun AutopilotAndDinScreen(
     backgroundWorkStatus: String = "",
     backgroundWorkRunning: Boolean = false,
     onRunBackgroundAutopilot: (AudioTrackItem) -> Unit = {},
-    onCancelBackgroundAutopilot: () -> Unit = {}
+    onCancelBackgroundAutopilot: () -> Unit = {},
+    // --- V7 DIN Orchestrator & 20-Section Audit ---
+    dinControlMode: DinControlMode = DinControlMode.AUTOMATIQUE,
+    dinCommandText: String = DINWorkflowEngine.COMMAND_ANALYZE_OPTIMIZE,
+    dinEnableMultiAi: Boolean = true,
+    dinEnableExternalLookup: Boolean = false,
+    dinEnableWatermark: Boolean = false,
+    dinEnableStemsAudit: Boolean = false,
+    resumableV7Checkpoint: ProcessingCheckpoint? = null,
+    dinV7Result: DinWorkflowResult? = null,
+    comprehensiveAuditReport: com.example.core.reports.ComprehensiveAuditReport? = null,
+    comprehensiveAuditBundle: com.example.core.reports.AuditExportBundle? = null,
+    onSelectDinV7Mode: (DinControlMode) -> Unit = {},
+    onUpdateDinV7Options: (String, Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onRunDinV7: (AudioTrackItem) -> Unit = {},
+    onApproveDinV7Assisted: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var pendingBgTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
@@ -84,6 +99,30 @@ fun AutopilotAndDinScreen(
         ) {
             item {
                 ActiveTrackBanner(track = activeTrack, onChangeTrack = onChangeTrack)
+            }
+
+            // V7 Central DIN Command Panel (Automatique / Assisté / Manuel -> FLAC 24b/48kHz + 20-section Audit)
+            item {
+                DinV7CommandPanel(
+                    activeTrack = activeTrack,
+                    isRunning = isRunning,
+                    mode = dinControlMode,
+                    commandText = dinCommandText,
+                    enableMultiAi = dinEnableMultiAi,
+                    enableExternalLookup = dinEnableExternalLookup,
+                    enableWatermark = dinEnableWatermark,
+                    enableStemsAudit = dinEnableStemsAudit,
+                    resumableCheckpoint = resumableV7Checkpoint,
+                    result = dinV7Result,
+                    auditReport = comprehensiveAuditReport,
+                    auditBundle = comprehensiveAuditBundle,
+                    storage = storage,
+                    onSelectMode = onSelectDinV7Mode,
+                    onUpdateOptions = onUpdateDinV7Options,
+                    onLaunch = { activeTrack?.let(onRunDinV7) },
+                    onApproveResume = onApproveDinV7Assisted,
+                    onPlayOutput = onPlayOutput
+                )
             }
 
             if (resumableCheckpoint != null && !isRunning) {
@@ -529,3 +568,239 @@ fun ContextualAutoModuleCard(
         }
     }
 }
+
+@Composable
+private fun DinV7CommandPanel(
+    activeTrack: AudioTrackItem?,
+    isRunning: Boolean,
+    mode: DinControlMode,
+    commandText: String,
+    enableMultiAi: Boolean,
+    enableExternalLookup: Boolean,
+    enableWatermark: Boolean,
+    enableStemsAudit: Boolean,
+    resumableCheckpoint: ProcessingCheckpoint?,
+    result: DinWorkflowResult?,
+    auditReport: com.example.core.reports.ComprehensiveAuditReport?,
+    auditBundle: com.example.core.reports.AuditExportBundle?,
+    storage: UaoStorageManager,
+    onSelectMode: (DinControlMode) -> Unit,
+    onUpdateOptions: (String, Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onLaunch: () -> Unit,
+    onApproveResume: () -> Unit,
+    onPlayOutput: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    var showAllAuditSections by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "DIN V7 · ORCHESTRATEUR MULTI-IA & MASTER FLAC 24b/48k",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "CANONICAL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NominalGreen
+                )
+            }
+
+            OutlinedTextField(
+                value = commandText,
+                onValueChange = { onUpdateOptions(it, enableMultiAi, enableExternalLookup, enableWatermark, enableStemsAudit) },
+                label = { Text("Commande centrale DIN V7") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("din_v7_command_input")
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DinControlMode.entries.forEach { m ->
+                    FilterChip(
+                        selected = mode == m,
+                        onClick = { onSelectMode(m) },
+                        label = { Text(m.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f).testTag("din_v7_mode_${m.name.lowercase()}")
+                    )
+                }
+            }
+            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = enableMultiAi,
+                        onClick = { onUpdateOptions(commandText, !enableMultiAi, enableExternalLookup, enableWatermark, enableStemsAudit) },
+                        label = { Text("Multi-IA") },
+                        modifier = Modifier.testTag("din_v7_opt_multiai")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = enableWatermark,
+                        onClick = { onUpdateOptions(commandText, enableMultiAi, enableExternalLookup, !enableWatermark, enableStemsAudit) },
+                        label = { Text("Watermark Keystore") },
+                        modifier = Modifier.testTag("din_v7_opt_watermark")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = enableStemsAudit,
+                        onClick = { onUpdateOptions(commandText, enableMultiAi, enableExternalLookup, enableWatermark, !enableStemsAudit) },
+                        label = { Text("Stems & Interop") },
+                        modifier = Modifier.testTag("din_v7_opt_stems")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = enableExternalLookup,
+                        onClick = { onUpdateOptions(commandText, enableMultiAi, !enableExternalLookup, enableWatermark, enableStemsAudit) },
+                        label = { Text("MusicBrainz / AcoustID") },
+                        modifier = Modifier.testTag("din_v7_opt_external")
+                    )
+                }
+            }
+
+            if (resumableCheckpoint != null && !isRunning) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, PeakAmber, RoundedCornerShape(10.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "CHECKPOINT DIN V7 (${resumableCheckpoint.status})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PeakAmber
+                        )
+                        Text(
+                            "Étapes complétées : ${resumableCheckpoint.completedStages.joinToString().ifBlank { "Analyse initiale" }}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = onApproveResume,
+                            modifier = Modifier.fillMaxWidth().testTag("din_v7_approve_resume_button")
+                        ) {
+                            Text(
+                                if (resumableCheckpoint.status == "PAUSED_AWAITING_APPROVAL") {
+                                    "Approuver le plan & générer Master FLAC 24b/48k"
+                                } else {
+                                    "Reprendre le workflow DIN V7"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onLaunch,
+                enabled = activeTrack != null && !isRunning,
+                modifier = Modifier.fillMaxWidth().testTag("din_v7_launch_button")
+            ) {
+                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Lancer DIN V7 (${mode.label})")
+            }
+
+            if (result != null) {
+                HorizontalDivider()
+                Text(
+                    "Résultat DIN V7 · ${result.finalStatus} · Route: ${result.aiRouteKind.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (result.finalStatus == "COMPLETED") NominalGreen else PeakAmber
+                )
+                result.canonicalMasterFile?.let { master ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Master canonique: ${master.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        OutlinedButton(onClick = { onPlayOutput(master.absolutePath, master.name) }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Audition canonical master", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Écouter")
+                        }
+                    }
+                }
+            }
+
+            if (auditReport != null && auditBundle != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth().testTag("din_v7_audit_card")
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "AUDIT COMPLET V7 (${auditReport.sections.size}/20 SECTIONS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(onClick = { showAllAuditSections = !showAllAuditSections }) {
+                                Text(if (showAllAuditSections) "Réduire" else "Tout voir (20)")
+                            }
+                        }
+                        val displayedSections = if (showAllAuditSections) auditReport.sections else auditReport.sections.take(4)
+                        displayedSections.forEach { sec ->
+                            Text(
+                                "[${sec.number}/20] ${sec.title} — [${sec.status.badge}]",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = {
+                                    val intent = storage.buildShareIntent(auditBundle.pdfFile, "application/pdf")
+                                    context.startActivity(Intent.createChooser(intent, "Share Audit PDF"))
+                                },
+                                modifier = Modifier.weight(1f).testTag("din_v7_export_pdf")
+                            ) { Text("PDF") }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = storage.buildShareIntent(auditBundle.jsonFile, "application/json")
+                                    context.startActivity(Intent.createChooser(intent, "Share Audit JSON"))
+                                },
+                                modifier = Modifier.weight(1f).testTag("din_v7_export_json")
+                            ) { Text("JSON") }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = storage.buildShareIntent(auditBundle.txtFile, "text/plain")
+                                    context.startActivity(Intent.createChooser(intent, "Share Audit TXT"))
+                                },
+                                modifier = Modifier.weight(1f).testTag("din_v7_export_txt")
+                            ) { Text("TXT") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

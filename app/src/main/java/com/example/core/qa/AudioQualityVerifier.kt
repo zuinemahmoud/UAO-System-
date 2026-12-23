@@ -56,8 +56,10 @@ data class ExportVerificationReport(
 ) {
     fun formatSummary(): String {
         val status = if (passed) "PASS" else "FAIL"
+        val bits = if (bitDepth > 0) "${bitDepth}b" else "Non disponible"
+        val br = if (bitrateKbps > 0) "${bitrateKbps} kbps" else "Non disponible"
         val warnSuffix = if (warnings.isNotEmpty()) " · ${warnings.size} warning(s)" else ""
-        return "[$status] $format/$codec · ${sampleRate} Hz · ${bitDepth}b · ${bitrateKbps} kbps · " +
+        return "[$status] $format/$codec · ${sampleRate} Hz · $bits · $br · " +
             "${"%.1f".format(lufsIntegrated)} LUFS · TP ${"%.2f".format(truePeakDbtp)} dBTP · " +
             "Clip $clippingSamples · Corr ${"%.2f".format(stereoCorrelation)}$warnSuffix"
     }

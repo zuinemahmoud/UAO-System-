@@ -78,6 +78,10 @@ fun LibraryScreen(
     var showSetupDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var showV9PlayerDialog by remember { mutableStateOf(false) }
+    var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
+    var showV10Studio by remember { mutableStateOf(false) }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -308,6 +312,45 @@ fun LibraryScreen(
                 }
             }
 
+            // V9/V10 Smart Player, Quick Actions & AI Mastering Studio row
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showV9PlayerDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("v9_player_button")
+                    ) {
+                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId }
+                            v9QuickActionsTarget = true to activeTrack
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("v9_quick_actions_button")
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Actions", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    FilledTonalButton(
+                        onClick = { showV10Studio = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("v10_studio_button")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("V10 AI", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
             if (uiState.activePlaylistId != null) {
                 val activePlName = playlists.firstOrNull { it.id == uiState.activePlaylistId }?.name ?: "Playlist"
                 item {
@@ -470,7 +513,9 @@ fun LibraryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Folder: UAO-DATA/${t.folderCategory}/", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     Text("Format: ${t.format} · Codec: ${t.codec}", style = MaterialTheme.typography.bodySmall)
-                    Text("Audio: ${t.sampleRate} Hz · ${t.bitDepth}-bit · ${if (t.channels == 1) "Mono" else "Stereo"}", style = MaterialTheme.typography.bodySmall)
+                    val bitsLabel = if (t.bitDepth > 0) "${t.bitDepth}-bit" else "Non disponible"
+                    val chLabel = when { t.channels <= 0 -> "Non disponible"; t.channels == 1 -> "Mono"; else -> "${t.channels}ch" }
+                    Text("Audio: ${t.sampleRate} Hz · $bitsLabel · $chLabel", style = MaterialTheme.typography.bodySmall)
                     Text("Duration: ${formatDuration(t.durationMs)} · Size: ${formatBytes(t.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
                     if (t.lastLufs != null) {
                         Text("Last LUFS: ${"%.1f".format(t.lastLufs)} · True Peak: ${"%.1f".format(t.lastTruePeakDb ?: 0.0)} dBTP", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
@@ -499,6 +544,24 @@ fun LibraryScreen(
                         Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Quick Tag with Profile (Preview)")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { detailTrack = null; v9IntelTrack = t },
+                            modifier = Modifier.weight(1f).testTag("detail_v9_intel_button")
+                        ) {
+                            Icon(Icons.Default.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Track Intel", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { detailTrack = null; v9QuickActionsTarget = true to t },
+                            modifier = Modifier.weight(1f).testTag("detail_v9_actions_button")
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Actions", maxLines = 1)
+                        }
                     }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -576,6 +639,56 @@ fun LibraryScreen(
             onDismiss = { showSetupDialog = false }
         )
     }
+
+    if (showV9PlayerDialog) {
+        val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+        V9NowPlayingDialog(
+            tracks = tracks,
+            initialTrack = current,
+            onPlayTrack = onPlayTrack,
+            onOpenTrackIntel = { t ->
+                showV9PlayerDialog = false
+                v9IntelTrack = t
+            },
+            onOpenQuickActions = { t ->
+                showV9PlayerDialog = false
+                v9QuickActionsTarget = true to t
+            },
+            onDismiss = { showV9PlayerDialog = false }
+        )
+    }
+
+    v9IntelTrack?.let { t ->
+        V9TrackIntelligenceDialog(
+            track = t,
+            latestAnalysis = uiState.latestAnalysis,
+            onOpenQuickActions = { target ->
+                v9IntelTrack = null
+                v9QuickActionsTarget = true to target
+            },
+            onDismiss = { v9IntelTrack = null }
+        )
+    }
+
+    if (v9QuickActionsTarget.first) {
+        V9QuickActionsDialog(
+            track = v9QuickActionsTarget.second,
+            latestAnalysis = uiState.latestAnalysis,
+            onInvokeAction = { module, t ->
+                if (t != null) onSelectTrack(t)
+                onOpenModule(module, t)
+            },
+            onDismiss = { v9QuickActionsTarget = false to null }
+        )
+    }
+
+    if (showV10Studio) {
+        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+        V10MasteringStudioDialog(
+            track = activeTrack,
+            onDismiss = { showV10Studio = false }
+        )
+    }
 }
 
 @Composable
@@ -634,8 +747,10 @@ private fun TrackLibraryCard(
                         }
                     }
                     Spacer(Modifier.height(2.dp))
+                    val cardBits = if (track.bitDepth > 0) "${track.bitDepth}-bit" else "Non disponible"
+                    val cardCh = when { track.channels <= 0 -> "Non disponible"; track.channels == 1 -> "Mono"; else -> "${track.channels}ch" }
                     Text(
-                        text = "${track.sampleRate / 1000.0} kHz · ${track.bitDepth}-bit · ${if (track.channels == 1) "Mono" else "Stereo"} · ${formatDuration(track.durationMs)} · ${formatBytes(track.sizeBytes)}",
+                        text = "${track.sampleRate / 1000.0} kHz · $cardBits · $cardCh · ${formatDuration(track.durationMs)} · ${formatBytes(track.sizeBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

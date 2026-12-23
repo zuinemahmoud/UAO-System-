@@ -14,6 +14,14 @@ import kotlin.math.min
  */
 object FlacDecoder {
 
+    /**
+     * Strict 1 MiB per-frame buffer cap: comfortably exceeds valid 24-bit/192kHz stereo
+     * 65,535-sample frames (~400 KiB) while preventing OOM on corrupt or adversarial streams.
+     */
+    const val MAX_FRAME_BUFFER_BYTES = 1024 * 1024
+    const val MAX_SUPPORTED_BLOCK_SIZE = 65536
+    const val MAX_METADATA_SKIP_BYTES = 64L * 1024L * 1024L
+
     private val CRC8_TABLE = IntArray(256).also { table ->
         for (i in 0 until 256) {
             var crc = i
@@ -46,11 +54,12 @@ object FlacDecoder {
                 throw IOException("Not a valid FLAC file: ${flacFile.name}")
             }
 
-            var streamSr = 44100
-            var streamCh = 2
-            var streamBps = 16
+            var streamSr = 0
+            var streamCh = 0
+            var streamBps = 0
             var streamTotalSamples = 0L
             var hasStreamInfo = false
+            var blockIndex = 0
 
             var isLastMeta = false
             while (!isLastMeta) {
@@ -63,16 +72,38 @@ object FlacDecoder {
                     ((hdr[2].toInt() and 0xFF) shl 8) or
                     (hdr[3].toInt() and 0xFF)
 
-                if (blockType == 0 && length >= 34) {
-                    val info = ByteArray(length)
-                    if (bis.readNBytesCompat(info, length) < length) throw EOFException("Truncated STREAMINFO")
+                if (blockType == 127) {
+                    throw IOException("Forbidden FLAC metadata block type 127")
+                }
+
+                if (blockType == 0) {
+                    if (hasStreamInfo || blockIndex != 0) {
+                        throw IOException("Unexpected duplicate or misplaced FLAC STREAMINFO block")
+                    }
+                    if (length != 34) {
+                        throw IOException("Invalid FLAC STREAMINFO length: $length (expected 34)")
+                    }
+                    val info = ByteArray(34)
+                    if (bis.readNBytesCompat(info, 34) < 34) throw EOFException("Truncated STREAMINFO")
                     val packed0 = ((info[10].toInt() and 0xFF) shl 24) or
                         ((info[11].toInt() and 0xFF) shl 16) or
                         ((info[12].toInt() and 0xFF) shl 8) or
                         (info[13].toInt() and 0xFF)
-                    streamSr = ((packed0 ushr 12) and 0xFFFFF).coerceAtLeast(8000)
-                    streamCh = (((packed0 ushr 9) and 0x7) + 1).coerceIn(1, 2)
-                    streamBps = (((packed0 ushr 4) and 0x1F) + 1).coerceIn(8, 32)
+                    val rawSr = (packed0 ushr 12) and 0xFFFFF
+                    val rawCh = ((packed0 ushr 9) and 0x7) + 1
+                    val rawBps = ((packed0 ushr 4) and 0x1F) + 1
+                    if (rawSr !in 8000..655350) {
+                        throw IOException("Invalid FLAC STREAMINFO sample rate: $rawSr Hz")
+                    }
+                    if (rawCh !in 1..2) {
+                        throw IOException("Unsupported FLAC STREAMINFO channel count: $rawCh")
+                    }
+                    if (rawBps !in 4..32) {
+                        throw IOException("Unsupported FLAC STREAMINFO bit depth: $rawBps")
+                    }
+                    streamSr = rawSr
+                    streamCh = rawCh
+                    streamBps = rawBps
                     val totalHigh = (packed0 and 0xF).toLong() shl 32
                     val totalLow = ((info[14].toLong() and 0xFFL) shl 24) or
                         ((info[15].toLong() and 0xFFL) shl 16) or
@@ -81,7 +112,13 @@ object FlacDecoder {
                     streamTotalSamples = totalHigh or totalLow
                     hasStreamInfo = true
                 } else {
+                    if (!hasStreamInfo) {
+                        throw IOException("FLAC metadata block type $blockType preceded STREAMINFO")
+                    }
                     var rem = length.toLong()
+                    if (rem > MAX_METADATA_SKIP_BYTES) {
+                        throw IOException("FLAC metadata block exceeds safe skip limit ($rem bytes)")
+                    }
                     while (rem > 0L) {
                         val skipped = bis.skip(rem)
                         if (skipped > 0L) {
@@ -92,6 +129,7 @@ object FlacDecoder {
                         }
                     }
                 }
+                blockIndex++
             }
 
             if (!hasStreamInfo) {
@@ -116,21 +154,35 @@ object FlacDecoder {
                     if (isCancelled()) throw InterruptedException("FLAC decode canceled")
                     br.startNewFrame()
                     val peek = br.peekByteOrEof()
-                    if (peek < 0) break
+                    if (peek < 0) {
+                        if (streamTotalSamples > 0L && decodedFrames < streamTotalSamples) {
+                            throw EOFException("Truncated FLAC stream: decoded $decodedFrames of $streamTotalSamples samples")
+                        }
+                        break
+                    }
 
                     val sync = br.readBits(14)
                     if (sync != 0x3FFE) {
-                        if (decodedFrames > 0L && (streamTotalSamples == 0L || decodedFrames >= streamTotalSamples)) break
+                        if (decodedFrames > 0L && streamTotalSamples > 0L && decodedFrames >= streamTotalSamples) break
                         throw IOException("Invalid FLAC frame sync 0x${sync.toString(16)} at frame=$decodedFrames")
                     }
-                    br.readBits(1) // reserved
+                    val reservedHeaderBit = br.readBits(1)
+                    if (reservedHeaderBit != 0) {
+                        throw IOException("Invalid FLAC frame header reserved bit = 1")
+                    }
                     br.readBits(1) // blocking strategy
 
                     val blockCode = br.readBits(4)
                     val srCode = br.readBits(4)
                     val chAssign = br.readBits(4)
                     val bpsCode = br.readBits(3)
-                    br.readBits(1) // reserved
+                    val reservedFooterBit = br.readBits(1)
+                    if (reservedFooterBit != 0) {
+                        throw IOException("Invalid FLAC frame header trailing reserved bit = 1")
+                    }
+                    if (srCode == 15) {
+                        throw IOException("Forbidden FLAC sample rate code 15")
+                    }
 
                     val frameCh = when (chAssign) {
                         in 0..7 -> chAssign + 1
@@ -148,6 +200,9 @@ object FlacDecoder {
                         7 -> br.readBits(16) + 1
                         in 8..15 -> 256 shl (blockCode - 8)
                         else -> throw IOException("Reserved FLAC blockSize code $blockCode")
+                    }
+                    if (blockSize !in 1..MAX_SUPPORTED_BLOCK_SIZE) {
+                        throw IOException("Unsupported FLAC block size: $blockSize")
                     }
 
                     when (srCode) {
@@ -170,7 +225,10 @@ object FlacDecoder {
                         4 -> 16
                         5 -> 20
                         6 -> 24
-                        else -> streamBps
+                        else -> throw IOException("Reserved FLAC bit depth code $bpsCode")
+                    }
+                    if (frameBps !in 4..32) {
+                        throw IOException("Unsupported FLAC frame bit depth: $frameBps")
                     }
 
                     if (subSamples[0].size < blockSize) {
@@ -253,11 +311,16 @@ object FlacDecoder {
     }
 
     private fun decodeSubframe(br: BitReader, dst: IntArray, n: Int, subBps: Int) {
-        br.readBits(1)
+        if (br.readBits(1) != 0) {
+            throw IOException("Invalid FLAC subframe zero padding bit")
+        }
         val type = br.readBits(6)
         val hasWasted = br.readBits(1) == 1
         val wasted = if (hasWasted) br.readUnary() + 1 else 0
         val effBps = subBps - wasted
+        if (effBps !in 1..32) {
+            throw IOException("Invalid FLAC effective subframe bit depth $effBps (subBps=$subBps, wasted=$wasted)")
+        }
 
         when {
             type == 0 -> {
@@ -269,6 +332,9 @@ object FlacDecoder {
             }
             type in 8..12 -> {
                 val order = type - 8
+                if (order > n) {
+                    throw IOException("FLAC FIXED predictor order $order exceeds blockSize $n")
+                }
                 for (i in 0 until order) dst[i] = br.readSignedBits(effBps)
                 decodeResiduals(br, dst, n, order)
                 when (order) {
@@ -281,8 +347,14 @@ object FlacDecoder {
             }
             type in 32..63 -> {
                 val order = type - 31
+                if (order > n) {
+                    throw IOException("FLAC LPC predictor order $order exceeds blockSize $n")
+                }
                 for (i in 0 until order) dst[i] = br.readSignedBits(effBps)
                 val coeffPrec = br.readBits(4) + 1
+                if (coeffPrec >= 16) {
+                    throw IOException("Reserved FLAC LPC coefficient precision $coeffPrec")
+                }
                 val shift = br.readSignedBits(5)
                 val coeffs = IntArray(order) { br.readSignedBits(coeffPrec) }
                 decodeResiduals(br, dst, n, order)
@@ -311,7 +383,13 @@ object FlacDecoder {
 
         val partOrder = br.readBits(4)
         val numParts = 1 shl partOrder
+        if (numParts > n || n % numParts != 0) {
+            throw IOException("Invalid FLAC residual partition count $numParts for blockSize $n")
+        }
         val partLen = n / numParts
+        if (partLen < order) {
+            throw IOException("Invalid FLAC residual partition length $partLen < predictor order $order")
+        }
 
         for (part in 0 until numParts) {
             val k = br.readBits(paramBits)
@@ -342,9 +420,15 @@ object FlacDecoder {
             ones++
             mask = mask ushr 1
         }
+        if (ones !in 2..6) {
+            throw IOException("Invalid UTF-8 coded frame/sample index prefix (ones=$ones)")
+        }
         var value = (b0 and ((1 shl (7 - ones)) - 1)).toLong()
         for (i in 1 until ones) {
             val bx = br.readBits(8)
+            if ((bx and 0xC0) != 0x80) {
+                throw IOException("Invalid UTF-8 continuation byte 0x${bx.toString(16)}")
+            }
             value = (value shl 6) or (bx and 0x3F).toLong()
         }
         return value
@@ -372,8 +456,12 @@ object FlacDecoder {
         }
 
         private fun appendFrameByte(b: Int) {
+            if (frameLen >= MAX_FRAME_BUFFER_BYTES) {
+                throw IOException("FLAC frame exceeds bounded buffer limit ($MAX_FRAME_BUFFER_BYTES bytes)")
+            }
             if (frameLen >= frameBuf.size) {
-                frameBuf = frameBuf.copyOf(frameBuf.size * 2)
+                val nextSize = (frameBuf.size * 2).coerceAtMost(MAX_FRAME_BUFFER_BYTES)
+                frameBuf = frameBuf.copyOf(nextSize)
             }
             frameBuf[frameLen++] = b.toByte()
         }
@@ -418,6 +506,9 @@ object FlacDecoder {
         }
 
         fun readSignedBits(count: Int): Int {
+            if (count !in 1..32) {
+                throw IOException("Invalid signed bit width: $count")
+            }
             val raw = readBits(count)
             val shift = 32 - count
             return (raw shl shift) shr shift
@@ -432,6 +523,9 @@ object FlacDecoder {
                 bitAcc = if (bitCount > 0) bitAcc and ((1L shl bitCount) - 1L) else 0L
                 if (topBit == 1L) return zeros
                 zeros++
+                if (zeros > MAX_FRAME_BUFFER_BYTES * 8) {
+                    throw IOException("FLAC Rice unary quotient exceeds frame limit")
+                }
             }
         }
 
@@ -444,7 +538,6 @@ object FlacDecoder {
         }
 
         fun computeHeaderCrc8(): Int {
-            // Header bytes are from index 0 up to frameLen - 1 (excluding the CRC-8 byte itself)
             var crc = 0
             val end = (frameLen - 1).coerceAtLeast(0)
             for (i in 0 until end) {
@@ -454,7 +547,6 @@ object FlacDecoder {
         }
 
         fun computeFrameCrc16(): Int {
-            // Frame bytes are from index 0 up to frameLen - 2 (excluding the 2-byte CRC-16 footer)
             var crc = 0
             val end = (frameLen - 2).coerceAtLeast(0)
             for (i in 0 until end) {

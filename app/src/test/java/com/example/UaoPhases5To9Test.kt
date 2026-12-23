@@ -108,7 +108,7 @@ class UaoPhases5To9Test {
         assertFalse(AiProviderId.GEMINI_FIREBASE.requiresUserKey)
         assertTrue(AiProviderId.GEMINI_FIREBASE.isLiveAdapter)
         assertTrue(AiProviderId.OPENAI.requiresUserKey)
-        assertFalse(AiProviderId.OPENAI.isLiveAdapter)
+        assertTrue(AiProviderId.OPENAI.isLiveAdapter)
 
         assertEquals("Not configured", SecureKeyVault.maskKey(""))
         assertEquals("••••••", SecureKeyVault.maskKey("123456"))

@@ -277,7 +277,11 @@ fun MetadataScreen(
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    externalMergePlan: com.example.core.external.SafeMergePlan? = null,
+    externalLookupDiagnostic: String? = null,
+    onLookupExternalMetadata: ((AudioTrackItem) -> Unit)? = null,
+    onApplySafeMergedTagsV7: ((AudioTrackItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val photoPicker = rememberLauncherForActivityResult(
@@ -391,6 +395,57 @@ fun MetadataScreen(
                     Text(if (track?.format.equals("WAV", true)) "Write Tagged WAV Copy" else "Save Metadata Sidecar JSON")
                 }
             }
+            if (onLookupExternalMetadata != null || onApplySafeMergedTagsV7 != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("V7 IDENTIFICATION & MULTI-CONTENEURS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (onLookupExternalMetadata != null) {
+                                OutlinedButton(
+                                    onClick = { track?.let(onLookupExternalMetadata) },
+                                    enabled = track != null,
+                                    modifier = Modifier.fillMaxWidth().testTag("lookup_external_metadata_button")
+                                ) {
+                                    Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Lookup MusicBrainz / AcoustID (Consent)")
+                                }
+                            }
+                            externalLookupDiagnostic?.takeIf { it.isNotBlank() }?.let { diag ->
+                                Text(diag, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            externalMergePlan?.let { plan ->
+                                Text(
+                                    "Safe Merge: ${plan.diffs.size} champ(s) proposé(s), ${plan.skippedConfirmedFields.size} protégé(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NominalGreen
+                                )
+                                plan.diffs.take(5).forEach { diff ->
+                                    Text(
+                                        "• ${diff.field}: \"${diff.beforeValue}\" -> \"${diff.afterValue}\"",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                            if (onApplySafeMergedTagsV7 != null) {
+                                Button(
+                                    onClick = { track?.let(onApplySafeMergedTagsV7) },
+                                    enabled = track != null,
+                                    modifier = Modifier.fillMaxWidth().testTag("apply_v7_metadata_copy_button")
+                                ) {
+                                    Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Write Verified Multi-Container Copy (V7)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 UaoAiAssistantCard(
                     module = ModuleType.METADATA,
@@ -455,7 +510,7 @@ fun FingerprintScreen(
             item {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
                     Text(
-                        "Generates a deterministic local FFT peak-pair acoustic signature and saves JSON to UAO-DATA/REPORTS/. Optional Chromaprint/fpcalc binary is not bundled. Nothing is ever uploaded automatically.",
+                        "Computes SHA-256, local FFT peak-pair landmarks, and embedded pure-Kotlin Chromaprint-FP1 subfingerprints completely offline. Native fpcalc CLI binary is not bundled. Nothing is ever uploaded automatically.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)
@@ -532,10 +587,13 @@ fun WatermarkScreen(
     onEmbedLayer: (AudioTrackItem, WatermarkLayer, String, Double) -> Unit = { t, _, p, s -> onEmbed(t, p, s) },
     onDetectLayer: (AudioTrackItem, WatermarkLayer, String) -> Unit = { t, _, p -> onDetect(t, p) },
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    watermarkOutcomeV7: com.example.core.watermark.WatermarkProtectionOutcome? = null,
+    onEmbedVerifyWatermarkV7: ((AudioTrackItem, String, Double, Boolean) -> Unit)? = null
 ) {
     var payload by remember { mutableStateOf("UAO-OWNER-2026") }
     var selectedLayer by remember { mutableStateOf(WatermarkLayer.C_DIGITAL) }
+    var runRobustnessV7 by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "08 · Watermark A/B/C", subtitle = "META · AUDIBLE CUE · BPSK 16.2 kHz", onBack = onBack)
@@ -614,6 +672,45 @@ fun WatermarkScreen(
                         enabled = track != null && payload.isNotBlank() && selectedLayer != WatermarkLayer.B_AUDIBLE,
                         modifier = Modifier.weight(1f).testTag("watermark_detect_button")
                     ) { Text("Detect / Verify") }
+                }
+            }
+            if (onEmbedVerifyWatermarkV7 != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("V7 KEYSTORE HMAC & ROBUSTNESS SUITE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Tester robustesse (-3 dB / FLAC / Resample)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Switch(checked = runRobustnessV7, onCheckedChange = { runRobustnessV7 = it })
+                            }
+                            Button(
+                                onClick = { track?.let { onEmbedVerifyWatermarkV7(it, payload, strength.gainDb, runRobustnessV7) } },
+                                enabled = track != null && payload.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().testTag("watermark_v7_keystore_button")
+                            ) {
+                                Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Embed & Verify (Keystore HMAC)")
+                            }
+                            watermarkOutcomeV7?.let { wm ->
+                                Text(
+                                    "${wm.protectionId} · postVerify=${wm.postEmbedVerified} · ${(wm.verificationConfidence * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (wm.postEmbedVerified) NominalGreen else PeakAmber
+                                )
+                                wm.robustnessChecks.forEach { chk ->
+                                    Text(
+                                        "• ${chk.scenario}: detected=${chk.detected} (${(chk.confidence * 100).toInt()}%)",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (result != null) {

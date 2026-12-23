@@ -71,10 +71,11 @@ object WavCodec {
                 throw IOException("Unsupported container (expected RIFF/WAVE)")
             }
 
-            var audioFormat = 1
-            var channels = 2
-            var sampleRate = 44100
-            var bitsPerSample = 16
+            var fmtFound = false
+            var audioFormat = 0
+            var channels = 0
+            var sampleRate = 0
+            var bitsPerSample = 0
             var dataOffset = -1L
             var dataSize = 0L
             val metadata = mutableMapOf<String, String>()
@@ -90,24 +91,34 @@ object WavCodec {
                 val payloadStart = pos + 8L
                 when (id) {
                     "fmt " -> {
-                        if (size >= 16L && payloadStart + 16L <= fileLen) {
-                            val fmt = ByteArray(16)
-                            raf.readFully(fmt)
-                            val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
-                            audioFormat = bb.short.toInt() and 0xFFFF
-                            channels = (bb.short.toInt() and 0xFFFF).coerceIn(1, 8)
-                            sampleRate = bb.int.coerceIn(8000, 192000)
-                            bb.int // byteRate
-                            bb.short // blockAlign
-                            bitsPerSample = bb.short.toInt() and 0xFFFF
-                            // Handle WAVE_FORMAT_EXTENSIBLE (0xFFFE)
-                            if (audioFormat == 0xFFFE && size >= 40L && payloadStart + 40L <= fileLen) {
-                                raf.seek(payloadStart + 24L)
-                                val subFormat = ByteArray(2)
-                                raf.readFully(subFormat)
-                                val sf = ByteBuffer.wrap(subFormat).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-                                if (sf == 1 || sf == 3) audioFormat = sf
-                            }
+                        if (size < 16L || payloadStart + 16L > fileLen) {
+                            throw IOException("Corrupted or truncated WAV fmt chunk")
+                        }
+                        fmtFound = true
+                        val fmt = ByteArray(16)
+                        raf.readFully(fmt)
+                        val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                        audioFormat = bb.short.toInt() and 0xFFFF
+                        val rawChannels = bb.short.toInt() and 0xFFFF
+                        val rawSampleRate = bb.int
+                        bb.int // byteRate
+                        bb.short // blockAlign
+                        bitsPerSample = bb.short.toInt() and 0xFFFF
+                        if (rawChannels !in 1..8) {
+                            throw IOException("Invalid WAV channel count: $rawChannels")
+                        }
+                        if (rawSampleRate !in 8000..384000) {
+                            throw IOException("Invalid WAV sample rate: $rawSampleRate Hz")
+                        }
+                        channels = rawChannels
+                        sampleRate = rawSampleRate
+                        // Handle WAVE_FORMAT_EXTENSIBLE (0xFFFE)
+                        if (audioFormat == 0xFFFE && size >= 40L && payloadStart + 40L <= fileLen) {
+                            raf.seek(payloadStart + 24L)
+                            val subFormat = ByteArray(2)
+                            raf.readFully(subFormat)
+                            val sf = ByteBuffer.wrap(subFormat).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                            if (sf == 1 || sf == 3) audioFormat = sf
                         }
                     }
                     "data" -> {
@@ -130,6 +141,7 @@ object WavCodec {
                 pos = next
             }
 
+            if (!fmtFound) throw IOException("Invalid WAV: missing fmt chunk")
             if (dataOffset < 0L) throw IOException("Invalid WAV: missing data chunk")
             if (audioFormat != 1 && audioFormat != 3) {
                 throw IOException("Unsupported WAV encoding format: $audioFormat")

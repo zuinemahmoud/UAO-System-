@@ -50,6 +50,14 @@ class UaoPlaybackService : Service() {
                     stopActivePlaybackAndService()
                 }
 
+                override fun onSkipToNext() {
+                    onNextCallback?.invoke()
+                }
+
+                override fun onSkipToPrevious() {
+                    onPrevCallback?.invoke()
+                }
+
                 override fun onSeekTo(pos: Long) {
                     if (lastIsLive) {
                         LiveAudioPlayer.seekToMs(pos)
@@ -66,6 +74,14 @@ class UaoPlaybackService : Service() {
         when (intent?.action) {
             ACTION_TOGGLE_PAUSE -> {
                 if (lastIsLive) LiveAudioPlayer.togglePause() else onTogglePauseCallback?.invoke()
+                return START_NOT_STICKY
+            }
+            ACTION_PREV -> {
+                onPrevCallback?.invoke()
+                return START_NOT_STICKY
+            }
+            ACTION_NEXT -> {
+                onNextCallback?.invoke()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
@@ -128,6 +144,8 @@ class UaoPlaybackService : Service() {
         val actions = PlatformPlaybackState.ACTION_PLAY or
             PlatformPlaybackState.ACTION_PAUSE or
             PlatformPlaybackState.ACTION_PLAY_PAUSE or
+            PlatformPlaybackState.ACTION_SKIP_TO_PREVIOUS or
+            PlatformPlaybackState.ACTION_SKIP_TO_NEXT or
             PlatformPlaybackState.ACTION_STOP or
             PlatformPlaybackState.ACTION_SEEK_TO
         session.setPlaybackState(
@@ -153,8 +171,16 @@ class UaoPlaybackService : Service() {
             this, 0, launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val prevPi = PendingIntent.getService(
+            this, 3, Intent(this, UaoPlaybackService::class.java).setAction(ACTION_PREV),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val togglePi = PendingIntent.getService(
             this, 1, Intent(this, UaoPlaybackService::class.java).setAction(ACTION_TOGGLE_PAUSE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val nextPi = PendingIntent.getService(
+            this, 4, Intent(this, UaoPlaybackService::class.java).setAction(ACTION_NEXT),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val stopPi = PendingIntent.getService(
@@ -176,14 +202,16 @@ class UaoPlaybackService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(contentPi)
             .setOngoing(isPlaying)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Prev", prevPi).build())
             .addAction(Notification.Action.Builder(toggleIcon, toggleLabel, togglePi).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", nextPi).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi).build())
 
         mediaSession?.let { session ->
             builder.setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1)
+                    .setShowActionsInCompactView(0, 1, 2)
             )
         }
         return builder.build()
@@ -204,6 +232,8 @@ class UaoPlaybackService : Service() {
         const val CHANNEL_ID = "uao_playback"
         const val NOTIF_ID = 4402
         const val ACTION_TOGGLE_PAUSE = "com.example.uao.action.TOGGLE_PAUSE"
+        const val ACTION_PREV = "com.example.uao.action.PREV_TRACK"
+        const val ACTION_NEXT = "com.example.uao.action.NEXT_TRACK"
         const val ACTION_STOP = "com.example.uao.action.STOP_PLAYBACK"
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_IS_PLAYING = "extra_playing"
@@ -212,6 +242,8 @@ class UaoPlaybackService : Service() {
         private const val EXTRA_DUR_MS = "extra_dur"
 
         @Volatile var onTogglePauseCallback: (() -> Unit)? = null
+        @Volatile var onPrevCallback: (() -> Unit)? = null
+        @Volatile var onNextCallback: (() -> Unit)? = null
         @Volatile var onStopCallback: (() -> Unit)? = null
         @Volatile var onSeekCallback: ((Int) -> Unit)? = null
 

@@ -156,8 +156,15 @@ fun ActiveTrackBanner(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (track != null) {
+                    val bitsLabel = if (track.bitDepth > 0) "${track.bitDepth}-bit" else "Non disponible"
+                    val chLabel = when {
+                        track.channels <= 0 -> "Non disponible"
+                        track.channels == 1 -> "Mono"
+                        track.channels == 2 -> "Stereo"
+                        else -> "${track.channels}ch"
+                    }
                     Text(
-                        text = "${track.format} · ${track.sampleRate / 1000.0} kHz · ${track.bitDepth}-bit · ${if (track.channels == 1) "Mono" else "Stereo"} · ${formatDuration(track.durationMs)}",
+                        text = "${track.format} · ${track.sampleRate / 1000.0} kHz · $bitsLabel · $chLabel · ${formatDuration(track.durationMs)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
