@@ -84,72 +84,91 @@ object AudioCleaner {
         val gateAttackCoeff = kotlin.math.exp(-1.0 / (sr * 0.005))
         val gateReleaseCoeff = kotlin.math.exp(-1.0 / (sr * 0.080))
 
-        val prev = DoubleArray(ch)
         var clicksRepaired = 0
         var deClippedSamples = 0
         var gatedFrames = 0L
 
-        WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
-            WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, interleaved, framesRead, framesOffset ->
-                if (isCancelled()) throw InterruptedException("Cleaning canceled")
-
-                val outBuf = DoubleArray(framesRead * ch)
-                var outCount = 0
-
-                for (f in 0 until framesRead) {
-                    val globalFrame = framesOffset + f
-                    if (globalFrame < startFrame || globalFrame >= endFrame) continue
-
-                    var framePeak = 0.0
-                    for (c in 0 until ch) {
-                        var s = interleaved[f * ch + c]
-                        if (params.removeDcOffset) s -= preMeasuredDc
-                        if (params.highPassEnabled) s = hpf[c].process(s)
-                        if (params.deHumEnabled) {
-                            s = hum1[c].process(s)
-                            s = hum2[c].process(s)
-                        }
-
-                        // Soft de-clip headroom restoration for flat-topped clipped samples
-                        if (params.deClipEnabled && abs(s) >= 0.985) {
-                            s *= 0.86
-                            deClippedSamples++
-                        }
-
-                        if (params.clickRepairEnabled && f >= 2 && f < framesRead - 1) {
-                            val nextSample = interleaved[(f + 1) * ch + c] - if (params.removeDcOffset) preMeasuredDc else 0.0
-                            val dPrev = abs(s - prev[c])
-                            val dNext = abs(nextSample - s)
-                            val neighborDiff = abs(nextSample - prev[c])
-                            if (dPrev > clickThreshold && dNext > clickThreshold && neighborDiff < clickThreshold * 0.65) {
-                                s = 0.5 * (prev[c] + nextSample)
-                                clicksRepaired++
-                            }
-                        }
-
-                        prev[c] = s
-                        val a = abs(s)
-                        if (a > framePeak) framePeak = a
-                        outBuf[outCount * ch + c] = s
-                    }
-
-                    if (params.noiseGateEnabled) {
-                        val targetGain = if (framePeak >= gateThresholdLin) 1.0 else 0.125
-                        val coeff = if (targetGain > gateGain) gateAttackCoeff else gateReleaseCoeff
-                        gateGain = coeff * gateGain + (1.0 - coeff) * targetGain
-                        if (gateGain < 0.95) gatedFrames++
-                        for (c in 0 until ch) outBuf[outCount * ch + c] *= gateGain
-                    }
-
-                    for (c in 0 until ch) outBuf[outCount * ch + c] = outBuf[outCount * ch + c].coerceIn(-1.0, 1.0)
-                    outCount++
-                }
-
-                if (outCount > 0) writer.writeInterleaved(outBuf, outCount)
-                onProgress((framesOffset + framesRead).toFloat() / totalFrames.toFloat())
-                true
+        // For true de-clip reconstruction or transient-safe cross-chunk de-click,
+        // run dedicated streaming restoration passes first so ZERO step discontinuities are created.
+        var workingInput = inputWav
+        val ownedTemps = mutableListOf<File>()
+        try {
+            if (params.deClipEnabled) {
+                val tmpDeclip = File.createTempFile("uao_true_declip_", ".wav", outputWav.parentFile ?: inputWav.parentFile)
+                ownedTemps.add(tmpDeclip)
+                val stats = AudioRestorationEngine.trueDeClipWav(
+                    inputWav = workingInput,
+                    outputWav = tmpDeclip,
+                    clipThreshold = 0.985,
+                    strength = 0.85,
+                    isCancelled = isCancelled
+                )
+                deClippedSamples = stats.clippedSamplesReconstructed
+                workingInput = tmpDeclip
             }
+            if (params.clickRepairEnabled) {
+                val tmpClick = File.createTempFile("uao_safe_declick_", ".wav", outputWav.parentFile ?: inputWav.parentFile)
+                ownedTemps.add(tmpClick)
+                val cStats = AudioRestorationEngine.deClickAndDeCrackleWav(
+                    inputWav = workingInput,
+                    outputWav = tmpClick,
+                    clickSensitivity = params.clickSensitivity.toDouble().coerceIn(0.1, 0.98),
+                    crackleSensitivity = 0.0,
+                    protectTransients = true,
+                    isCancelled = isCancelled
+                )
+                clicksRepaired = cStats.clicksRepaired
+                workingInput = tmpClick
+            }
+
+            WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+                WavCodec.streamFrames(workingInput, chunkFrames = 2048) { _, interleaved, framesRead, framesOffset ->
+                    if (isCancelled()) throw InterruptedException("Cleaning canceled")
+
+                    val outBuf = DoubleArray(framesRead * ch)
+                    var outCount = 0
+
+                    for (f in 0 until framesRead) {
+                        val globalFrame = framesOffset + f
+                        if (globalFrame < startFrame || globalFrame >= endFrame) continue
+
+                        var framePeak = 0.0
+                        for (c in 0 until ch) {
+                            var s = interleaved[f * ch + c]
+                            if (params.removeDcOffset) s -= preMeasuredDc
+                            if (params.highPassEnabled) s = hpf[c].process(s)
+                            if (params.deHumEnabled) {
+                                s = hum1[c].process(s)
+                                s = hum2[c].process(s)
+                            }
+                            val a = abs(s)
+                            if (a > framePeak) framePeak = a
+                            outBuf[outCount * ch + c] = s
+                        }
+
+                        if (params.noiseGateEnabled) {
+                            val targetGain = if (framePeak >= gateThresholdLin) 1.0 else 0.125
+                            val coeff = if (targetGain > gateGain) gateAttackCoeff else gateReleaseCoeff
+                            gateGain = coeff * gateGain + (1.0 - coeff) * targetGain
+                            if (gateGain < 0.95) gatedFrames++
+                            for (c in 0 until ch) outBuf[outCount * ch + c] *= gateGain
+                        }
+
+                        for (c in 0 until ch) outBuf[outCount * ch + c] = outBuf[outCount * ch + c].coerceIn(-1.0, 1.0)
+                        outCount++
+                    }
+
+                    if (outCount > 0) writer.writeInterleaved(outBuf, outCount)
+                    onProgress((framesOffset + framesRead).toFloat() / totalFrames.toFloat())
+                    true
+                }
+            }
+        } finally {
+            ownedTemps.forEach { if (it.exists()) it.delete() }
         }
+
+        // Preserve unused variable warning suppression check
+        @Suppress("UNUSED_VARIABLE") val unusedLegacy = clickThreshold
 
         return CleanStats(
             dcRemovedLinear = if (params.removeDcOffset) preMeasuredDc else 0.0,

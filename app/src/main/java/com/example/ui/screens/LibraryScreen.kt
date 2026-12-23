@@ -82,6 +82,7 @@ fun LibraryScreen(
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
     var showV10Studio by remember { mutableStateOf(false) }
+    var showV11Studio by remember { mutableStateOf(false) }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -312,41 +313,57 @@ fun LibraryScreen(
                 }
             }
 
-            // V9/V10 Smart Player, Quick Actions & AI Mastering Studio row
+            // V9/V10/V11 Smart Player, Quick Actions, AI Mastering & Restoration Studio (2x2 row for 48dp targets)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showV9PlayerDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("v9_player_button")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(
+                            onClick = { showV9PlayerDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_player_button")
+                        ) {
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId }
+                                v9QuickActionsTarget = true to activeTrack
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_quick_actions_button")
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Actions", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId }
-                            v9QuickActionsTarget = true to activeTrack
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("v9_quick_actions_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Actions", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                    FilledTonalButton(
-                        onClick = { showV10Studio = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("v10_studio_button")
-                    ) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("V10 AI", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        FilledTonalButton(
+                            onClick = { showV10Studio = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v10_studio_button")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("V10 AI", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = { showV11Studio = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v11_studio_button")
+                        ) {
+                            Icon(Icons.Default.Healing, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("V11 Restore", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
@@ -687,6 +704,18 @@ fun LibraryScreen(
         V10MasteringStudioDialog(
             track = activeTrack,
             onDismiss = { showV10Studio = false }
+        )
+    }
+
+    if (showV11Studio) {
+        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+        V11RestorationStudioDialog(
+            track = activeTrack,
+            allTracks = tracks,
+            onPlayFile = { file, label ->
+                activeTrack?.let { onPlayTrack(it.copy(filePath = file.absolutePath, displayName = "${it.displayName} ($label)")) }
+            },
+            onDismiss = { showV11Studio = false }
         )
     }
 }

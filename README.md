@@ -18,13 +18,17 @@
 
 ## Project State & Verification
 - **App Version**: `1.0` (`versionCode = 1`, see `app/build.gradle.kts`)
-- **Branch State**: Active development on **`uao-v7-evolution`** (preserving remote `main` baseline untouched). See `docs/V7_FINAL_REPORT.md` for full V7 technical report.
+- **Branch State**: Local **V11 Final Audio Restoration & Production Studio** (no `.git`/`gh` CLI in this container). See `docs/V11_FINAL_REPORT.md` and `docs/V7_V8_V9_V10_FINAL_REPORT.md`.
+- **UAO V11 Restoration & P0/P1 Hardening**:
+  - `AudioRestorationEngine.kt` (True De-Clip cubic Hermite, true STFT 1024-pt Hann 50% OLA Spectral De-Noise, transient-safe cross-chunk De-Click/De-Crackle, 50/60 Hz × 5 harmonic De-Hum + adaptive De-Hiss, Vocal Restoration, AI Artifact Cleaner, bounded-RAM Spectrogram Tiles & surgical Spectral Repair, ±3.5 dB Reference Matching).
+  - P0 safety & parity: `PathSecurity.atomicCreateNew`/`atomicReplaceControlled`, O(1) RAM `mixTwoWavs`, 4× oversampled True-Peak ceiling, `renderRepresentativePreviewWav` (same DSP engine), real BS.1770-4 `computeLoudnessMatchGainDb`, truncated-export detection in `AudioQualityVerifier`, calibrated `FftProcessor.calibratedMagnitudeSpectrum`/`computeThdPercent`/`computeSnrDb`.
+  - Unified Obsidian Console UI (`V11RestorationStudioDialog.kt`) wired in `LibraryScreen.kt` (2×2 action row, honest `PLANNED` De-Reverb / `UNAVAILABLE` Distortion Reduction badges, DIN V11 TXT+JSON export).
 - **UAO V7 Capabilities**:
   - **Multi-AI Router & Keystore Vault**: `SecureKeyVault` (AES-256-GCM + redaction), `AIProviderManager` (Gemini Firebase, OpenAI, DeepSeek, Anthropic Claude, Local/Custom endpoints), `MultiAiHttpClient` (live HTTP + connection tests), `AIRouter` & `AIFallbackManager`, plus explicit `CloudConsentState` gating.
   - **Forensic & Metadata**: `AudioAnalysisEngine`, multi-container `AudioMetadataEngine` (WAV/FLAC/MP3/OGG-Opus/M4A+sidecar readback verification), `ArtworkManager`, `AudioFingerprintEngine` + history, consent-gated `AcoustIDClient` & `MusicBrainzClient` (≥ 1000 ms rate limit) + non-destructive `MetadataMergePlanner`.
   - **Protection, Canonical Mastering & DIN V7**: `WatermarkEngine` (Keystore HMAC + robustness checks), AI-independent `MasteringOrchestrator` producing a single canonical **FLAC 24-bit / 48 kHz** master, `StemInteropValidator`, `DINWorkflowEngine` (`Automatique` / `Assisté` / `Manuel` + `ProcessingCheckpointStore`), 20-section `AudioAuditReportGenerator` (JSON/TXT/PDF), and Room `v4` (`MIGRATION_3_4`).
 - **Audio Permissions**: Zero broad storage permissions — uses Android **Storage Access Framework (SAF)** and **Photo Picker**, keeping originals untouched.
-- **Automated Tests**: **`165`** JVM & Robolectric tests passing (`./gradlew :app:testDebugUnitTest --no-daemon`: `0` failures, `0` skipped — including 15 V7-specific tests across `UaoV7MultiAiTest`, `UaoV7ForensicAnalysisTest`, `UaoV7MetadataEngineTest`, `UaoV7FingerprintTest`, `UaoV7AcoustIdTest`, `UaoV7MusicBrainzTest`, `UaoV7WatermarkEngineTest`, `UaoV7MasteringOrchestratorTest`, `UaoV7StemsInteropTest`, `UaoV7DinWorkflowTest`, `UaoV7AuditReportAndArtworkTest` plus `UaoAndroid15AndRoomAuditTest`).
+- **Automated Tests**: **`211`** JVM & Robolectric tests across **`42`** suites passing (`./gradlew :app:testDebugUnitTest --no-daemon`: `0` failures, `0` errors, `0` skipped — incl. V11 `UaoV11RestorationAndStudioTest` 10/10, V10 4/4, V9 3/3, V8 5/5, V7 31/31).
 - **CI Workflow**: `.github/workflows/android-apk.yml` (`actions/checkout@v5`, `actions/setup-java@v5`, `android-actions/setup-android@v3` with `platform-tools` only, explicit `platforms;android-37.0` + `android-37` symlink, `bash scripts/build_apk.sh`).
 - **Master Product Evolution (25 Modules + V5.0 Intelligent Auto / AI Audio Autopilot)**:
   - **IMPLEMENTED (local code + JVM/Robolectric tests)**:
@@ -36,7 +40,7 @@
   - **BLOCKED in this workspace**: Direct GitHub HEAD read / commit / push / PR (`zuinemahmoud/UAO-System-` — no `.git` or `gh` CLI in container), real `.tflite` inference test & live hardware testing on Samsung Galaxy A05s (Android 15, 4 GB RAM), and bundled native `ffmpeg`/`fpcalc`/`audiowmark` (`FLAC`/`MP3`/`OGG`/`Opus` non-bundled).
 - **Integrity & Privacy**: Pre- and post-analysis SHA-256 verification on source audio; owner-only POSIX permissions (`0700` dirs / `0600` report JSONs); Android Auto Backup / cloud extraction exclusions for `UAO-DATA/`.
 - **FFmpeg / FFprobe Status**: Linux host binaries exist inside the build container (`/usr/bin/ffmpeg`, `/usr/bin/ffprobe`), but **no Android FFmpeg/FFprobe NDK binaries are bundled in the APK**. Audio I/O uses pure-Kotlin streaming WAV + Android `MediaExtractor`/`MediaCodec`/`MediaMuxer`.
-- **APK Size Note**: Debug APK (`dist/UAO.apk`) includes `com.google.ai.edge.litert:litert:2.4.2` native libs (`47,903,992` bytes, SHA-256 `302b52689a293f261af8e0d182ef5a3cffb5021ad0d5bb71adc2a198f72b8be0`).
+- **APK Size Note**: **Debug** APK (`dist/UAO.apk`) includes `com.google.ai.edge.litert:litert:2.4.2` native libs (`51,070,277` bytes, SHA-256 `8db8aa4a3d6a16c444824933f91198dd46c73db79dae99e8a10f038ac49f2401`, `assets/basicpitch.tflite` verified).
 
 ## Build APK & Test
 ```bash

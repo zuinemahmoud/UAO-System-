@@ -5,13 +5,17 @@ import androidx.core.content.edit
 import com.example.core.audio.WavCodec
 import com.example.core.dsp.AudioAnalyzer
 import com.example.core.dsp.AudioCleaner
+import com.example.core.dsp.AudioRestorationEngine
 import com.example.core.dsp.BiquadFilter
 import com.example.core.dsp.SampleStudioEngine
+import com.example.core.dsp.VocalRestoreParams
 import com.example.core.live.LiveDspParams
 import com.example.core.models.CleanParams
+import com.example.core.security.PathSecurity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.log10
@@ -151,34 +155,111 @@ object V10ModularDspChain {
                 currentFile = trimmed
             }
 
-            // Stage 1: Offline specialized engines (de-clip, denoise, de-click, pitch harmonizer)
-            val preNodes = validNodes.filter { it.effectId in setOf("clipping_correction", "denoise", "de_click") }
-            if (preNodes.isNotEmpty() && !isCancelled()) {
-                val outClean = File.createTempFile("v10_clean_", ".wav", tempDir)
-                intermediates.add(outClean)
-                val denoiseNode = preNodes.firstOrNull { it.effectId == "denoise" }
-                val hasDeclip = preNodes.any { it.effectId == "clipping_correction" }
-                val hasDeclick = preNodes.any { it.effectId == "de_click" }
-                AudioCleaner.cleanWav(
-                    currentFile,
-                    outClean,
-                    CleanParams(
-                        removeDcOffset = true,
-                        deClipEnabled = hasDeclip,
-                        clickRepairEnabled = hasDeclick,
-                        noiseGateEnabled = denoiseNode != null,
-                        noiseGateThresholdDb = (denoiseNode?.params?.get("thresholdDb") ?: -48.0).toFloat()
-                    )
-                )
-                currentFile = outClean
-                applied.addAll(preNodes.map { it.effectId })
+            // Stage 1: Real V11 Restoration & Repair engines (executed strictly before tonal/mastering!)
+            val preEffects = setOf("clipping_correction", "spectral_denoise", "denoise", "de_click", "de_crackle", "de_hum", "de_hiss", "vocal_restore")
+            val preNodes = validNodes.filter { it.effectId in preEffects }
+            for (node in preNodes) {
+                if (isCancelled()) throw InterruptedException("Render cancelled")
+                when (node.effectId) {
+                    "clipping_correction" -> {
+                        val out = File.createTempFile("v11_declip_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.trueDeClipWav(
+                            currentFile, out,
+                            clipThreshold = 0.988,
+                            strength = node.params["strength"] ?: 0.85,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "spectral_denoise" -> {
+                        val out = File.createTempFile("v11_spdn_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.spectralDeNoiseWav(
+                            currentFile, out,
+                            strength = node.params["strength"] ?: 0.65,
+                            overSubtraction = node.params["overSubtraction"] ?: 1.6,
+                            spectralFloor = node.params["spectralFloor"] ?: 0.08,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "denoise" -> {
+                        val out = File.createTempFile("v11_gate_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioCleaner.cleanWav(
+                            currentFile, out,
+                            CleanParams(
+                                removeDcOffset = true,
+                                deClipEnabled = false,
+                                clickRepairEnabled = false,
+                                noiseGateEnabled = true,
+                                noiseGateThresholdDb = (node.params["thresholdDb"] ?: -48.0).toFloat()
+                            ),
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "de_click", "de_crackle" -> {
+                        val out = File.createTempFile("v11_click_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.deClickAndDeCrackleWav(
+                            currentFile, out,
+                            clickSensitivity = if (node.effectId == "de_click") node.params["sensitivity"] ?: 0.65 else 0.0,
+                            crackleSensitivity = if (node.effectId == "de_crackle") node.params["sensitivity"] ?: 0.35 else 0.0,
+                            protectTransients = true,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "de_hum", "de_hiss" -> {
+                        val out = File.createTempFile("v11_humhiss_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.deHumAndDeHissWav(
+                            currentFile, out,
+                            baseHumHz = node.params["baseFreqHz"] ?: 50.0,
+                            deHumEnabled = node.effectId == "de_hum",
+                            harmonics = (node.params["harmonics"] ?: 5.0).toInt(),
+                            deHissEnabled = node.effectId == "de_hiss",
+                            hissCutDb = node.params["cutDb"] ?: 4.5,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "vocal_restore" -> {
+                        val out = File.createTempFile("v11_vocal_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.vocalRestoreWav(
+                            currentFile, out,
+                            VocalRestoreParams(
+                                dePlosiveEnabled = true,
+                                dePlosiveHz = node.params["dePlosiveHz"] ?: 95.0,
+                                deBreathEnabled = (node.params["deBreathDb"] ?: 6.0) > 0.2,
+                                deBreathAttenuationDb = node.params["deBreathDb"] ?: 6.0,
+                                vocalDeClickEnabled = true,
+                                deEssEnabled = (node.params["deEssAmount"] ?: 0.42) > 0.05,
+                                deEssAmount = node.params["deEssAmount"] ?: 0.42,
+                                clarityLiftDb = node.params["clarityDb"] ?: 1.5
+                            ),
+                            tempDir = tempDir,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                }
             }
 
-            // Stage 2: Streaming block-based inline DSP chain (single pass!)
-            val inlineNodes = validNodes.filter {
-                it.effectId !in setOf("clipping_correction", "denoise", "de_click", "musical_harmonizer", "loudness_optimization", "streaming_delivery", "album_loudness_matching")
-            }
-            if (inlineNodes.isNotEmpty() && !isCancelled()) {
+            // Stage 2: Streaming block-based inline DSP chain (respects exact user node order!)
+            val nonInlineEffects = preEffects + setOf("musical_harmonizer", "loudness_optimization", "streaming_delivery", "album_loudness_matching", "spectral_repair")
+            val inlineNodes = validNodes.filter { it.effectId !in nonInlineEffects }
+            if (inlineNodes.isNotEmpty()) {
+                if (isCancelled()) throw InterruptedException("Render cancelled")
                 val outInline = File.createTempFile("v10_inline_", ".wav", tempDir)
                 intermediates.add(outInline)
                 processInlineBlockChain(currentFile, outInline, inlineNodes, isCancelled)
@@ -186,9 +267,10 @@ object V10ModularDspChain {
                 applied.addAll(inlineNodes.map { it.effectId })
             }
 
-            // Stage 3: Musical Harmonizer (distinct pitch-shifting voice mixed with dry)
+            // Stage 3: Musical Harmonizer (distinct pitch-shifting voice mixed with dry via O(1) RAM stream!)
             val harmNode = validNodes.firstOrNull { it.effectId == "musical_harmonizer" }
-            if (harmNode != null && !isCancelled()) {
+            if (harmNode != null) {
+                if (isCancelled()) throw InterruptedException("Render cancelled")
                 val semitones = (harmNode.params["semitones"] ?: 7.0).toFloat()
                 val shifted = File.createTempFile("v10_harm_", ".wav", tempDir)
                 val mixed = File.createTempFile("v10_hmix_", ".wav", tempDir)
@@ -200,9 +282,10 @@ object V10ModularDspChain {
                 applied.add("musical_harmonizer")
             }
 
-            // Stage 4: Final BS.1770-4 loudness optimization / streaming delivery
+            // Stage 4: Final BS.1770-4 loudness optimization / streaming delivery with 4x oversampled True-Peak ceiling
             val normNode = validNodes.lastOrNull { it.effectId in setOf("loudness_optimization", "streaming_delivery") }
-            if (normNode != null && !isCancelled()) {
+            if (normNode != null) {
+                if (isCancelled()) throw InterruptedException("Render cancelled")
                 val targetLufs = normNode.params["targetLufs"] ?: -14.0
                 val ceilDb = normNode.params["truePeakDbtp"] ?: -1.0
                 val measured = AudioAnalyzer.analyzeWav(currentFile)
@@ -216,11 +299,27 @@ object V10ModularDspChain {
                 applied.add(normNode.effectId)
             }
 
-            // Final copy to target (atomic write into new destination)
-            if (currentFile.canonicalPath == inputWav.canonicalPath) {
-                inputWav.copyTo(outputWav, overwrite = true)
+            if (isCancelled()) throw InterruptedException("Render cancelled")
+
+            // P0 Atomic commit: stage to temp file if currentFile is still the source original, never overwrite in place!
+            val stagedFinal = if (currentFile.canonicalPath == inputWav.canonicalPath) {
+                val copyTmp = File.createTempFile("v11_passthrough_", ".wav", tempDir)
+                intermediates.add(copyTmp)
+                WavCodec.copyWavBitPerfect(inputWav, copyTmp)
+                copyTmp
             } else {
-                currentFile.copyTo(outputWav, overwrite = true)
+                currentFile
+            }
+
+            val rootGuard = outputWav.parentFile ?: tempDir
+            if (outputWav.exists()) {
+                PathSecurity.atomicReplaceControlled(stagedFinal, outputWav, rootGuard) { f ->
+                    require(f.length() > 44L) { "Refusing empty render commit" }
+                }
+            } else {
+                PathSecurity.atomicCreateNew(stagedFinal, outputWav, rootGuard) { f ->
+                    require(f.length() > 44L) { "Refusing empty render commit" }
+                }
             }
 
             val postCheck = AudioAnalyzer.analyzeWav(outputWav)
@@ -230,7 +329,7 @@ object V10ModularDspChain {
                 appliedNodeIds = applied,
                 skippedNodeIds = skippedIds,
                 liveCompatible = liveOk,
-                previewModeUsed = if (maxSecondsPreview != null) "FAST_PREVIEW_${maxSecondsPreview}S" else if (liveOk) "FULL_LIVE_COMPATIBLE" else "FULL_OFFLINE_BLOCK",
+                previewModeUsed = if (maxSecondsPreview != null) "EXCERPT_SAME_DSP_${maxSecondsPreview}S" else if (liveOk) "FULL_LIVE_COMPATIBLE" else "FULL_OFFLINE_BLOCK",
                 peakAfterDbfs = postCheck.samplePeakDbfs,
                 lufsAfterEstimate = postCheck.lufsIntegrated
             )
@@ -239,15 +338,72 @@ object V10ModularDspChain {
         }
     }
 
+    /**
+     * Unified Preview Engine (V11 P0 fix): runs the EXACT SAME [renderChainWav] DSP chain and
+     * parameters on a representative excerpt `[startMs .. startMs + durationMs]` so Preview and
+     * Render match faithfully instead of diverging through a simplified 3-band approximation.
+     */
+    fun renderRepresentativePreviewWav(
+        inputWav: File,
+        previewOutWav: File,
+        nodes: List<V10ChainNode>,
+        tempDir: File,
+        startMs: Long = 0L,
+        durationMs: Long = 8000L,
+        isCancelled: () -> Boolean = { false }
+    ): V10RenderSummary {
+        val header = WavCodec.readHeader(inputWav)
+        val startFrame = ((startMs.coerceAtLeast(0L) * header.sampleRate) / 1000L).coerceIn(0L, header.totalFrames.coerceAtLeast(1L) - 1L)
+        val countFrames = ((durationMs.coerceAtLeast(500L) * header.sampleRate) / 1000L).coerceAtMost((header.totalFrames - startFrame).coerceAtLeast(1L))
+        val excerpt = File.createTempFile("v11_excerpt_", ".wav", tempDir)
+        return try {
+            copyFrameSlice(inputWav, excerpt, startFrame, countFrames)
+            renderChainWav(excerpt, previewOutWav, nodes, tempDir, maxSecondsPreview = null, isCancelled = isCancelled)
+        } finally {
+            if (excerpt.exists()) excerpt.delete()
+        }
+    }
+
+    /**
+     * Real measured BS.1770-4 Loudness Matching gain compensation (dB) so A/B comparison
+     * never mistakes louder audio for better quality. Returns Pair(available, gainDb).
+     */
+    fun computeLoudnessMatchGainDb(originalWav: File, processedWav: File): Pair<Boolean, Double> {
+        return try {
+            val a = AudioAnalyzer.analyzeWav(originalWav)
+            val b = AudioAnalyzer.analyzeWav(processedWav)
+            if (a.lufsIntegrated <= -65.0 || b.lufsIntegrated <= -65.0) {
+                false to 0.0
+            } else {
+                val delta = (a.lufsIntegrated - b.lufsIntegrated).coerceIn(-18.0, 18.0)
+                true to delta
+            }
+        } catch (_: Exception) {
+            false to 0.0
+        }
+    }
+
     private fun copyFirstFrames(src: File, dst: File, maxFrames: Long) {
+        copyFrameSlice(src, dst, 0L, maxFrames)
+    }
+
+    private fun copyFrameSlice(src: File, dst: File, startFrame: Long, countFrames: Long) {
         val h = WavCodec.readHeader(src)
-        WavCodec.StreamingWavWriter(dst, h.sampleRate, h.channels, 16).use { writer ->
+        val endFrame = (startFrame + countFrames).coerceAtMost(h.totalFrames)
+        WavCodec.StreamingWavWriter(dst, h.sampleRate, h.channels, h.bitsPerSample.coerceIn(16, 24)).use { writer ->
             WavCodec.streamFrames(src, BLOCK_FRAMES) { _, interleaved, framesRead, framesOffset ->
-                val remaining = maxFrames - framesOffset
-                if (remaining <= 0L) return@streamFrames false
-                val take = minOf(remaining, framesRead.toLong()).toInt()
-                writer.writeInterleaved(interleaved, take)
-                framesOffset + take < maxFrames
+                val chunkEnd = framesOffset + framesRead
+                if (chunkEnd <= startFrame) return@streamFrames true
+                if (framesOffset >= endFrame) return@streamFrames false
+                val from = (startFrame - framesOffset).coerceAtLeast(0L).toInt()
+                val to = (endFrame - framesOffset).coerceAtMost(framesRead.toLong()).toInt()
+                val take = to - from
+                if (take > 0) {
+                    val ch = h.channels
+                    val slice = if (from == 0 && take == framesRead) interleaved else interleaved.copyOfRange(from * ch, to * ch)
+                    writer.writeInterleaved(slice, take)
+                }
+                chunkEnd < endFrame
             }
         }
     }
@@ -604,48 +760,113 @@ object V10ModularDspChain {
         return wrapDryWet(core)
     }
 
+    /**
+     * Constant-RAM O(1) dual-stream mixer (fixes Galaxy A05s OOM on long files).
+     * Reads [dryFile] and [wetFile] lockstep in 4096-frame blocks without loading PCM in heap.
+     */
     private fun mixTwoWavs(dryFile: File, wetFile: File, outFile: File, wetMix: Double) {
-        val h = WavCodec.readHeader(dryFile)
-        val ch = h.channels
-        val wetChunks = mutableListOf<DoubleArray>()
-        WavCodec.streamFrames(wetFile, BLOCK_FRAMES) { _, wetBuf, framesRead, _ ->
-            wetChunks.add(wetBuf.copyOf(framesRead * ch))
-            true
-        }
-        var chunkIdx = 0
-        WavCodec.StreamingWavWriter(outFile, h.sampleRate, ch, 16).use { w ->
-            WavCodec.streamFrames(dryFile, BLOCK_FRAMES) { _, dryBuf, nA, _ ->
-                val wb = wetChunks.getOrNull(chunkIdx++)
-                for (i in 0 until nA * ch) {
-                    val vb = if (wb != null && i < wb.size) wb[i] else 0.0
-                    dryBuf[i] = (dryBuf[i] * (1.0 - wetMix) + vb * wetMix).coerceIn(-1.0, 1.0)
+        val hDry = WavCodec.readHeader(dryFile)
+        val hWet = WavCodec.readHeader(wetFile)
+        val ch = hDry.channels.coerceIn(1, 2)
+        val wetAlign = hWet.blockAlign.coerceAtLeast(1)
+        val wetBps = hWet.bitsPerSample
+        val wetBytes = ByteArray(BLOCK_FRAMES * wetAlign)
+
+        RandomAccessFile(wetFile, "r").use { rafWet ->
+            rafWet.seek(hWet.dataOffset)
+            var wetRemainingBytes = hWet.dataSize
+            WavCodec.StreamingWavWriter(outFile, hDry.sampleRate, ch, hDry.bitsPerSample.coerceIn(16, 24)).use { w ->
+                WavCodec.streamFrames(dryFile, BLOCK_FRAMES) { _, dryBuf, nA, _ ->
+                    val wantBytes = minOf(wetRemainingBytes, (nA * wetAlign).toLong()).toInt()
+                    val gotBytes = if (wantBytes > 0) rafWet.read(wetBytes, 0, wantBytes).coerceAtLeast(0) else 0
+                    wetRemainingBytes = (wetRemainingBytes - gotBytes).coerceAtLeast(0L)
+                    val gotFrames = gotBytes / wetAlign
+
+                    for (f in 0 until nA) {
+                        for (c in 0 until ch) {
+                            val idx = f * ch + c
+                            val ws = if (f < gotFrames) {
+                                val wc = minOf(c, hWet.channels - 1)
+                                decodePcmSample(wetBytes, f * wetAlign + wc * (wetBps / 8), wetBps, hWet.audioFormat)
+                            } else 0.0
+                            dryBuf[idx] = (dryBuf[idx] * (1.0 - wetMix) + ws * wetMix).coerceIn(-1.0, 1.0)
+                        }
+                    }
+                    w.writeInterleaved(dryBuf, nA)
+                    true
                 }
-                w.writeInterleaved(dryBuf, nA)
-                true
             }
         }
     }
 
+    private fun decodePcmSample(bytes: ByteArray, off: Int, bps: Int, fmt: Int): Double {
+        if (off < 0 || off + (bps / 8) > bytes.size) return 0.0
+        return when (bps) {
+            8 -> ((bytes[off].toInt() and 0xFF) - 128) / 128.0
+            16 -> {
+                val v = ((bytes[off].toInt() and 0xFF) or (bytes[off + 1].toInt() shl 8)).toShort().toInt()
+                v / 32768.0
+            }
+            24 -> {
+                var v = (bytes[off].toInt() and 0xFF) or
+                    ((bytes[off + 1].toInt() and 0xFF) shl 8) or
+                    (bytes[off + 2].toInt() shl 16)
+                if ((v and 0x800000) != 0) v = v or -0x1000000
+                v / 8388608.0
+            }
+            32 -> {
+                val bits = (bytes[off].toInt() and 0xFF) or
+                    ((bytes[off + 1].toInt() and 0xFF) shl 8) or
+                    ((bytes[off + 2].toInt() and 0xFF) shl 16) or
+                    ((bytes[off + 3].toInt() and 0xFF) shl 24)
+                if (fmt == 3) Float.fromBits(bits).toDouble() else bits / 2147483648.0
+            }
+            else -> 0.0
+        }
+    }
+
+    /**
+     * Gain stage with 4x oversampled Catmull-Rom True-Peak envelope ceiling protection.
+     */
     private fun applyGainAndCeiling(src: File, dst: File, gainDb: Double, ceilingDb: Double, isCancelled: () -> Boolean) {
         val gLin = dbToLin(gainDb)
         val ceil = dbToLin(ceilingDb)
         val h = WavCodec.readHeader(src)
-        val ch = h.channels
+        val ch = h.channels.coerceIn(1, 2)
         val rel = exp(-1.0 / (0.06 * h.sampleRate))
         var limEnv = 1.0
+        val p0 = DoubleArray(ch); val p1 = DoubleArray(ch); val p2 = DoubleArray(ch); val p3 = DoubleArray(ch)
         val outBits = if (h.bitsPerSample >= 24) 24 else 16
         WavCodec.StreamingWavWriter(dst, h.sampleRate, ch, outBits).use { writer ->
             WavCodec.streamFrames(src, BLOCK_FRAMES) { _, buf, frames, _ ->
-                if (isCancelled()) return@streamFrames false
+                if (isCancelled()) throw InterruptedException("Limiter cancelled")
                 for (f in 0 until frames) {
                     val i = f * ch
-                    val gl = buf[i] * gLin
-                    val gr = if (ch >= 2) buf[i + 1] * gLin else gl
-                    val peak = max(abs(gl), abs(gr))
-                    val target = if (peak > ceil && peak > 1e-6) ceil / peak else 1.0
+                    var tpPeak = 0.0
+                    for (c in 0 until ch) {
+                        val s = buf[i + c] * gLin
+                        p0[c] = p1[c]; p1[c] = p2[c]; p2[c] = p3[c]; p3[c] = s
+                        val curAbs = abs(s)
+                        if (curAbs > tpPeak) tpPeak = curAbs
+                        // 4x oversampled inter-sample Catmull-Rom probe
+                        for (sub in 1..3) {
+                            val t = sub * 0.25
+                            val t2 = t * t; val t3 = t2 * t
+                            val ip = 0.5 * (
+                                (2.0 * p1[c]) +
+                                    (-p0[c] + p2[c]) * t +
+                                    (2.0 * p0[c] - 5.0 * p1[c] + 4.0 * p2[c] - p3[c]) * t2 +
+                                    (-p0[c] + 3.0 * p1[c] - 3.0 * p2[c] + p3[c]) * t3
+                                )
+                            val a = abs(ip)
+                            if (a > tpPeak) tpPeak = a
+                        }
+                    }
+                    val target = if (tpPeak > ceil && tpPeak > 1e-6) (ceil / tpPeak).coerceAtMost(1.0) else 1.0
                     limEnv = if (target < limEnv) target else rel * limEnv + (1.0 - rel) * target
-                    buf[i] = (gl * limEnv).coerceIn(-1.0, 1.0)
-                    if (ch >= 2) buf[i + 1] = (gr * limEnv).coerceIn(-1.0, 1.0)
+                    for (c in 0 until ch) {
+                        buf[i + c] = (buf[i + c] * gLin * limEnv).coerceIn(-ceil, ceil)
+                    }
                 }
                 writer.writeInterleaved(buf, frames)
                 true

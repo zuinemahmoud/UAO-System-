@@ -37,7 +37,7 @@ class UaoV10MasteringStudioTest {
     @Test
     fun validatorRejectsUnsupportedEnginesAndClampsInvalidAiParams() {
         // Planned & unavailable must be rejected
-        assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p1", "spectral_repair")))
+        assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p1", "de_reverb")))
         assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p2", "distortion_reduction")))
         assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p3", "non_existent_fx")))
 

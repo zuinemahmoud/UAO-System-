@@ -95,7 +95,8 @@ object AudioQualityVerifier {
         sourceFile: File,
         sourceSha256Before: String,
         outputFile: File,
-        expectedChannels: Int? = null
+        expectedChannels: Int? = null,
+        expectedDurationMs: Long? = null
     ): QualityCheckReport {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -136,6 +137,12 @@ object AudioQualityVerifier {
                 if (durationMs <= 0L) {
                     errors.add("Output duration is zero")
                 }
+                if (expectedDurationMs != null && expectedDurationMs > 200L) {
+                    val delta = expectedDurationMs - durationMs
+                    if (delta > maxOf(500L, expectedDurationMs / 10L)) {
+                        errors.add("Output appears truncated: ${durationMs} ms vs expected ${expectedDurationMs} ms")
+                    }
+                }
             } catch (e: Exception) {
                 errors.add("Output WAV is not readable: ${e.message ?: "invalid header"}")
             }
@@ -172,7 +179,8 @@ object AudioQualityVerifier {
         sourceFile: File,
         sourceSha256Before: String,
         outputFile: File,
-        tempDecodeWav: File? = null
+        tempDecodeWav: File? = null,
+        expectedDurationMs: Long? = null
     ): ExportVerificationReport {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -263,6 +271,12 @@ object AudioQualityVerifier {
         }
         if (probe.durationMs <= 0L) {
             errors.add("Exported duration is zero")
+        }
+        if (expectedDurationMs != null && expectedDurationMs > 200L) {
+            val delta = expectedDurationMs - probe.durationMs
+            if (delta > maxOf(500L, expectedDurationMs / 10L)) {
+                errors.add("Exported file appears truncated: ${probe.durationMs} ms vs expected ${expectedDurationMs} ms")
+            }
         }
 
         return ExportVerificationReport(

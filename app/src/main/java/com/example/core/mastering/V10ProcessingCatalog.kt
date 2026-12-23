@@ -419,15 +419,15 @@ object V10ProcessingCatalog {
         ),
         V10EffectSpec(
             id = "clipping_correction",
-            name = "Clipping Detection & De-Clip",
+            name = "True De-Clip (Cubic Hermite)",
             category = EffectCategory.DYNAMICS,
             status = EngineSupportStatus.IMPLEMENTED,
-            backingEngine = "AudioCleaner.cleanWav (de-clip)",
+            backingEngine = "AudioRestorationEngine.trueDeClipWav",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "Detects flat-topped clips and reconstructs peaks via spline/soft interpolation.",
+            description = "Detects flat-topped clipped runs and reconstructs curved peaks via cubic Hermite splines with headroom scaling.",
             params = listOf(
-                EffectParamSpec("strength", "Repair Strength", 0.0, 1.0, 0.7, "", 0.05)
+                EffectParamSpec("strength", "Repair Strength", 0.1, 1.0, 0.85, "", 0.05)
             )
         ),
         V10EffectSpec(
@@ -595,44 +595,86 @@ object V10ProcessingCatalog {
             note = "Offline render only (phase-vocoder/resampling CPU load). Not real-time on Galaxy A05s."
         ),
 
-        // --- RESTORATION ---
+        // --- RESTORATION (V11 Honest Separation) ---
         V10EffectSpec(
-            id = "denoise",
-            name = "Denoise / Noise Gate",
+            id = "spectral_denoise",
+            name = "Spectral De-Noise (STFT OLA)",
             category = EffectCategory.RESTORATION,
             status = EngineSupportStatus.IMPLEMENTED,
-            backingEngine = "AudioCleaner.cleanWav",
+            backingEngine = "AudioRestorationEngine.spectralDeNoiseWav",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "Soft noise floor reduction & downward gating.",
+            description = "True 1024-pt Hann overlap-add spectral subtraction with noise profile & anti-musical-noise smoothing (distinct from Noise Gate).",
+            params = listOf(
+                EffectParamSpec("strength", "Strength", 0.1, 1.0, 0.65, "", 0.05),
+                EffectParamSpec("overSubtraction", "Over-Subtraction", 0.8, 2.8, 1.6, "x", 0.1),
+                EffectParamSpec("spectralFloor", "Spectral Floor", 0.02, 0.35, 0.08, "", 0.02)
+            )
+        ),
+        V10EffectSpec(
+            id = "denoise",
+            name = "Noise Gate (Time-Domain)",
+            category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioCleaner.cleanWav (downward gate)",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "Time-domain downward noise gate for quiet pauses (NOT spectral denoising).",
             params = listOf(
                 EffectParamSpec("thresholdDb", "Threshold", -70.0, -25.0, -48.0, "dB", 1.0)
             )
         ),
         V10EffectSpec(
             id = "de_click",
-            name = "De-Click",
+            name = "De-Click (Transient-Safe)",
             category = EffectCategory.RESTORATION,
             status = EngineSupportStatus.IMPLEMENTED,
-            backingEngine = "AudioCleaner.cleanWav (impulse repair)",
+            backingEngine = "AudioRestorationEngine.deClickAndDeCrackleWav",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "Detects and interpolates isolated pops/clicks.",
+            description = "Cross-chunk impulse repair with percussive transient protection.",
             params = listOf(
-                EffectParamSpec("sensitivity", "Sensitivity", 0.0, 1.0, 0.6, "", 0.05)
+                EffectParamSpec("sensitivity", "Sensitivity", 0.1, 0.98, 0.65, "", 0.05)
+            )
+        ),
+        V10EffectSpec(
+            id = "de_crackle",
+            name = "De-Crackle",
+            category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.deClickAndDeCrackleWav",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "Suppresses fine continuous vinyl/digital crackle while guarding attacks.",
+            params = listOf(
+                EffectParamSpec("sensitivity", "Sensitivity", 0.05, 0.95, 0.35, "", 0.05)
             )
         ),
         V10EffectSpec(
             id = "de_hum",
-            name = "De-Hum (50/60 Hz Notch)",
+            name = "De-Hum (50/60 Hz × 5 Harmonics)",
             category = EffectCategory.RESTORATION,
             status = EngineSupportStatus.IMPLEMENTED,
-            backingEngine = "BiquadFilter (notch + harmonics)",
-            supportsLivePreview = true,
+            backingEngine = "AudioRestorationEngine.deHumAndDeHissWav",
+            supportsLivePreview = false,
             supportsMidSide = false,
-            description = "Cascaded narrow notch filters removing mains hum.",
+            description = "Cascaded narrow notch filters removing mains hum and harmonics 1..5.",
             params = listOf(
-                EffectParamSpec("baseFreqHz", "Mains Freq (50/60)", 50.0, 60.0, 50.0, "Hz", 10.0)
+                EffectParamSpec("baseFreqHz", "Mains Freq (50/60)", 50.0, 60.0, 50.0, "Hz", 10.0),
+                EffectParamSpec("harmonics", "Harmonics", 1.0, 6.0, 5.0, "", 1.0)
+            )
+        ),
+        V10EffectSpec(
+            id = "de_hiss",
+            name = "Adaptive De-Hiss",
+            category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.deHumAndDeHissWav",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "Gentle HF attenuation (> 5.2 kHz) triggered only on steady quiet hiss.",
+            params = listOf(
+                EffectParamSpec("cutDb", "Hiss Cut", 0.5, 12.0, 4.5, "dB", 0.5)
             )
         ),
         V10EffectSpec(
@@ -647,6 +689,22 @@ object V10ProcessingCatalog {
             params = listOf(
                 EffectParamSpec("freqHz", "Sibilance Freq", 4500.0, 9500.0, 6800.0, "Hz", 100.0),
                 EffectParamSpec("amount", "Reduction", 0.0, 1.0, 0.4, "", 0.05)
+            )
+        ),
+        V10EffectSpec(
+            id = "vocal_restore",
+            name = "Vocal Restoration Suite",
+            category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.vocalRestoreWav",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "Dynamic De-Plosive, natural De-Breath, Vocal De-Click, De-Ess & Clarity lift.",
+            params = listOf(
+                EffectParamSpec("dePlosiveHz", "De-Plosive Hz", 60.0, 140.0, 95.0, "Hz", 5.0),
+                EffectParamSpec("deBreathDb", "De-Breath Atten", 0.0, 12.0, 6.0, "dB", 0.5),
+                EffectParamSpec("deEssAmount", "De-Ess", 0.0, 1.0, 0.42, "", 0.05),
+                EffectParamSpec("clarityDb", "Clarity", -2.0, 4.0, 1.5, "dB", 0.25)
             )
         ),
         V10EffectSpec(
@@ -666,13 +724,27 @@ object V10ProcessingCatalog {
             id = "spectral_repair",
             name = "Spectral Inpainting Repair",
             category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.applySpectralRepairRegions",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "STFT time-frequency surgical attenuate / neighbor-replace repair.",
+            params = listOf(
+                EffectParamSpec("attenuationDb", "Attenuation", 3.0, 36.0, 12.0, "dB", 1.0)
+            ),
+            note = "Interactive box selection available in V11 Spectral Repair Studio."
+        ),
+        V10EffectSpec(
+            id = "de_reverb",
+            name = "De-Reverb",
+            category = EffectCategory.RESTORATION,
             status = EngineSupportStatus.PLANNED,
             backingEngine = "None yet",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "STFT time-frequency surgical hole/dropout painting.",
+            description = "Neural/WPE dereverberation for wet room recordings.",
             params = emptyList(),
-            note = "PLANNED: Not exposed as fake sliders until a dedicated STFT repair engine is implemented."
+            note = "PLANNED: Not exposed as fake sliders; requires dedicated WPE or lightweight neural runtime."
         ),
         V10EffectSpec(
             id = "distortion_reduction",
@@ -684,7 +756,7 @@ object V10ProcessingCatalog {
             supportsMidSide = false,
             description = "General neural/blind distortion removal.",
             params = emptyList(),
-            note = "UNAVAILABLE: Only flat-top clipping repair (de-clip) is currently implemented."
+            note = "UNAVAILABLE: Only flat-top clipping reconstruction (True De-Clip) is currently implemented."
         ),
 
         // --- MASTERING ---
