@@ -60,3 +60,12 @@ Compact reference for developers and AI assistants working on **UAO System**.
 - L'auto-test doit rester en échec, ne produire aucun token, fournir une raison d'échec non vide et décharger le modèle.
 - La génération sans modèle actif doit être rejetée avec le message `No local llama.cpp model loaded`.
 - Aucun succès d'inférence n'est simulé et aucune protection du runtime n'est désactivée.
+
+## UAO Alpha — Correctif natif Android
+- Branche de travail : `uao-alpha`, issue de `copilot/v12.1-llm-runtime-safety`.
+- Compatibilité native : `ai_should_log()` protège l'appel à
+  `__android_log_is_loggable()` avec un contrôle de `__ANDROID_API__ >= 30`.
+- Pour les API antérieures à 30, utilisation d'un fallback basé sur
+  `prio >= LOG_MIN_LEVEL`, compatible avec le `minSdk = 24`.
+- Vérification finale attendue : compilation native NDK, tests JVM et
+  génération de `dist/UAO.apk` par GitHub Actions.

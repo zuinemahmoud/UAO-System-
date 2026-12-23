@@ -116,3 +116,12 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 - [x] Vérifier que `generateText()` refuse une génération lorsqu'aucun modèle local n'est actif.
 - [ ] Valider les tests unitaires complets et la génération de l'APK par GitHub Actions.
 - Règle : ne jamais contourner ou désactiver un test de sécurité pour obtenir artificiellement un build vert.
+
+## Correctif de compatibilité Android — UAO Alpha
+La bibliothèque native llama Android doit rester compatible avec le
+`minSdk = 24`. Toute API Android introduite après ce niveau doit être
+protégée à la compilation ou remplacée par un fallback compatible.
+Le filtrage des logs utilise `__android_log_is_loggable()` uniquement
+lorsque `__ANDROID_API__ >= 30`. Pour les API antérieures, le filtrage
+repose sur `LOG_MIN_LEVEL`. La compilation NDK sur les ABI prises en
+charge et la génération de l'APK doivent être validées par CI.
