@@ -1,0 +1,12 @@
+llama.cpp source vendored from ggml-org/llama.cpp at commit
+b580dc116e822c85138c7dfcfc396ec60645cb23.
+
+Upstream license: MIT (see LICENSE).
+Upstream project: https://github.com/ggml-org/llama.cpp
+
+The Android JNI wrapper under third_party/llama.android/lib is adapted from
+the upstream examples/llama.android/lib directory at the same commit and is
+also distributed under the upstream MIT license.
+
+The JNI wrapper is configured for Android arm64-v8a with a 512-to-1024-token
+context and 128-token native batch to bound memory use. No model weights are included.

@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "UAO System"
 
 include(":app")
+include(":llama-android")
+project(":llama-android").projectDir = file("third_party/llama.android/lib")

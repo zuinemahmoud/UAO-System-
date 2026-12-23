@@ -42,8 +42,10 @@ jobs:
       - name: Install Android 37
         run: |
           yes | sdkmanager --licenses
-          sdkmanager "platforms;android-37.0" "platform-tools"
+          sdkmanager "platforms;android-37.0" "platform-tools" "ndk;29.0.13113456" "cmake;3.31.6"
           test -d "$ANDROID_HOME/platforms/android-37.0"
+          test -d "$ANDROID_HOME/ndk/29.0.13113456"
+          test -d "$ANDROID_HOME/cmake/3.31.6"
           ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
 
       - name: Build & verify debug APK (unit tests + assembleDebug)
@@ -56,6 +58,7 @@ jobs:
           ls -lh dist/UAO.apk dist/UAO.apk.sha256
           (cd dist && sha256sum -c UAO.apk.sha256)
           unzip -l dist/UAO.apk | grep "assets/basicpitch.tflite"
+          unzip -l dist/UAO.apk | grep "lib/arm64-v8a/libai-chat.so"
 
       - name: Upload UAO.apk artifact
         uses: actions/upload-artifact@v4

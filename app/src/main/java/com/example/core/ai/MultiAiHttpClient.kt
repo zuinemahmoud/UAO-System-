@@ -1,6 +1,7 @@
 package com.example.core.ai
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -87,7 +88,29 @@ object MultiAiHttpClient {
 
         if (provider.type == AiProviderType.GEMINI_FIREBASE) {
             val start = System.currentTimeMillis()
-            val text = UaoAiService.streamAdvice("$systemPrompt\n\n$userPrompt") {}
+            val text = try {
+                UaoAiService.streamAdvice("$systemPrompt\n\n$userPrompt") {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                val message = "Firebase AI Logic request failed (${e.javaClass.simpleName})."
+                AIProviderManager.recordUsageAndStatus(
+                    context = context,
+                    providerId = provider.id,
+                    inputChars = userPrompt.length,
+                    outputChars = 0,
+                    latencyMs = latency,
+                    success = false,
+                    errorMessage = message
+                )
+                throw AiProviderCallException(
+                    providerId = provider.id,
+                    failureKind = AiFailureKind.NETWORK_ERROR,
+                    isRetryable = true,
+                    message = message
+                )
+            }
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             AIProviderManager.recordUsageAndStatus(
                 context = context,
@@ -95,7 +118,8 @@ object MultiAiHttpClient {
                 inputChars = userPrompt.length,
                 outputChars = text.length,
                 latencyMs = latency,
-                success = true
+                success = text.isNotBlank(),
+                errorMessage = if (text.isBlank()) "Firebase AI Logic returned an empty response" else null
             )
             return@withContext AiCompletionResponse(
                 providerId = provider.id,
@@ -103,7 +127,7 @@ object MultiAiHttpClient {
                 modelUsed = provider.modelName,
                 text = text,
                 latencyMs = latency,
-                statusCode = 200
+                statusCode = 0
             )
         }
 
@@ -189,23 +213,80 @@ object MultiAiHttpClient {
         baseClient: OkHttpClient = sharedClient
     ): AiConnectionTestResult {
         if (provider.type == AiProviderType.GEMINI_FIREBASE) {
-            AIProviderManager.recordVerificationResult(
-                context = context,
-                providerId = provider.id,
-                success = true,
-                latencyMs = 1L,
-                reportedModel = provider.modelName
-            )
-            return AiConnectionTestResult(
-                providerId = provider.id,
-                ok = true,
-                statusCode = 200,
-                latencyMs = 1L,
-                modelReported = provider.modelName,
-                failureKind = AiFailureKind.NONE,
-                diagnosticMessage = "Firebase AI Logic built-in adapter ready (App Check enabled)."
-            )
+            val startedAt = System.currentTimeMillis()
+            val probePrompt = "UAO ping. Reply with OK."
+            return try {
+                val response = UaoAiService.probeModel(
+                    modelName = provider.modelName,
+                    prompt = probePrompt
+                )
+                val latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                val success = response.isNotBlank()
+                val diagnostic = if (success) {
+                    "Firebase AI Logic returned a response in ${latencyMs}ms; HTTP status is unavailable from the SDK"
+                } else {
+                    "Firebase AI Logic returned an empty response"
+                }
+                AIProviderManager.recordUsageAndStatus(
+                    context = context,
+                    providerId = provider.id,
+                    inputChars = probePrompt.length,
+                    outputChars = response.length,
+                    latencyMs = latencyMs,
+                    success = success,
+                    errorMessage = if (success) null else diagnostic
+                )
+                AIProviderManager.recordVerificationResult(
+                    context = context,
+                    providerId = provider.id,
+                    success = success,
+                    latencyMs = latencyMs,
+                    reportedModel = provider.modelName,
+                    errorMessage = if (success) null else diagnostic
+                )
+                AiConnectionTestResult(
+                    providerId = provider.id,
+                    ok = success,
+                    statusCode = 0,
+                    latencyMs = latencyMs,
+                    modelReported = provider.modelName,
+                    failureKind = if (success) AiFailureKind.NONE else AiFailureKind.SERVER_ERROR,
+                    diagnosticMessage = diagnostic
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                val diagnostic = "Firebase AI Logic request failed (${e.javaClass.simpleName})"
+                AIProviderManager.recordUsageAndStatus(
+                    context = context,
+                    providerId = provider.id,
+                    inputChars = probePrompt.length,
+                    outputChars = 0,
+                    latencyMs = latencyMs,
+                    success = false,
+                    errorMessage = diagnostic
+                )
+                AIProviderManager.recordVerificationResult(
+                    context = context,
+                    providerId = provider.id,
+                    success = false,
+                    latencyMs = latencyMs,
+                    reportedModel = provider.modelName,
+                    errorMessage = diagnostic
+                )
+                AiConnectionTestResult(
+                    providerId = provider.id,
+                    ok = false,
+                    statusCode = 0,
+                    latencyMs = latencyMs,
+                    modelReported = provider.modelName,
+                    failureKind = AiFailureKind.NETWORK_ERROR,
+                    diagnosticMessage = diagnostic
+                )
+            }
         }
+
         return try {
             val res = completeText(
                 context = context,
@@ -231,7 +312,11 @@ object MultiAiHttpClient {
                 modelReported = res.modelUsed,
                 failureKind = if (success) AiFailureKind.NONE else AiFailureKind.SERVER_ERROR,
                 diagnosticMessage = if (success) {
-                    "Connected (${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · \"${res.text.take(30)}\""
+                    if (res.statusCode == 0) {
+                        "Connected via Firebase AI Logic in ${res.latencyMs}ms · model=${res.modelUsed} · response received; HTTP status unavailable from SDK"
+                    } else {
+                        "Connected (HTTP ${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · response received"
+                    }
                 } else "Empty response from provider"
             )
         } catch (e: AiProviderCallException) {

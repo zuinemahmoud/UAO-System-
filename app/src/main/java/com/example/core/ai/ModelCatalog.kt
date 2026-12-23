@@ -189,9 +189,8 @@ object ModelCatalog {
 
     /**
      * V12 Extended Model Catalog for AI Center and Local LLM Model Library.
-     * Includes ultra-compact models, small models, and heavier models for experimentation,
-     * with exact sizes, quantization, RAM load & inference estimates, runtime engines,
-     * supported tasks, and Galaxy A05s 4GB RAM compatibility verdicts.
+     * Includes declared model metadata for experimentation. LLM sizes, sources, RAM figures,
+     * and compatibility have not been independently verified in this build.
      */
     val v12Catalog: List<LocalModelSpec> = listOf(
         // Spotify Basic Pitch (bundled Audio-to-MIDI)
@@ -212,7 +211,6 @@ object ModelCatalog {
             license = "Apache 2.0",
             sourceUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF",
             downloadUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_k_m.gguf",
-            expectedSha256 = "b7a61d84f8c92a5d2e3e9d8e7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b",
             fileName = "smollm2-135m-instruct-q4_k_m.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Audio prompt analysis, audio tags, fast lyrics suggestions, lightweight summaries",
@@ -238,7 +236,6 @@ object ModelCatalog {
             license = "Apache 2.0",
             sourceUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",
             downloadUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q4_k_m.gguf",
-            expectedSha256 = "c8b72e95a9d03b6e3f4a0e9f8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c",
             fileName = "smollm2-360m-instruct-q4_k_m.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Lyrics drafting, DSP parameter explanation, song structure analysis",
@@ -566,45 +563,38 @@ object ModelCatalog {
             supportedAbis = "arm64-v8a, armeabi-v7a, x86_64",
             sourceType = "OFFICIAL_GGUF"
         )
-    )
+    ).map { spec ->
+        if (spec.category == ModelCategory.LLM) {
+            spec.copy(
+                selectable = false,
+                runtimeStatus = "UNVERIFIED · llama.cpp integration and model compatibility require validation",
+                runtimeName = "llama.cpp (GGUF; build unverified)"
+            )
+        } else {
+            spec
+        }
+    }
 
     /**
      * Assesses hardware safety specifically for 4 GB RAM devices like the Samsung Galaxy A05s (Snapdragon 680).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun assessHardwareSafety(spec: LocalModelSpec, availableRamMb: Long = 1800L): HardwareSafetyVerdict {
-        return when {
-            spec.category != ModelCategory.LLM -> {
-                HardwareSafetyVerdict(
-                    status = RamCompatibility.RECOMMENDED,
-                    tag = "COMPATIBLE",
-                    explanation = "Modèle spécialisé léger (${spec.sizeMb} Mo) avec marge RAM sûre."
-                )
-            }
-            spec.ramInferenceEstimateMb <= 750 -> {
-                HardwareSafetyVerdict(
-                    status = RamCompatibility.RECOMMENDED,
-                    tag = "COMPATIBLE (Galaxy A05s)",
-                    explanation = "Excellente marge mémoire (< 750 Mo RAM). Convient parfaitement aux appareils 4 Go RAM."
-                )
-            }
-            spec.ramInferenceEstimateMb <= 1500 -> {
-                HardwareSafetyVerdict(
-                    status = RamCompatibility.CAUTION,
-                    tag = "RISQUÉ (Surveillance RAM)",
-                    explanation = "Modèle intermédiaire (${spec.ramInferenceEstimateMb} Mo RAM pic). Fermer les applications d'arrière-plan avant inférence."
-                )
-            }
-            else -> {
-                HardwareSafetyVerdict(
-                    status = RamCompatibility.DEFERRED,
-                    tag = "DÉCONSEILLÉ (Risque OOM)",
-                    explanation = "Nécessite plus de 1.5 Go de RAM active. Risque d'éviction par Android LMK sur un appareil 4 Go RAM."
-                )
-            }
+        if (spec.category == ModelCategory.LLM) {
+            return HardwareSafetyVerdict(
+                status = RamCompatibility.DEFERRED,
+                tag = "NON VÉRIFIÉ — modèle/appareil",
+                explanation = "llama.cpp est intégré, mais ce modèle et son empreinte mémoire n'ont pas été validés sur Galaxy A05s."
+            )
         }
+        return HardwareSafetyVerdict(
+            status = RamCompatibility.RECOMMENDED,
+            tag = "MOTEUR INTÉGRÉ",
+            explanation = "Composant spécialisé intégré; cette indication ne remplace pas un test sur appareil physique."
+        )
     }
 
-    /** Returns only models strictly passing policy (LLM < 900 MiB & selectable == true). */
+    /** Returns selectable models; catalog LLM entries stay blocked until their compatibility is verified. */
     val selectableEntries: List<LocalModelSpec>
         get() = entries.filter { isSpecSelectable(it) }
 
@@ -614,7 +604,7 @@ object ModelCatalog {
 
     fun isSpecSelectable(spec: LocalModelSpec): Boolean {
         if (!spec.selectable) return false
-        if (spec.category == ModelCategory.LLM && !isLlmSizeMbAllowed(spec.sizeMb)) return false
+        if (spec.category == ModelCategory.LLM) return false
         return true
     }
 

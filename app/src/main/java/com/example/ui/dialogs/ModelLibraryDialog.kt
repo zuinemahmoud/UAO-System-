@@ -277,7 +277,7 @@ fun ModelLibraryDialog(
                                     if (freeMb < spec.tempStorageMb + spec.sizeMb) {
                                         statusNotification = "Espace insuffisant : ${freeMb} Mo disponibles, requis : ${spec.tempStorageMb + spec.sizeMb} Mo."
                                     } else {
-                                        statusNotification = "Téléchargement vérifié SHA-256 programmé pour ${spec.fileName}."
+                                        statusNotification = "Téléchargement indisponible : ce catalogue n'a pas de source et de runtime validés pour l'installation."
                                     }
                                 }
                             }
@@ -479,6 +479,8 @@ private fun ModelCatalogCard(
     onDownload: () -> Unit
 ) {
     val verdict = ModelCatalog.assessHardwareSafety(spec)
+    val alreadyBundled = spec.bundledAssetName.isNotBlank()
+    val downloadAvailable = false
 
     Card(
         modifier = Modifier
@@ -537,7 +539,11 @@ private fun ModelCatalogCard(
             ) {
                 Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
                     Text(
-                        text = "Fichier : ${spec.sizeMb} Mo",
+                        text = if (spec.category == ModelCategory.LLM) {
+                            "Taille déclarée : ${spec.sizeMb} Mo"
+                        } else {
+                            "Fichier : ${spec.sizeMb} Mo"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
@@ -551,7 +557,11 @@ private fun ModelCatalogCard(
                 }
                 Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
                     Text(
-                        text = spec.runtimeName,
+                        text = if (spec.category == ModelCategory.LLM) {
+                            "llama.cpp intégré · build non validé"
+                        } else {
+                            spec.runtimeName
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
@@ -582,12 +592,40 @@ private fun ModelCatalogCard(
 
                 FilledTonalButton(
                     onClick = onDownload,
+                    enabled = downloadAvailable,
                     modifier = Modifier.testTag("download_model_${spec.id}")
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(
+                        if (downloadAvailable) Icons.Default.Download else Icons.Default.Block,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Télécharger", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        when {
+                            downloadAvailable -> "Télécharger"
+                            alreadyBundled -> "Inclus APK"
+                            else -> "Indisponible"
+                        },
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
+            }
+            if (!downloadAvailable) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    if (alreadyBundled) {
+                        "Ce composant est déjà intégré à l’APK."
+                    } else {
+                        "Le téléchargement est désactivé tant que la source, le SHA-256 et le runtime ne sont pas vérifiés."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (alreadyBundled) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+                )
             }
         }
     }
