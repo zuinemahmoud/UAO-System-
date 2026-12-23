@@ -102,7 +102,7 @@ object MultiAiHttpClient {
                     outputChars = 0,
                     latencyMs = latency,
                     success = false,
-                    errorMessage = message
+                    errorSummary = message
                 )
                 throw AiProviderCallException(
                     providerId = provider.id,
@@ -119,7 +119,7 @@ object MultiAiHttpClient {
                 outputChars = text.length,
                 latencyMs = latency,
                 success = text.isNotBlank(),
-                errorMessage = if (text.isBlank()) "Firebase AI Logic returned an empty response" else null
+                errorSummary = if (text.isBlank()) "Firebase AI Logic returned an empty response" else null
             )
             return@withContext AiCompletionResponse(
                 providerId = provider.id,
@@ -234,7 +234,7 @@ object MultiAiHttpClient {
                     outputChars = response.length,
                     latencyMs = latencyMs,
                     success = success,
-                    errorMessage = if (success) null else diagnostic
+                    errorSummary = if (success) null else diagnostic
                 )
                 AIProviderManager.recordVerificationResult(
                     context = context,
@@ -265,7 +265,7 @@ object MultiAiHttpClient {
                     outputChars = 0,
                     latencyMs = latencyMs,
                     success = false,
-                    errorMessage = diagnostic
+                    errorSummary = diagnostic
                 )
                 AIProviderManager.recordVerificationResult(
                     context = context,
