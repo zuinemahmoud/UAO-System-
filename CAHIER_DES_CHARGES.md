@@ -130,3 +130,16 @@ charge et la génération de l'APK doivent être validées par CI.
 - L'interface doit décrire précisément les fonctions réseau optionnelles : assistance Gemini, identification externe, métadonnées et téléchargements de modèles.
 - Ne pas exposer dans l'interface utilisateur des commentaires internes de développement ou des références à d'anciennes versions.
 - Distinguer le traitement audio local des données transmises aux services externes lors d'une requête demandée.
+
+## Exigence CI — Téléchargements Robolectric (23/12/2026)
+
+Les tests Robolectric doivent pouvoir récupérer leurs SDK Android instrumentés
+sans dépendre exclusivement de l'endpoint Maven Central par défaut.
+
+- Utiliser le miroir européen Google de Maven Central pour les dépendances
+  téléchargées à l'exécution par Robolectric.
+- Conserver les tests de sécurité et les tests unitaires actifs.
+- Garder les journaux Robolectric activés pour identifier les échecs réseau.
+- Valider les 212 tests ou davantage, puis la génération et la vérification
+  de l'APK par GitHub Actions.
+- Ne jamais déclarer le correctif validé avant un workflow réussi.

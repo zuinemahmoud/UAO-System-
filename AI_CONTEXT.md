@@ -74,3 +74,15 @@ Compact reference for developers and AI assistants working on **UAO System**.
 - Clarification des usages réseau optionnels : assistance Gemini, recherches externes d'empreintes/métadonnées et téléchargements de modèles.
 - Suppression du commentaire interne relatif aux dépôts GitHub et à l'ancienne chaîne de mastering.
 - La présentation distingue le traitement audio local des requêtes externes nécessaires aux fonctions explicitement demandées.
+
+## CI — Résolution des dépendances Android Robolectric (23/12/2026)
+
+- Le Build 31 a échoué pendant l'initialisation de `UaoV12AiCenterAndLlmTest`,
+  dans `MavenArtifactFetcher`, avec une IOException réseau.
+- La compilation Kotlin avait réussi ; 212 tests ont été exécutés et un seul
+  a échoué pendant le chargement du SDK Android instrumenté.
+- Le test concerné utilise Robolectric 4.16.1 et Android API 34.
+- Le résolveur Robolectric utilise désormais le miroir européen de Maven Central.
+- Les journaux Robolectric sont activés pour faciliter le diagnostic en CI.
+- Ce réglage concerne uniquement la JVM de tests, pas le réseau de l'application.
+- État : correctif proposé, validation GitHub Actions encore obligatoire.

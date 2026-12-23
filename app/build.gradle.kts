@@ -63,7 +63,22 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        testTask.systemProperty(
+          "robolectric.dependency.repo.url",
+          "https://maven-central-eu.storage-download.googleapis.com/maven2/"
+        )
+        testTask.systemProperty(
+          "robolectric.dependency.repo.id",
+          "google-maven-central-eu"
+        )
+        testTask.systemProperty("robolectric.logging.enabled", "true")
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
