@@ -127,6 +127,33 @@ enum class AiCapability(val label: String) {
     TEXT_CHAT("Studio Assistant")
 }
 
+enum class ProviderHostLocation(val label: String) {
+    CLOUD_API("Cloud API"),
+    LAN_SERVER("LAN Server (WiFi/Ethernet)"),
+    LOCAL_DEVICE("On-Device (Localhost)")
+}
+
+data class LanServerPreset(
+    val name: String,
+    val defaultPort: Int,
+    val path: String,
+    val defaultModel: String,
+    val notes: String
+) {
+    companion object {
+        val OLLAMA = LanServerPreset("Ollama", 11434, "/v1/chat/completions", "llama3.2", "Default Ollama REST port 11434")
+        val LM_STUDIO = LanServerPreset("LM Studio", 1234, "/v1/chat/completions", "local-model", "Default LM Studio port 1234")
+        val LOCAL_AI = LanServerPreset("LocalAI", 8080, "/v1/chat/completions", "gpt-4", "Default LocalAI port 8080")
+        val CUSTOM = LanServerPreset("Custom OpenAI Server", 8000, "/v1/chat/completions", "model", "Custom host and port")
+
+        fun buildEndpoint(host: String, port: Int, path: String): String {
+            val cleanHost = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
+            val cleanPath = if (path.startsWith("/")) path else "/$path"
+            return "http://$cleanHost:$port$cleanPath"
+        }
+    }
+}
+
 data class AiRoutingChainConfig(
     val primaryId: String = "gemini_firebase",
     val backup1Id: String? = "openai",
@@ -151,6 +178,10 @@ data class AiProviderProfile(
     val requiresApiKey: Boolean = type.defaultRequiresKey,
     val fallbackProviderId: String? = null,
     val capabilities: Set<AiCapability> = AiCapability.entries.toSet(),
+    val hostLocation: ProviderHostLocation = if (type == AiProviderType.LOCAL_SERVER) ProviderHostLocation.LOCAL_DEVICE else ProviderHostLocation.CLOUD_API,
+    val verifiedConnected: Boolean = false,
+    val lastVerifiedTimestamp: Long? = null,
+    val verifiedModel: String? = null,
     val usageRequests: Int = 0,
     val usageInputChars: Long = 0L,
     val usageOutputChars: Long = 0L,

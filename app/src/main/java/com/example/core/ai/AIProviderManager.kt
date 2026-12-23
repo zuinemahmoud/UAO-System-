@@ -543,6 +543,10 @@ object AIProviderManager {
                     put("requiresApiKey", p.requiresApiKey)
                     put("fallbackProviderId", p.fallbackProviderId ?: "")
                     put("capabilities", JSONArray(p.capabilities.map { it.name }))
+                    put("hostLocation", p.hostLocation.name)
+                    put("verifiedConnected", p.verifiedConnected)
+                    if (p.lastVerifiedTimestamp != null) put("lastVerifiedTimestamp", p.lastVerifiedTimestamp)
+                    if (p.verifiedModel != null) put("verifiedModel", p.verifiedModel)
                     put("usageRequests", p.usageRequests)
                     put("usageInputChars", p.usageInputChars)
                     put("usageOutputChars", p.usageOutputChars)
@@ -571,6 +575,10 @@ object AIProviderManager {
             AiCapability.entries.toSet()
         }
         val fb = o.optString("fallbackProviderId").trim().ifBlank { null }
+        val location = runCatching {
+            ProviderHostLocation.valueOf(o.optString("hostLocation", if (type == AiProviderType.LOCAL_SERVER) "LOCAL_DEVICE" else "CLOUD_API"))
+        }.getOrDefault(if (type == AiProviderType.LOCAL_SERVER) ProviderHostLocation.LOCAL_DEVICE else ProviderHostLocation.CLOUD_API)
+
         return AiProviderProfile(
             id = id,
             displayName = o.optString("displayName", type.label),
@@ -588,6 +596,10 @@ object AIProviderManager {
             requiresApiKey = o.optBoolean("requiresApiKey", type.defaultRequiresKey),
             fallbackProviderId = fb,
             capabilities = caps,
+            hostLocation = location,
+            verifiedConnected = o.optBoolean("verifiedConnected", false),
+            lastVerifiedTimestamp = if (o.has("lastVerifiedTimestamp")) o.optLong("lastVerifiedTimestamp") else null,
+            verifiedModel = if (o.has("verifiedModel")) o.optString("verifiedModel").ifBlank { null } else null,
             usageRequests = o.optInt("usageRequests", 0),
             usageInputChars = o.optLong("usageInputChars", 0L),
             usageOutputChars = o.optLong("usageOutputChars", 0L),
@@ -595,5 +607,30 @@ object AIProviderManager {
             lastError = if (o.has("lastError")) o.optString("lastError").ifBlank { null } else null,
             lastTestedOk = if (o.has("lastTestedOk")) o.optBoolean("lastTestedOk") else null
         )
+    }
+
+    @Synchronized
+    fun recordVerificationResult(
+        context: Context,
+        providerId: String,
+        success: Boolean,
+        latencyMs: Long,
+        reportedModel: String?,
+        errorMessage: String? = null
+    ) {
+        val cleanError = errorMessage?.let { sanitizeDiagnostic(context, providerId, it) }
+        val updated = listProviders(context).map { p ->
+            if (p.id == providerId) {
+                p.copy(
+                    verifiedConnected = success,
+                    lastVerifiedTimestamp = System.currentTimeMillis(),
+                    verifiedModel = if (success) reportedModel else p.verifiedModel,
+                    lastLatencyMs = latencyMs,
+                    lastTestedOk = success,
+                    lastError = if (success) null else cleanError
+                )
+            } else p
+        }
+        persistProviders(context, updated)
     }
 }

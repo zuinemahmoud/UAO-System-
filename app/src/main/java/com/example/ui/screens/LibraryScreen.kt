@@ -29,6 +29,12 @@ import com.example.core.models.SyntheticSignalType
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.UaoUiState
 import com.example.ui.components.*
+import com.example.ui.dialogs.AiCenterDialog
+import com.example.ui.dialogs.ExtensionCenterDialog
+import com.example.ui.dialogs.HybridWorkflowDialog
+import com.example.ui.dialogs.ModelLibraryDialog
+import com.example.ui.dialogs.SystemSetupDialog
+import com.example.ui.dialogs.VlcPlayerDialog
 import com.example.ui.theme.NominalGreen
 
 @Composable
@@ -83,6 +89,12 @@ fun LibraryScreen(
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
     var showV10Studio by remember { mutableStateOf(false) }
     var showV11Studio by remember { mutableStateOf(false) }
+    var showAiCenter by remember { mutableStateOf(false) }
+    var showModelLibrary by remember { mutableStateOf(false) }
+    var showExtensionCenter by remember { mutableStateOf(false) }
+    var showSystemSetup by remember { mutableStateOf(false) }
+    var showVlcPlayer by remember { mutableStateOf(false) }
+    var showHybridWorkflow by remember { mutableStateOf(false) }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -363,6 +375,82 @@ fun LibraryScreen(
                             Icon(Icons.Default.Healing, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("V11 Restore", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // V12 AI Center, Model Library, Extensions, System Telemetry, VLC Player & Hybrid Workflow
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "V12 AI & SYSTEM WORKSPACE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { showAiCenter = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_ai_center_button")
+                        ) {
+                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AI Center", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        FilledTonalButton(
+                            onClick = { showModelLibrary = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_model_library_button")
+                        ) {
+                            Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("LLM", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        FilledTonalButton(
+                            onClick = { showExtensionCenter = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_extension_center_button")
+                        ) {
+                            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Options", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showSystemSetup = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_system_setup_button")
+                        ) {
+                            Icon(Icons.Default.SettingsSuggest, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Système", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { showVlcPlayer = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_vlc_player_button")
+                        ) {
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("VLC Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = { showHybridWorkflow = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_hybrid_workflow_button")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Workflow IA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -717,6 +805,42 @@ fun LibraryScreen(
             },
             onDismiss = { showV11Studio = false }
         )
+    }
+
+    if (showAiCenter) {
+        AiCenterDialog(onDismissRequest = { showAiCenter = false })
+    }
+
+    if (showModelLibrary) {
+        ModelLibraryDialog(onDismissRequest = { showModelLibrary = false })
+    }
+
+    if (showExtensionCenter) {
+        ExtensionCenterDialog(onDismissRequest = { showExtensionCenter = false })
+    }
+
+    if (showSystemSetup) {
+        SystemSetupDialog(onDismissRequest = { showSystemSetup = false })
+    }
+
+    if (showVlcPlayer) {
+        val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+        VlcPlayerDialog(
+            tracks = tracks,
+            initialTrack = current,
+            onPlayTrack = onPlayTrack,
+            onDismissRequest = { showVlcPlayer = false }
+        )
+    }
+
+    if (showHybridWorkflow) {
+        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+        if (activeTrack != null) {
+            HybridWorkflowDialog(
+                track = activeTrack,
+                onDismissRequest = { showHybridWorkflow = false }
+            )
+        }
     }
 }
 

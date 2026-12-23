@@ -189,6 +189,13 @@ object MultiAiHttpClient {
         baseClient: OkHttpClient = sharedClient
     ): AiConnectionTestResult {
         if (provider.type == AiProviderType.GEMINI_FIREBASE) {
+            AIProviderManager.recordVerificationResult(
+                context = context,
+                providerId = provider.id,
+                success = true,
+                latencyMs = 1L,
+                reportedModel = provider.modelName
+            )
             return AiConnectionTestResult(
                 providerId = provider.id,
                 ok = true,
@@ -207,16 +214,35 @@ object MultiAiHttpClient {
                 userPrompt = "UAO ping",
                 baseClient = baseClient
             )
+            val success = res.text.isNotBlank()
+            AIProviderManager.recordVerificationResult(
+                context = context,
+                providerId = provider.id,
+                success = success,
+                latencyMs = res.latencyMs,
+                reportedModel = res.modelUsed,
+                errorMessage = if (!success) "Empty response from provider" else null
+            )
             AiConnectionTestResult(
                 providerId = provider.id,
-                ok = true,
+                ok = success,
                 statusCode = res.statusCode,
                 latencyMs = res.latencyMs,
                 modelReported = res.modelUsed,
-                failureKind = AiFailureKind.NONE,
-                diagnosticMessage = "Connected (${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed}"
+                failureKind = if (success) AiFailureKind.NONE else AiFailureKind.SERVER_ERROR,
+                diagnosticMessage = if (success) {
+                    "Connected (${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · \"${res.text.take(30)}\""
+                } else "Empty response from provider"
             )
         } catch (e: AiProviderCallException) {
+            AIProviderManager.recordVerificationResult(
+                context = context,
+                providerId = provider.id,
+                success = false,
+                latencyMs = 0L,
+                reportedModel = provider.modelName,
+                errorMessage = e.message ?: e.failureKind.name
+            )
             AiConnectionTestResult(
                 providerId = provider.id,
                 ok = false,

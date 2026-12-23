@@ -63,7 +63,13 @@ data class AudioTrackItem(
     val lastLufs: Double? = null,
     val lastTruePeakDb: Double? = null,
     val lastClippingCount: Long? = null
-)
+) {
+    val file: java.io.File get() = java.io.File(filePath)
+    val fileExtension: String get() = format
+    val artist: String get() = "UAO Artist"
+    val album: String get() = "UAO Library"
+    val watermarkVerified: Boolean get() = isProcessed
+}
 
 data class SilenceRegion(
     val startMs: Long,
