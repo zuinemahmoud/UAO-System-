@@ -1,6 +1,5 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
 android {
