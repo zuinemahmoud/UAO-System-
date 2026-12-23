@@ -69,3 +69,8 @@ Compact reference for developers and AI assistants working on **UAO System**.
   `prio >= LOG_MIN_LEVEL`, compatible avec le `minSdk = 24`.
 - Vérification finale attendue : compilation native NDK, tests JVM et
   génération de `dist/UAO.apk` par GitHub Actions.
+
+## UAO Alpha — correction confidentialité
+- Clarification des usages réseau optionnels : assistance Gemini, recherches externes d'empreintes/métadonnées et téléchargements de modèles.
+- Suppression du commentaire interne relatif aux dépôts GitHub et à l'ancienne chaîne de mastering.
+- La présentation distingue le traitement audio local des requêtes externes nécessaires aux fonctions explicitement demandées.

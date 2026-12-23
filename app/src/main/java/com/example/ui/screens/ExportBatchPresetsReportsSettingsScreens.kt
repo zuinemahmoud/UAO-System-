@@ -773,9 +773,9 @@ fun SettingsScreen(
                         Text("PRIVACY & AUDIT DISCLOSURE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(
                             "• Local-first DSP: all audio processing, analysis, fingerprinting, and watermarking run 100% on-device.\n" +
-                                "• INTERNET permission is declared solely for optional, user-triggered Gemini AI text queries (Firebase AI Logic + App Check). Only technical metrics/metadata text are sent — never audio binaries.\n" +
+                                "• Network access is used by optional features: Gemini text assistance, external fingerprint/metadata lookups, and model downloads. The app must identify the selected service and the data required before each external request.\n" +
                                 "• Originals in UAO-DATA/MUSIC/ are never overwritten.\n" +
-                                "• Private GitHub repos UAO-System and MFTH were not accessible in this build environment, so Module 3 implements a clean-room UAO-V9 Pro DSP mastering chain.",
+                                "• Audio DSP and file rendering are performed locally. The AI text-assistance path sends text or technical context, not audio binaries. External identification and metadata services receive the data required for the requested lookup.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )

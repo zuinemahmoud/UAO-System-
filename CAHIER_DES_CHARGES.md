@@ -125,3 +125,8 @@ Le filtrage des logs utilise `__android_log_is_loggable()` uniquement
 lorsque `__ANDROID_API__ >= 30`. Pour les API antérieures, le filtrage
 repose sur `LOG_MIN_LEVEL`. La compilation NDK sur les ABI prises en
 charge et la génération de l'APK doivent être validées par CI.
+
+## Correction — transparence réseau et confidentialité
+- L'interface doit décrire précisément les fonctions réseau optionnelles : assistance Gemini, identification externe, métadonnées et téléchargements de modèles.
+- Ne pas exposer dans l'interface utilisateur des commentaires internes de développement ou des références à d'anciennes versions.
+- Distinguer le traitement audio local des données transmises aux services externes lors d'une requête demandée.
