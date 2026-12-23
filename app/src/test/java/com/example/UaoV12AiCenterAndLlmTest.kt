@@ -311,7 +311,7 @@ class UaoV12AiCenterAndLlmTest {
     }
 
     @Test
-    fun testLocalModelSelfTestDoesNotClaimInferenceWithoutRuntime() = runBlocking {
+    fun testLocalModelSelfTestReportsModelLoadFailureSafely() = runBlocking {
         val gguf = File(tempDir, "self_test_model.gguf").apply { writeDummyGguf(this) }
         val spec = LocalModelSpec(
             id = "test_self",
@@ -338,12 +338,12 @@ class UaoV12AiCenterAndLlmTest {
         assertEquals(0f, selfTestRes.tokensPerSec, 0f)
         assertTrue("Self-test latency must be at least 1 ms", selfTestRes.latencyMs >= 1L)
         assertTrue(selfTestRes.responseText.isEmpty())
-        assertTrue(selfTestRes.error.orEmpty().contains("runtime"))
+        assertTrue("Self-test must expose a failure reason", !selfTestRes.error.isNullOrBlank())
         assertFalse("Model must be cleanly unloaded after self-test", LocalLlmRuntimeEngine.isModelLoaded())
 
         val generation = runCatching { LocalLlmRuntimeEngine.generateText("Test prompt") }
         assertTrue(generation.isFailure)
-        assertTrue(generation.exceptionOrNull()?.message.orEmpty().contains("runtime"))
+        assertTrue("Generation must be rejected when no model is loaded", generation.exceptionOrNull()?.message.orEmpty().contains("No local llama.cpp model loaded"))
     }
 
     @Test

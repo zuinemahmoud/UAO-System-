@@ -53,3 +53,10 @@ Compact reference for developers and AI assistants working on **UAO System**.
 - Keep optional native binaries (`ffmpeg`, `fpcalc`, `audiowmark`) strictly optional — their absence must never block other modules.
 - Build reproducible debug APK via `bash scripts/build_apk.sh` (outputs `dist/UAO.apk` + `dist/UAO.apk.sha256`; see `BUILD_ANDROID_TERMUX.md`).
 - Update `README.md`, `AI_CONTEXT.md`, and `CAHIER_DES_CHARGES.md` together on major changes (version, commit state, test count).
+
+## V12.1 — Correction du test de sécurité LLM (23/12/2026)
+
+- Le test `testLocalModelSelfTestReportsModelLoadFailureSafely` vérifie désormais le comportement réel en cas d'échec de chargement d'un modèle GGUF de test.
+- L'auto-test doit rester en échec, ne produire aucun token, fournir une raison d'échec non vide et décharger le modèle.
+- La génération sans modèle actif doit être rejetée avec le message `No local llama.cpp model loaded`.
+- Aucun succès d'inférence n'est simulé et aucune protection du runtime n'est désactivée.

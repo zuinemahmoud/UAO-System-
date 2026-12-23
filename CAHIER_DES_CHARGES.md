@@ -108,3 +108,11 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 - **Tests** : le workflow de référence a réussi son étape combinée tests + APK. Les tests après modifications locales n’ont pas été exécutés faute d’accès DNS au dépôt Google/Maven pour résoudre le plugin Android Gradle; les anciens nombres de tests dans les rapports V11 ne valident pas ces changements.
 - **Composants non embarqués / reportés** : `ffmpeg`/`ffprobe`/`fpcalc`/`audiowmark`/`libFLAC`/`LAME`/`libopus`/`libvorbis` natifs non embarqués (`bundledInApk = false` ; noter que le conteneur Linux hôte peut contenir `/usr/bin/ffmpeg` hors APK) ; `WorkManager` en arrière-plan OS reporté (reprise par checkpoint atomique implémentée) ; `Demucs` reporté ; `System LIVE` (`AudioPlaybackCapture`) reporté ; `assets/basicpitch.tflite` (`842 628` octets, SHA-256 `90114a9cc7e934582d8137531317c5e7faa27aae9b2a6462e9d9422e58522b9a`) et `libLiteRt.so`/`liblitert_jni.so` sont inclus dans l'APK (inférence `.tflite` réelle **NON EXÉCUTÉE** en JVM) ; runtime `LiteRT-LM` LLM **non intégré** (modèles LLM locaux `DEFERRED`, non sélectionnables).
 - **Test matériel Samsung Galaxy A05s (Android 15, 4 Go RAM)** : **NON EFFECTUÉ** (pas d'émulateur ni d'appareil physique dans cet environnement cloud).
+
+## Correctif V12.1 — Fiabilité des tests LLM (23/12/2026)
+
+- [x] Supprimer l'hypothèse fragile selon laquelle tout message d'échec doit contenir le mot `runtime`.
+- [x] Vérifier qu'un auto-test en échec fournit une explication non vide, ne génère aucun token et laisse le moteur déchargé.
+- [x] Vérifier que `generateText()` refuse une génération lorsqu'aucun modèle local n'est actif.
+- [ ] Valider les tests unitaires complets et la génération de l'APK par GitHub Actions.
+- Règle : ne jamais contourner ou désactiver un test de sécurité pour obtenir artificiellement un build vert.
