@@ -116,3 +116,30 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 - [x] Vérifier que `generateText()` refuse une génération lorsqu'aucun modèle local n'est actif.
 - [ ] Valider les tests unitaires complets et la génération de l'APK par GitHub Actions.
 - Règle : ne jamais contourner ou désactiver un test de sécurité pour obtenir artificiellement un build vert.
+
+## Correctif de compatibilité Android — UAO Alpha
+La bibliothèque native llama Android doit rester compatible avec le
+`minSdk = 24`. Toute API Android introduite après ce niveau doit être
+protégée à la compilation ou remplacée par un fallback compatible.
+Le filtrage des logs utilise `__android_log_is_loggable()` uniquement
+lorsque `__ANDROID_API__ >= 30`. Pour les API antérieures, le filtrage
+repose sur `LOG_MIN_LEVEL`. La compilation NDK sur les ABI prises en
+charge et la génération de l'APK doivent être validées par CI.
+
+## Correction — transparence réseau et confidentialité
+- L'interface doit décrire précisément les fonctions réseau optionnelles : assistance Gemini, identification externe, métadonnées et téléchargements de modèles.
+- Ne pas exposer dans l'interface utilisateur des commentaires internes de développement ou des références à d'anciennes versions.
+- Distinguer le traitement audio local des données transmises aux services externes lors d'une requête demandée.
+
+## Exigence CI — Téléchargements Robolectric (23/12/2026)
+
+Les tests Robolectric doivent pouvoir récupérer leurs SDK Android instrumentés
+sans dépendre exclusivement de l'endpoint Maven Central par défaut.
+
+- Utiliser le miroir européen Google de Maven Central pour les dépendances
+  téléchargées à l'exécution par Robolectric.
+- Conserver les tests de sécurité et les tests unitaires actifs.
+- Garder les journaux Robolectric activés pour identifier les échecs réseau.
+- Valider les 212 tests ou davantage, puis la génération et la vérification
+  de l'APK par GitHub Actions.
+- Ne jamais déclarer le correctif validé avant un workflow réussi.
