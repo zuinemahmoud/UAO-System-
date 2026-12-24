@@ -39,7 +39,8 @@ data class ModelRamAssessment(
     val warningMessage: String?,
     val canDownload: Boolean,
     val canLoadSafely: Boolean,
-    val tier: ModelCompatibilityTier
+    val tier: ModelCompatibilityTier,
+    val lighterAlternativeId: String? = null
 )
 
 data class AdaptiveDspConfig(
@@ -243,7 +244,8 @@ object HardwareAdaptationEngine {
                     warningMessage = "Pic estimé ~${peakMb} Mo dépasse la capacité utile de cet appareil (${profile.totalRamMb} Mo).$altHint",
                     canDownload = true,
                     canLoadSafely = false,
-                    tier = ModelCompatibilityTier.INSUFFICIENT_RAM
+                    tier = ModelCompatibilityTier.INSUFFICIENT_RAM,
+                    lighterAlternativeId = alt?.id
                 )
             }
         }
