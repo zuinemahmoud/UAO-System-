@@ -323,6 +323,24 @@ class UaoV2DirectiveTest {
         }
         assertEquals("ok", result)
         assertNull("Engine lock must release cleanly", ModelOrchestrator.activeEngineId.value)
+
+        // Zero / negative available RAM must always fail safely
+        val (okZero, zeroMsg) = ModelOrchestrator.canLoadModel(bp, availableRamMb = 0L, lowMemory = false)
+        assertFalse(okZero)
+        assertNotNull(zeroMsg)
+
+        // Tight boundary: 260 MB peak on 400 MB free with 4096 MB total (reserve 204 MB -> usable 196 MB) must fail
+        val (okReserve, _) = ModelOrchestrator.canLoadModel(bp, availableRamMb = 400L, totalRamMb = 4096L)
+        assertFalse(okReserve)
+
+        // Engine lock must release cleanly even if the guarded block throws
+        val thrown = runCatching {
+            ModelOrchestrator.withSingleEngine(bp.id) {
+                throw IllegalStateException("boom")
+            }
+        }
+        assertTrue(thrown.isFailure)
+        assertNull("Engine lock must release after exception", ModelOrchestrator.activeEngineId.value)
     }
 
     // ────────────────────────── Audio Test Helpers ──────────────────────────

@@ -47,6 +47,9 @@ fun ModelLibraryDialog(
     var selectedFilter by remember { mutableStateOf("ALL") } // ALL, A05S_SAFE, GGUF
 
     val activeModel by LocalLlmRuntimeEngine.activeModel.collectAsState()
+    val modelStates by ModelOrchestrator.states.collectAsState()
+    var cancelTokens by remember { mutableStateOf<Map<String, java.util.concurrent.atomic.AtomicBoolean>>(emptyMap()) }
+    var pauseTokens by remember { mutableStateOf<Map<String, java.util.concurrent.atomic.AtomicBoolean>>(emptyMap()) }
 
     // State for models on disk
     var installedFiles by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -268,26 +271,37 @@ fun ModelLibraryDialog(
                             onSearchQueryChange = { searchQuery = it },
                             selectedFilter = selectedFilter,
                             onFilterChange = { selectedFilter = it },
+                            modelStates = modelStates,
                             onSelectForDownload = { spec ->
+                                val cFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                                val pFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                                cancelTokens = cancelTokens + (spec.id to cFlag)
+                                pauseTokens = pauseTokens + (spec.id to pFlag)
                                 scope.launch {
                                     statusNotification = "Téléchargement de ${spec.name} (${spec.sizeMb} Mo) en cours…"
                                     val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
                                     val tempDir = File(context.filesDir, "UAO-DATA/TEMP").apply { mkdirs() }
-                                    val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
                                     val outcome = ModelOrchestrator.downloadModel(
                                         spec = spec,
                                         modelsDir = modelsDir,
                                         tempDir = tempDir,
-                                        cancelFlag = cancelFlag
+                                        cancelFlag = cFlag,
+                                        pauseFlag = pFlag
                                     )
                                     if (outcome.success) {
                                         refreshInstalled()
-                                        statusNotification = "${spec.name} installé et vérifié (SHA-256)."
+                                        statusNotification = if (spec.expectedSha256.isNotBlank()) {
+                                            "${spec.name} installé et SHA-256 officiel vérifié."
+                                        } else {
+                                            "${spec.name} installé (SHA-256 local calculé ; empreinte officielle non épinglée)."
+                                        }
                                     } else {
                                         statusNotification = "Téléchargement interrompu : ${outcome.error ?: "Erreur réseau"}"
                                     }
                                 }
-                            }
+                            },
+                            onPauseDownload = { spec -> pauseTokens[spec.id]?.set(true) },
+                            onCancelDownload = { spec -> cancelTokens[spec.id]?.set(true) }
                         )
                         1 -> InstalledModelsTab(
                             installedFiles = installedFiles,
@@ -418,7 +432,10 @@ private fun CatalogTab(
     onSearchQueryChange: (String) -> Unit,
     selectedFilter: String,
     onFilterChange: (String) -> Unit,
-    onSelectForDownload: (LocalModelSpec) -> Unit
+    modelStates: Map<String, ModelRuntimeEntry>,
+    onSelectForDownload: (LocalModelSpec) -> Unit,
+    onPauseDownload: (LocalModelSpec) -> Unit,
+    onCancelDownload: (LocalModelSpec) -> Unit
 ) {
     val scrollState = rememberScrollState()
 
@@ -482,7 +499,10 @@ private fun CatalogTab(
             ModelCatalogCard(
                 spec = spec,
                 hwProfile = hwProfile,
-                onDownload = { onSelectForDownload(spec) }
+                runtimeEntry = modelStates[spec.id],
+                onDownload = { onSelectForDownload(spec) },
+                onPause = { onPauseDownload(spec) },
+                onCancel = { onCancelDownload(spec) }
             )
         }
     }
@@ -492,9 +512,14 @@ private fun CatalogTab(
 private fun ModelCatalogCard(
     spec: LocalModelSpec,
     hwProfile: com.example.core.runtime.DynamicHardwareProfile,
-    onDownload: () -> Unit
+    runtimeEntry: ModelRuntimeEntry?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onCancel: () -> Unit
 ) {
     val verdict = ModelCatalog.assessHardwareSafety(spec, hwProfile)
+    val isDownloading = runtimeEntry?.state == ModelInstallState.DOWNLOADING
+    val isPaused = runtimeEntry?.state == ModelInstallState.PAUSED
     val alreadyBundled = spec.bundledAssetName.isNotBlank()
     val downloadAvailable = !alreadyBundled &&
         spec.downloadUrl.startsWith("https://") &&
@@ -602,6 +627,17 @@ private fun ModelCatalogCard(
                 )
             }
 
+            if (isDownloading || isPaused) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { (runtimeEntry?.progress ?: 0f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                runtimeEntry?.message?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
@@ -610,30 +646,44 @@ private fun ModelCatalogCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Licence : ${spec.license}",
+                    text = "Licence : ${spec.license} · ${if (spec.expectedSha256.isNotBlank()) "SHA-256 épinglé" else "SHA-256 non épinglé"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
 
-                FilledTonalButton(
-                    onClick = onDownload,
-                    enabled = downloadAvailable,
-                    modifier = Modifier.testTag("download_model_${spec.id}")
-                ) {
-                    Icon(
-                        if (alreadyBundled) Icons.Default.Verified else if (downloadAvailable) Icons.Default.Download else Icons.Default.Block,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        when {
-                            alreadyBundled -> "Inclus APK"
-                            downloadAvailable -> "Télécharger"
-                            else -> "Indisponible"
-                        },
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                if (isDownloading) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = onPause) { Text("Pause", style = MaterialTheme.typography.labelMedium) }
+                        OutlinedButton(onClick = onCancel) { Text("Annuler", style = MaterialTheme.typography.labelMedium) }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isPaused) {
+                            OutlinedButton(onClick = onCancel) { Text("Annuler", style = MaterialTheme.typography.labelMedium) }
+                        }
+                        FilledTonalButton(
+                            onClick = onDownload,
+                            enabled = downloadAvailable,
+                            modifier = Modifier.testTag("download_model_${spec.id}")
+                        ) {
+                            Icon(
+                                if (alreadyBundled) Icons.Default.Verified else if (downloadAvailable) Icons.Default.Download else Icons.Default.Block,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                when {
+                                    alreadyBundled -> "Inclus APK"
+                                    isPaused -> "Reprendre"
+                                    downloadAvailable -> "Télécharger"
+                                    else -> "Indisponible"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                 }
             }
         }

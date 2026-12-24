@@ -40,7 +40,11 @@ data class ModelRamAssessment(
     val canDownload: Boolean,
     val canLoadSafely: Boolean,
     val tier: ModelCompatibilityTier,
-    val lighterAlternativeId: String? = null
+    val lighterAlternativeId: String? = null,
+    val isCompatible: Boolean = tier != ModelCompatibilityTier.ABI_INCOMPATIBLE && tier != ModelCompatibilityTier.RUNTIME_MISSING,
+    val isRecommended: Boolean = tier == ModelCompatibilityTier.RECOMMENDED,
+    val isTemporarilyDiscouraged: Boolean = tier == ModelCompatibilityTier.TIGHT_WARNING || tier == ModelCompatibilityTier.INSUFFICIENT_RAM,
+    val canInstall: Boolean = canDownload
 )
 
 data class AdaptiveDspConfig(
@@ -207,6 +211,9 @@ object HardwareAdaptationEngine {
         val cfg = resolveDspConfig(profile, performanceMode)
         val effectiveLimitMb = if (manualMaxRamMb > 0) manualMaxRamMb.toLong() else cfg.maxModelPeakRamMb
         val peakMb = spec.ramInferenceEstimateMb.toLong().coerceAtLeast(spec.ramLoadEstimateMb.toLong())
+        val minReserveMb = maxOf(128L, profile.totalRamMb / 20L)
+        val usableAvailableMb = (profile.availableRamMb - minReserveMb).coerceAtLeast(0L)
+        val maxTotalShareMb = profile.totalRamMb * 75L / 100L
 
         return when {
             profile.lowMemory -> ModelRamAssessment(
@@ -217,7 +224,7 @@ object HardwareAdaptationEngine {
                 canLoadSafely = false,
                 tier = ModelCompatibilityTier.INSUFFICIENT_RAM
             )
-            peakMb <= effectiveLimitMb && peakMb <= profile.availableRamMb -> ModelRamAssessment(
+            peakMb <= effectiveLimitMb && peakMb <= usableAvailableMb -> ModelRamAssessment(
                 statusBadge = "Recommandé (${profile.ramTier.label})",
                 legacyCompatibility = RamCompatibility.RECOMMENDED,
                 warningMessage = null,
@@ -225,10 +232,10 @@ object HardwareAdaptationEngine {
                 canLoadSafely = true,
                 tier = ModelCompatibilityTier.RECOMMENDED
             )
-            peakMb <= profile.totalRamMb * 85L / 100L -> ModelRamAssessment(
+            peakMb <= usableAvailableMb && peakMb <= maxTotalShareMb -> ModelRamAssessment(
                 statusBadge = "Marge RAM serrée",
                 legacyCompatibility = RamCompatibility.CAUTION,
-                warningMessage = "Pic estimé ~${peakMb} Mo pour ${profile.availableRamMb} Mo libres. Le chargement reste possible avec prudence.",
+                warningMessage = "Pic estimé ~${peakMb} Mo pour ${profile.availableRamMb} Mo libres (réserve sécurité ${minReserveMb} Mo). Le chargement reste possible avec prudence.",
                 canDownload = true,
                 canLoadSafely = true,
                 tier = ModelCompatibilityTier.TIGHT_WARNING
@@ -238,10 +245,15 @@ object HardwareAdaptationEngine {
                     .filter { it.selectable && it.id != spec.id && it.ramInferenceEstimateMb < spec.ramInferenceEstimateMb }
                     .minByOrNull { kotlin.math.abs(it.ramInferenceEstimateMb - effectiveLimitMb.toInt()) }
                 val altHint = alt?.let { " Alternative plus légère : ${it.name}." } ?: ""
+                val reason = if (peakMb > usableAvailableMb) {
+                    "Pic estimé ~${peakMb} Mo dépasse la RAM libre utile (${usableAvailableMb} Mo après réserve de ${minReserveMb} Mo sur ${profile.availableRamMb} Mo libres)."
+                } else {
+                    "Pic estimé ~${peakMb} Mo dépasse la capacité utile de cet appareil (${profile.totalRamMb} Mo)."
+                }
                 ModelRamAssessment(
                     statusBadge = "RAM insuffisante",
                     legacyCompatibility = RamCompatibility.DEFERRED,
-                    warningMessage = "Pic estimé ~${peakMb} Mo dépasse la capacité utile de cet appareil (${profile.totalRamMb} Mo).$altHint",
+                    warningMessage = "$reason$altHint Téléchargement autorisé pour archivage ou usage ultérieur.",
                     canDownload = true,
                     canLoadSafely = false,
                     tier = ModelCompatibilityTier.INSUFFICIENT_RAM,
@@ -257,7 +269,7 @@ object HardwareAdaptationEngine {
         lowMemory: Boolean = false
     ): DynamicHardwareProfile {
         val safeTotal = totalRamMb.coerceAtLeast(512L)
-        val safeAvail = availableRamMb.coerceIn(128L, safeTotal)
+        val safeAvail = availableRamMb.coerceIn(0L, safeTotal)
         val mode = modeForRam(safeTotal)
         return DynamicHardwareProfile(
             totalRamMb = safeTotal,

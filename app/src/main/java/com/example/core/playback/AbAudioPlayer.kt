@@ -165,7 +165,14 @@ class AbAudioPlayer(private val context: Context? = null) {
             _state.value = _state.value.copy(error = "Audio file not found: ${file.name}")
             return
         }
-        // Mutual exclusion: never overlap AbAudioPlayer and LiveAudioPlayer!
+        // Mutual exclusion: never overlap two AbAudioPlayer instances or LiveAudioPlayer!
+        synchronized(instanceLock) {
+            val prev = activeInstance
+            if (prev != null && prev !== this) {
+                runCatching { prev.pauseForMutualExclusion() }
+            }
+            activeInstance = this
+        }
         LiveAudioPlayer.stop()
         if (!requestFocus()) {
             _state.value = _state.value.copy(isPlaying = false, error = "Audio focus denied by system")
@@ -269,16 +276,23 @@ class AbAudioPlayer(private val context: Context? = null) {
         }
     }
 
-    fun toggleLoop() {
-        val next = !_state.value.isLooping
-        runCatching { player?.isLooping = next }
-        _state.value = _state.value.copy(isLooping = next)
+    fun setLooping(enabled: Boolean) {
+        runCatching { player?.isLooping = enabled }
+        _state.value = _state.value.copy(isLooping = enabled)
     }
+
+    fun toggleLoop() = setLooping(!_state.value.isLooping)
 
     fun toggleMonoPreview() {
         val next = !_state.value.monoPreview
         _state.value = _state.value.copy(monoPreview = next)
         LiveAudioPlayer.updateParams(LiveAudioPlayer.dspChain.getParams().copy(monoFoldDown = next))
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        player?.let { applyGainAndSpeed(it, _state.value.gainCompensationDb, clamped) }
+        _state.value = _state.value.copy(playbackSpeed = clamped)
     }
 
     fun cycleSpeed() {
@@ -287,8 +301,7 @@ class AbAudioPlayer(private val context: Context? = null) {
             1.0f -> 1.25f
             else -> 0.75f
         }
-        player?.let { applyGainAndSpeed(it, _state.value.gainCompensationDb, next) }
-        _state.value = _state.value.copy(playbackSpeed = next)
+        setPlaybackSpeed(next)
     }
 
     fun togglePause() {
@@ -336,11 +349,27 @@ class AbAudioPlayer(private val context: Context? = null) {
         }
     }
 
+    private fun pauseForMutualExclusion() {
+        val mp = player
+        if (mp != null) {
+            runCatching {
+                if (mp.isPlaying) {
+                    mp.pause()
+                    _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+                }
+            }
+        }
+        abandonFocus()
+    }
+
     fun stop() {
         resumeAfterTransientLoss = false
         releasePlayer()
         abandonFocus()
         unregisterNoisyReceiver()
+        synchronized(instanceLock) {
+            if (activeInstance === this) activeInstance = null
+        }
         val prevLabel = _state.value.activeLabel
         _state.value = PlaybackState()
         UaoPlaybackService.syncPlayback(context, prevLabel, false, false, 0L, 0L, isLiveEngine = false)
@@ -351,5 +380,11 @@ class AbAudioPlayer(private val context: Context? = null) {
         player = null
         runCatching { old?.stop() }
         runCatching { old?.release() }
+    }
+
+    companion object {
+        private val instanceLock = Any()
+        @Volatile
+        private var activeInstance: AbAudioPlayer? = null
     }
 }

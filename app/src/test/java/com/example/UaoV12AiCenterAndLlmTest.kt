@@ -227,6 +227,60 @@ class UaoV12AiCenterAndLlmTest {
         assertEquals(RamCompatibility.RECOMMENDED, gemma8Gb.status)
     }
 
+    @Test
+    fun testAdaptiveRamTiersFrom2GbTo32Gb() {
+        val smol = ModelCatalog.findV12ModelById("smollm2_135m_q4")!!
+        val gemma = ModelCatalog.findV12ModelById("gemma2_2b_q4")!!
+        val qwen3b = ModelCatalog.findV12ModelById("qwen25_3b_q4")!!
+
+        // (totalMb, availMb) spanning 2, 3, 4, 6, 8, 12, 16, 24, 32 GB
+        val tiers = listOf(
+            2048L to 900L,
+            3072L to 1400L,
+            4096L to 1900L,
+            6144L to 3800L,
+            8192L to 5200L,
+            12288L to 8000L,
+            16384L to 11000L,
+            24576L to 18000L,
+            32768L to 24000L
+        )
+        tiers.forEach { (totalMb, availMb) ->
+            val p = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(totalMb, availMb)
+            val smolA = com.example.core.runtime.HardwareAdaptationEngine.assessModel(smol, p, ModelCatalog.v12Catalog)
+            assertTrue("SmolLM2 135M must be runnable on ${totalMb}MB/${availMb}MB", smolA.canLoadSafely)
+            assertTrue("SmolLM2 135M must be recommended on ${totalMb}MB/${availMb}MB", smolA.isRecommended)
+
+            val qwenA = com.example.core.runtime.HardwareAdaptationEngine.assessModel(qwen3b, p, ModelCatalog.v12Catalog)
+            assertTrue("Download must remain allowed on ${totalMb}MB for future use", qwenA.canDownload)
+            assertTrue("ABI/runtime compatible on ${totalMb}MB", qwenA.isCompatible)
+        }
+
+        // 4 GB / 1900 MB free: Gemma 2 2B (2900 MB peak) is downloadable, NOT runnable now
+        val p4 = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(4096L, 1900L)
+        val g4 = com.example.core.runtime.HardwareAdaptationEngine.assessModel(gemma, p4, ModelCatalog.v12Catalog)
+        assertTrue(g4.canDownload)
+        assertTrue(g4.canInstall)
+        assertTrue(g4.isCompatible)
+        assertFalse(g4.canLoadSafely)
+        assertTrue(g4.isTemporarilyDiscouraged)
+        assertNotNull(g4.lighterAlternativeId)
+
+        // 6 GB / 3800 MB free: Gemma 2 2B fits with reserve -> TIGHT_WARNING (CAUTION)
+        val p6 = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(6144L, 3800L)
+        val g6 = com.example.core.runtime.HardwareAdaptationEngine.assessModel(gemma, p6, ModelCatalog.v12Catalog)
+        assertEquals(RamCompatibility.CAUTION, g6.legacyCompatibility)
+        assertTrue(g6.canLoadSafely)
+        assertTrue(g6.isTemporarilyDiscouraged)
+
+        // 32 GB / 24000 MB free: Qwen 2.5 3B is RECOMMENDED
+        val p32 = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(32768L, 24000L)
+        val q32 = com.example.core.runtime.HardwareAdaptationEngine.assessModel(qwen3b, p32, ModelCatalog.v12Catalog)
+        assertEquals(RamCompatibility.RECOMMENDED, q32.legacyCompatibility)
+        assertTrue(q32.isRecommended)
+        assertFalse(q32.isTemporarilyDiscouraged)
+    }
+
     // -------------------------------------------------------------------------
     // 3. GGUF Parser & Local LLM Runtime Engine Lifecycle
     // -------------------------------------------------------------------------

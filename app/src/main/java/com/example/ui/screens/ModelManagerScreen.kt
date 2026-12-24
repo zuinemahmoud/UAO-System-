@@ -311,8 +311,14 @@ fun ModelManagerScreen(
                     RamCompatibility.CAUTION -> PeakAmber
                     RamCompatibility.DEFERRED -> MaterialTheme.colorScheme.error
                 }
-                val (ramOk, ramMsg) = remember(memSnapshot.availableRamMb, memSnapshot.lowMemory, m.id) {
-                    ModelOrchestrator.canLoadModel(m, memSnapshot.availableRamMb, memSnapshot.lowMemory)
+                val (ramOk, ramMsg) = remember(memSnapshot.availableRamMb, memSnapshot.totalRamMb, memSnapshot.lowMemory, m.id) {
+                    ModelOrchestrator.canLoadModel(m, memSnapshot.availableRamMb, memSnapshot.lowMemory, memSnapshot.totalRamMb)
+                }
+                val hwProfile = remember(memSnapshot.availableRamMb, memSnapshot.totalRamMb, memSnapshot.lowMemory) {
+                    com.example.core.runtime.HardwareAdaptationEngine.detect(context, storage.modelsDir)
+                }
+                val ramAssessment = remember(hwProfile, m.id, maxMemoryMb) {
+                    com.example.core.runtime.HardwareAdaptationEngine.assessModel(m, hwProfile, allCustomAndOfficial, manualMaxRamMb = maxMemoryMb)
                 }
 
                 Surface(
@@ -334,6 +340,25 @@ fun ModelManagerScreen(
                             "File: ~${m.sizeMb} MiB · Load RAM: ~${m.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${m.ramInferenceEstimateMb} MB · ABIs: ${m.supportedAbis}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            buildString {
+                                append(if (ramAssessment.canDownload) "Téléchargeable" else "Non téléchargeable")
+                                append(" · ")
+                                append(if (ramAssessment.isCompatible) "Compatible ABI" else "ABI incompatible")
+                                append(" · ")
+                                append(
+                                    when {
+                                        ramAssessment.isRecommended -> "Recommandé"
+                                        ramAssessment.canLoadSafely -> "Exécutable (prudence)"
+                                        else -> "Déconseillé maintenant"
+                                    }
+                                )
+                                append(" · ")
+                                append(if (m.expectedSha256.isNotBlank()) "SHA-256 officiel" else "SHA-256 non épinglé")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ramAssessment.isRecommended) NominalGreen else PeakAmber
                         )
                         if (m.ramInferenceEstimateMb > maxMemoryMb) {
                             Text("Warning: peak RAM exceeds configured budget ($maxMemoryMb MB).", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
@@ -401,8 +426,10 @@ fun ModelManagerScreen(
                                                 pauseFlag = pToken
                                             )
                                             onMessage(
-                                                if (outcome.success) "${m.name} installed & SHA-256 verified"
-                                                else outcome.error ?: "Download failed"
+                                                if (outcome.success) {
+                                                    if (m.expectedSha256.isNotBlank()) "${m.name} installed & official SHA-256 verified"
+                                                    else "${m.name} installed (local SHA-256 computed; official hash not pinned)"
+                                                } else outcome.error ?: "Download failed"
                                             )
                                         }
                                     },
@@ -411,6 +438,17 @@ fun ModelManagerScreen(
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(if (isPaused) "Resume" else stringResource(R.string.model_download_button))
+                                }
+                                if (isPaused) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            cancelTokens[m.id]?.set(true)
+                                            ModelOrchestrator.cleanupUnusedTempDownloads(storage.tempDir)
+                                        },
+                                        modifier = Modifier.testTag("cancel_paused_${m.id}_button")
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel paused download", modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                             if (isInstalled) {

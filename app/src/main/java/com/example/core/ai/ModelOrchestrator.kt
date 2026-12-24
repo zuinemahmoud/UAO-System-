@@ -137,16 +137,19 @@ object ModelOrchestrator {
         if (lowMemory) {
             return false to "Le système signale un manque critique de RAM ; libérez de la mémoire avant de charger ${spec.name}."
         }
+        if (availableRamMb <= 0L) {
+            return false to "RAM disponible insuffisante ($availableRamMb Mo) pour charger ${spec.name}."
+        }
         val simProfile = HardwareAdaptationEngine.profileForSimulatedRam(
-            totalRamMb = totalRamMb,
-            availableRamMb = availableRamMb.coerceAtLeast(256L),
+            totalRamMb = totalRamMb.coerceAtLeast(availableRamMb),
+            availableRamMb = availableRamMb,
             lowMemory = lowMemory
         )
         val assessment = HardwareAdaptationEngine.assessModel(spec, simProfile, ModelCatalog.v12Catalog)
         return when (assessment.tier) {
             ModelCompatibilityTier.RECOMMENDED -> true to null
             ModelCompatibilityTier.TIGHT_WARNING -> {
-                if (allowTightOverride) true to assessment.warningMessage
+                if (allowTightOverride && assessment.canLoadSafely) true to assessment.warningMessage
                 else false to assessment.warningMessage
             }
             ModelCompatibilityTier.INSUFFICIENT_RAM,
@@ -551,6 +554,11 @@ object ModelOrchestrator {
 
             PathSecurity.atomicCommit(tmpFile, targetFile, modelsDir.parentFile ?: modelsDir)
             if (manifestFile.exists()) manifestFile.delete()
+            val shaLabel = if (spec.expectedSha256.isNotBlank()) {
+                "SHA-256 officiel vérifié"
+            } else {
+                "SHA-256 local calculé (non épinglé)"
+            }
             updateState(spec.id) {
                 it.copy(
                     state = ModelInstallState.INSTALLED,
@@ -558,7 +566,7 @@ object ModelOrchestrator {
                     installedPath = targetFile.absolutePath,
                     verifiedSha256 = validation.actualSha256,
                     fileSizeBytes = validation.actualSizeBytes,
-                    message = "Installé & vérifié (${validation.actualSizeBytes / 1024} Ko)"
+                    message = "Installé · $shaLabel (${validation.actualSizeBytes / 1024} Ko)"
                 )
             }
             DownloadOutcome(true, file = targetFile, sha256 = validation.actualSha256)
