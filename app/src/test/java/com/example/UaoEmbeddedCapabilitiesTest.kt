@@ -431,7 +431,7 @@ class UaoEmbeddedCapabilitiesTest {
 
     @Test
     fun `thermal monitor tool registry manifest services and 25 modules invariant hold`() {
-        assertEquals(25, ModuleType.entries.size)
+        assertEquals(26, ModuleType.entries.size)
 
         val nominal = DeviceThermalMonitor.mapStatus(PowerManager.THERMAL_STATUS_NONE)
         assertFalse(nominal.shouldThrottle)

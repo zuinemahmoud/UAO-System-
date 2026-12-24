@@ -176,10 +176,11 @@ class UaoDeepMissionTest {
 
     @Test
     fun localizationAndModuleRegistry_covers25ModulesInEnFrAr() {
-        assertEquals(25, ModuleType.entries.size)
+        assertEquals(26, ModuleType.entries.size)
         assertTrue(ModuleType.entries.contains(ModuleType.LIVE_CONSOLE))
         assertTrue(ModuleType.entries.contains(ModuleType.VISUALIZER_STUDIO))
         assertTrue(ModuleType.entries.contains(ModuleType.COVER_STUDIO))
+        assertTrue(ModuleType.entries.contains(ModuleType.QUICK_ACTIONS))
         val base = RuntimeEnvironment.getApplication()
         val frCfg = android.content.res.Configuration(base.resources.configuration).apply { setLocale(Locale.FRENCH) }
         val arCfg = android.content.res.Configuration(base.resources.configuration).apply { setLocale(Locale.forLanguageTag("ar")) }
