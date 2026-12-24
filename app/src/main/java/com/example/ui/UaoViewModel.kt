@@ -24,6 +24,10 @@ import com.example.core.metadata.AudioMetadataRecord
 import com.example.core.models.*
 import com.example.core.playback.AbAudioPlayer
 import com.example.core.playback.PlaybackState
+import com.example.core.playback.RepeatMode
+import com.example.core.playback.SmartPlaybackQueue
+import com.example.core.playback.SmartQueueState
+import com.example.core.playback.UaoPlaybackService
 import com.example.core.reports.AudioAuditReportGenerator
 import com.example.core.reports.AuditExportBundle
 import com.example.core.reports.ComprehensiveAuditReport
@@ -114,8 +118,24 @@ data class UaoUiState(
     val latestExternalMergePlan: SafeMergePlan? = null,
     val externalLookupDiagnostic: String? = null,
     val latestWatermarkOutcome: WatermarkProtectionOutcome? = null,
+    val canUndoAiAction: Boolean = false,
+    val lastAppliedAiSummary: String? = null,
+    // --- Mission 3 Unified Library / Player / Queue State ---
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.LIST,
+    val activePlaylistOrderedIds: List<Long> = emptyList(),
+    val queueTrackIds: List<Long> = emptyList(),
+    val queueCurrentIndex: Int = -1,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffleEnabled: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
+)
+
+data class AiActionUndoSnapshot(
+    val cleanParams: CleanParams,
+    val masterParams: MasterParams,
+    val enhanceParams: EnhanceParams,
+    val summary: String
 )
 
 class UaoViewModel(
@@ -164,9 +184,33 @@ class UaoViewModel(
     private var playlistTracksJob: Job? = null
     private val cancelFlag = AtomicBoolean(false)
     private var pendingAction: (() -> Unit)? = null
+    private var aiActionUndoSnapshot: AiActionUndoSnapshot? = null
 
     init {
+        audioPlayer.onTrackCompleted = { handlePlaybackCompleted() }
+        UaoPlaybackService.onNextCallback = { skipNextInQueue() }
+        UaoPlaybackService.onPrevCallback = { skipPreviousInQueue() }
+
         viewModelScope.launch {
+            val savedPrefs = runCatching { settingsStore.preferencesFlow.first() }.getOrNull()
+            if (savedPrefs != null) {
+                audioPlayer.setVolume(savedPrefs.playerVolume)
+                val restoredQueue = runCatching {
+                    val arr = org.json.JSONArray(savedPrefs.playerQueueJson)
+                    buildList { for (i in 0 until arr.length()) add(arr.getLong(i)) }
+                }.getOrDefault(emptyList())
+                val restoredRepeat = RepeatMode.entries.firstOrNull {
+                    it.name.equals(savedPrefs.playerRepeatMode, ignoreCase = true)
+                } ?: RepeatMode.OFF
+                _uiState.update {
+                    it.copy(
+                        queueTrackIds = restoredQueue,
+                        queueCurrentIndex = savedPrefs.playerQueueIndex.coerceIn(-1, (restoredQueue.size - 1).coerceAtLeast(-1)),
+                        repeatMode = restoredRepeat,
+                        shuffleEnabled = savedPrefs.playerShuffle
+                    )
+                }
+            }
             repository.seedDefaultPresetsIfEmpty()
             repository.seedDefaultArtistProfilesIfEmpty()
             com.example.core.batch.BatchExecutionManager.loadCheckpoint(repository.storage.tempDir)?.let { cp ->
@@ -249,6 +293,13 @@ class UaoViewModel(
     fun updateFormatFilter(fmt: String) = _uiState.update { it.copy(formatFilter = fmt) }
     fun updateFolderFilter(folder: String) = _uiState.update { it.copy(folderFilter = folder) }
     fun updateSort(sort: LibrarySort) = _uiState.update { it.copy(sortMode = sort) }
+    fun setLibraryViewMode(mode: LibraryViewMode) = _uiState.update { it.copy(libraryViewMode = mode) }
+
+    fun toggleTrackFavorite(track: AudioTrackItem) = viewModelScope.launch {
+        val next = !track.isFavorite
+        repository.toggleTrackFavorite(track.id, next)
+        SmartPlaybackQueue.toggleFavorite(repository.storage.appContext, track.id)
+    }
 
     fun toggleMultiSelect(id: Long) = _uiState.update {
         val next = it.selectedMultiIds.toMutableSet()
@@ -331,7 +382,7 @@ class UaoViewModel(
 
     fun consumeMessage() = _uiState.update { it.copy(snackbarMessage = null, errorMessage = null) }
 
-    // --- Opt-in Firebase AI Logic Assistant (metrics/metadata text only, never audio binaries) ---
+    // --- UAO Smart Intelligence & Optional External AI Assistant (metrics/metadata text only, never audio binaries) ---
     fun clearAiState() {
         aiJob?.cancel()
         _aiState.value = AiUiState.Idle
@@ -365,20 +416,24 @@ class UaoViewModel(
                 ) { partial ->
                     _aiState.value = AiUiState.Streaming(partial, module.id)
                 }
-                if (usedProviderId == com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id) {
-                    com.example.core.ai.AiUsageTracker.record(
-                        repository.storage.appContext,
-                        usedProviderId,
-                        prompt.length,
-                        finalText.length
-                    )
-                }
-                _aiState.value = AiUiState.Success(text = finalText, moduleId = module.id)
+                val actions = UaoAiService.evaluateSmartActions(
+                    context = repository.storage.appContext,
+                    analysis = s.latestAnalysis,
+                    goalPrompt = trimmed,
+                    externalResponseText = finalText,
+                    providerLabel = usedProviderId
+                )
+                _aiState.value = AiUiState.Success(
+                    text = finalText,
+                    moduleId = module.id,
+                    recommendedActions = actions,
+                    providerLabel = usedProviderId
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _aiState.value = AiUiState.Error(
-                    message = e.message ?: "Impossible de contacter l'assistant IA.",
+                    message = e.message ?: "Impossible de contacter l'assistant.",
                     moduleId = module.id
                 )
             }
@@ -392,20 +447,29 @@ class UaoViewModel(
         aiJob = viewModelScope.launch {
             try {
                 val (rationale, suggested) = UaoAiService.suggestMasteringParams(
+                    context = repository.storage.appContext,
                     goalPrompt = trimmed,
                     baseParams = _uiState.value.masterParams,
                     analysis = _uiState.value.latestAnalysis
                 )
+                val actions = UaoAiService.evaluateSmartActions(
+                    context = repository.storage.appContext,
+                    analysis = _uiState.value.latestAnalysis,
+                    goalPrompt = trimmed,
+                    externalResponseText = null,
+                    providerLabel = "UAO Smart Intelligence (Hors ligne)"
+                )
                 com.example.core.ai.AiUsageTracker.record(
                     repository.storage.appContext,
-                    com.example.core.ai.AiProviderId.GEMINI_FIREBASE.id,
+                    com.example.core.ai.AiProviderId.UAO_SMART_INTELLIGENCE.id,
                     trimmed.length,
                     rationale.length
                 )
                 _aiState.value = AiUiState.Success(
                     text = rationale,
                     moduleId = ModuleType.MASTER.id,
-                    suggestedMaster = suggested
+                    suggestedMaster = suggested,
+                    recommendedActions = actions
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -421,12 +485,167 @@ class UaoViewModel(
     fun applyAiSuggestedMaster() {
         val ok = _aiState.value as? AiUiState.Success ?: return
         val suggested = ok.suggestedMaster ?: return
+        val cur = _uiState.value
+        aiActionUndoSnapshot = AiActionUndoSnapshot(
+            cleanParams = cur.cleanParams,
+            masterParams = cur.masterParams,
+            enhanceParams = cur.enhanceParams,
+            summary = "Mastering preset ${suggested.presetName}"
+        )
         _uiState.update {
             it.copy(
                 masterParams = suggested,
+                canUndoAiAction = true,
+                lastAppliedAiSummary = "Réglage IA appliqué : ${suggested.presetName}",
                 snackbarMessage = "Réglage IA appliqué : ${suggested.presetName}"
             )
         }
+    }
+
+    fun updateRecommendedActionParam(
+        actionId: String,
+        paramKey: String,
+        newValue: Float? = null,
+        newBool: Boolean? = null
+    ) {
+        val cur = _aiState.value as? AiUiState.Success ?: return
+        val updatedActions = cur.recommendedActions.map { act ->
+            if (act.id != actionId) act
+            else act.copy(
+                parameters = act.parameters.map { p ->
+                    if (p.key != paramKey) p
+                    else if (p.isBoolean && newBool != null) {
+                        p.copy(boolValue = newBool, value = if (newBool) 1f else 0f)
+                    } else if (newValue != null) {
+                        p.copy(value = newValue.coerceIn(p.minValue, p.maxValue))
+                    } else p
+                }
+            )
+        }
+        _aiState.value = cur.copy(recommendedActions = updatedActions)
+    }
+
+    fun previewRecommendedAction(action: com.example.core.ai.AiRecommendedAction) {
+        val track = selectedTrack()
+        val cur = _uiState.value
+        val patch = com.example.core.ai.AiActionBridge.toEnginePatch(
+            action = action,
+            baseClean = cur.cleanParams,
+            baseMaster = cur.masterParams,
+            baseEnhance = cur.enhanceParams
+        )
+        aiActionUndoSnapshot = AiActionUndoSnapshot(
+            cleanParams = cur.cleanParams,
+            masterParams = cur.masterParams,
+            enhanceParams = cur.enhanceParams,
+            summary = patch.summary
+        )
+        _uiState.update {
+            it.copy(
+                cleanParams = patch.updatedClean ?: it.cleanParams,
+                masterParams = patch.updatedMaster ?: it.masterParams,
+                enhanceParams = patch.updatedEnhance ?: it.enhanceParams,
+                canUndoAiAction = true,
+                lastAppliedAiSummary = "Aperçu prêt : ${patch.summary}"
+            )
+        }
+        if (track == null) {
+            _uiState.update { it.copy(snackbarMessage = "Paramètres appliqués pour ${action.targetEngine.label}. Sélectionnez une piste pour exécuter.") }
+            return
+        }
+        when (patch.targetModule) {
+            ModuleType.CLEANING -> requestConfirmationPlan(planCleaning(track)) { runCleaning(track) }
+            ModuleType.MASTER -> requestConfirmationPlan(planMastering(track)) { runMastering(track) }
+            ModuleType.ENHANCE -> requestConfirmationPlan(planEnhance(track)) { runEnhance(track) }
+            ModuleType.EXPORT -> _uiState.update { it.copy(snackbarMessage = "Ouvrez Export pour exécuter la conversion.") }
+            else -> Unit
+        }
+    }
+
+    fun applyRecommendedAction(
+        action: com.example.core.ai.AiRecommendedAction,
+        executeImmediately: Boolean = true
+    ) {
+        val cur = _uiState.value
+        val patch = com.example.core.ai.AiActionBridge.toEnginePatch(
+            action = action,
+            baseClean = cur.cleanParams,
+            baseMaster = cur.masterParams,
+            baseEnhance = cur.enhanceParams
+        )
+        aiActionUndoSnapshot = AiActionUndoSnapshot(
+            cleanParams = cur.cleanParams,
+            masterParams = cur.masterParams,
+            enhanceParams = cur.enhanceParams,
+            summary = patch.summary
+        )
+        com.example.core.ai.AiActionBridge.recordUserFeedback(repository.storage.appContext, action, 1.0)
+        _uiState.update {
+            it.copy(
+                cleanParams = patch.updatedClean ?: it.cleanParams,
+                masterParams = patch.updatedMaster ?: it.masterParams,
+                enhanceParams = patch.updatedEnhance ?: it.enhanceParams,
+                canUndoAiAction = true,
+                lastAppliedAiSummary = patch.summary,
+                snackbarMessage = "Action appliquée : ${patch.summary}"
+            )
+        }
+        val track = selectedTrack()
+        if (executeImmediately && track != null) {
+            when (patch.targetModule) {
+                ModuleType.CLEANING -> runCleaning(track)
+                ModuleType.MASTER -> runMastering(track)
+                ModuleType.ENHANCE -> runEnhance(track)
+                ModuleType.EXPORT -> runExport(track)
+                else -> Unit
+            }
+        }
+    }
+
+    fun applyAllRecommendedActions(actions: List<com.example.core.ai.AiRecommendedAction>) {
+        if (actions.isEmpty()) return
+        val cur = _uiState.value
+        aiActionUndoSnapshot = AiActionUndoSnapshot(
+            cleanParams = cur.cleanParams,
+            masterParams = cur.masterParams,
+            enhanceParams = cur.enhanceParams,
+            summary = "${actions.size} actions"
+        )
+        var c = cur.cleanParams
+        var m = cur.masterParams
+        var e = cur.enhanceParams
+        actions.forEach { act ->
+            val p = com.example.core.ai.AiActionBridge.toEnginePatch(act, c, m, e)
+            if (p.updatedClean != null) c = p.updatedClean
+            if (p.updatedMaster != null) m = p.updatedMaster
+            if (p.updatedEnhance != null) e = p.updatedEnhance
+            com.example.core.ai.AiActionBridge.recordUserFeedback(repository.storage.appContext, act, 1.0)
+        }
+        _uiState.update {
+            it.copy(
+                cleanParams = c,
+                masterParams = m,
+                enhanceParams = e,
+                canUndoAiAction = true,
+                lastAppliedAiSummary = "${actions.size} action(s) IA appliquée(s) aux moteurs UAO",
+                snackbarMessage = "${actions.size} action(s) appliquée(s) — lancez Master/Clean ou Prévisualiser."
+            )
+        }
+    }
+
+    fun undoLastAiAction() {
+        val snap = aiActionUndoSnapshot ?: return
+        _uiState.update {
+            it.copy(
+                cleanParams = snap.cleanParams,
+                masterParams = snap.masterParams,
+                enhanceParams = snap.enhanceParams,
+                canUndoAiAction = false,
+                lastAppliedAiSummary = null,
+                snackbarMessage = "Action IA annulée : paramètres précédents restaurés."
+            )
+        }
+        aiActionUndoSnapshot = null
     }
 
     fun requestConfirmationPlan(plan: ProcessingPlan, onConfirm: () -> Unit) {
@@ -1043,10 +1262,25 @@ class UaoViewModel(
         _uiState.update { it.copy(snackbarMessage = "Cleared ${bytes / 1024} KB from UAO-DATA/TEMP/") }
     }
 
-    // --- Phase 2: Playlists, Watched SAF Folders & Library Diagnostics ---
+    // --- Phase 2 & Mission 3: Playlists, Album Export, Watched SAF Folders & Library Diagnostics ---
     fun createPlaylist(name: String) = viewModelScope.launch {
         repository.createPlaylist(name)
-        _uiState.update { it.copy(snackbarMessage = "Playlist \"$name\" created") }
+        _uiState.update { it.copy(snackbarMessage = "Playlist \"$name\" créée") }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String, description: String = "") = viewModelScope.launch {
+        repository.renamePlaylist(playlistId, newName, description)
+        _uiState.update { it.copy(snackbarMessage = "Playlist renommée en \"$newName\"") }
+    }
+
+    fun duplicatePlaylist(playlistId: Long) = viewModelScope.launch {
+        repository.duplicatePlaylist(playlistId)
+        _uiState.update { it.copy(snackbarMessage = "Playlist dupliquée") }
+    }
+
+    fun updatePlaylistCover(playlistId: Long, coverUri: String) = viewModelScope.launch {
+        repository.updatePlaylistCover(playlistId, coverUri)
+        _uiState.update { it.copy(snackbarMessage = "Pochette de playlist mise à jour") }
     }
 
     fun deletePlaylist(playlistId: Long) = viewModelScope.launch {
@@ -1059,20 +1293,73 @@ class UaoViewModel(
     fun selectPlaylistFilter(playlistId: Long?) {
         playlistTracksJob?.cancel()
         if (playlistId == null) {
-            _uiState.update { it.copy(activePlaylistId = null, activePlaylistTrackIds = emptySet()) }
+            _uiState.update {
+                it.copy(
+                    activePlaylistId = null,
+                    activePlaylistTrackIds = emptySet(),
+                    activePlaylistOrderedIds = emptyList()
+                )
+            }
             return
         }
-        _uiState.update { it.copy(activePlaylistId = playlistId, activePlaylistTrackIds = emptySet()) }
+        _uiState.update {
+            it.copy(
+                activePlaylistId = playlistId,
+                activePlaylistTrackIds = emptySet(),
+                activePlaylistOrderedIds = emptyList()
+            )
+        }
         playlistTracksJob = viewModelScope.launch {
             repository.observePlaylistTrackIds(playlistId).collect { ids ->
-                _uiState.update { it.copy(activePlaylistTrackIds = ids.toSet()) }
+                _uiState.update {
+                    it.copy(
+                        activePlaylistTrackIds = ids.toSet(),
+                        activePlaylistOrderedIds = ids
+                    )
+                }
             }
         }
     }
 
     fun addTrackToPlaylist(playlistId: Long, trackId: Long, playlistName: String) = viewModelScope.launch {
         repository.addTrackToPlaylist(playlistId, trackId)
-        _uiState.update { it.copy(snackbarMessage = "Added track to \"$playlistName\"") }
+        _uiState.update { it.copy(snackbarMessage = "Piste ajoutée à \"$playlistName\"") }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) = viewModelScope.launch {
+        repository.removeTrackFromPlaylist(playlistId, trackId)
+        _uiState.update { it.copy(snackbarMessage = "Piste retirée de la playlist") }
+    }
+
+    fun movePlaylistTrack(playlistId: Long, fromIndex: Int, toIndex: Int) = viewModelScope.launch {
+        repository.movePlaylistTrack(playlistId, fromIndex, toIndex)
+    }
+
+    fun createPlaylistFromAlbum(albumName: String, albumTracks: List<AudioTrackItem>) = viewModelScope.launch {
+        if (albumTracks.isEmpty()) return@launch
+        repository.createPlaylistFromAlbum(albumName, albumTracks.map { it.id })
+        _uiState.update { it.copy(snackbarMessage = "Playlist créée depuis l'album \"$albumName\"") }
+    }
+
+    suspend fun previewPlaylistAsAlbum(
+        playlistId: Long,
+        albumName: String
+    ): UaoRepository.PlaylistAlbumExportPreview = repository.previewPlaylistAsAlbum(playlistId, albumName)
+
+    fun exportPlaylistAsAlbum(
+        playlistId: Long,
+        albumName: String,
+        artistName: String = "",
+        coverPathOrUri: String = ""
+    ) {
+        runManagedJob("Export Playlist → Album") {
+            setProgress(0.35f, "Copie non destructive vers Albums/$albumName…")
+            val (items, dir) = repository.exportPlaylistAsAlbum(playlistId, albumName, artistName, coverPathOrUri)
+            refreshStorageUsage()
+            _uiState.update {
+                it.copy(snackbarMessage = "Album exporté (${items.size} pistes) → ${dir.name} (originaux conservés)")
+            }
+        }
     }
 
     fun addWatchedFolderAndScan(context: Context, treeUri: Uri) {
@@ -1229,12 +1516,201 @@ class UaoViewModel(
         settingsStore.setLowRamMode(enabled)
     }
 
+    fun setPlayerMode(mode: PlayerPresentationMode) = viewModelScope.launch {
+        settingsStore.setPlayerMode(mode.name)
+    }
+
+    fun setPlayerVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        audioPlayer.setVolume(clamped)
+        viewModelScope.launch {
+            settingsStore.setPlayerVolume(clamped)
+        }
+    }
+
+    fun saveUnifiedOptions(
+        themeId: com.example.ui.theme.UaoThemeId,
+        experienceMode: com.example.data.prefs.UiExperienceMode,
+        performanceMode: com.example.core.runtime.PerformanceMode,
+        manualChunkFrames: Int,
+        manualParallelWorkers: Int,
+        manualMaxRamMb: Int,
+        unloadIdleModels: Boolean,
+        targetLufs: Float,
+        ceilingDbtp: Float,
+        autoCleanTempOnExit: Boolean,
+        playerMode: PlayerPresentationMode,
+        playerVolume: Float
+    ) = viewModelScope.launch {
+        settingsStore.setThemeId(themeId.name, themeId.isDark)
+        settingsStore.setUiExperienceMode(experienceMode)
+        settingsStore.setPerformanceSettings(
+            modeName = performanceMode.name,
+            manualChunkFrames = manualChunkFrames,
+            manualParallelWorkers = manualParallelWorkers,
+            manualMaxRamMb = manualMaxRamMb,
+            unloadIdleModels = unloadIdleModels
+        )
+        settingsStore.setDefaultTargetLufs(targetLufs)
+        settingsStore.setDefaultCeilingDbtp(ceilingDbtp)
+        settingsStore.setAutoCleanTempOnExit(autoCleanTempOnExit)
+        settingsStore.setPlayerMode(playerMode.name)
+        settingsStore.setPlayerVolume(playerVolume)
+        audioPlayer.setVolume(playerVolume)
+        _uiState.update { it.copy(snackbarMessage = "Options enregistrées et appliquées.") }
+    }
+
+    fun resetUnifiedOptionsToDefaults() = viewModelScope.launch {
+        settingsStore.resetUnifiedDefaults()
+        audioPlayer.setVolume(1.0f)
+        _uiState.update { it.copy(snackbarMessage = "Options réinitialisées aux valeurs par défaut.") }
+    }
+
     fun refreshStorageUsage() {
         _uiState.update { it.copy(storageUsage = repository.storage.storageUsageBytes()) }
     }
 
+    private fun persistQueueSnapshot(state: UaoUiState = _uiState.value) {
+        viewModelScope.launch {
+            settingsStore.savePlayerQueue(
+                queueTrackIds = state.queueTrackIds,
+                currentIndex = state.queueCurrentIndex,
+                repeatMode = state.repeatMode.name,
+                shuffleEnabled = state.shuffleEnabled
+            )
+        }
+    }
+
+    fun playTrackWithQueue(track: AudioTrackItem, customQueueIds: List<Long>? = null) {
+        val all = tracks.value
+        val nextQueue = when {
+            !customQueueIds.isNullOrEmpty() -> customQueueIds
+            _uiState.value.queueTrackIds.contains(track.id) -> _uiState.value.queueTrackIds
+            all.isNotEmpty() -> all.map { it.id }
+            else -> listOf(track.id)
+        }
+        val idx = nextQueue.indexOf(track.id).coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                selectedTrackId = track.id,
+                queueTrackIds = nextQueue,
+                queueCurrentIndex = idx
+            )
+        }
+        persistQueueSnapshot()
+        audioPlayer.play(track.filePath, track.displayName, "A", seekToMs = 0, gainDb = 0f)
+        viewModelScope.launch {
+            repository.recordTrackPlayed(track.id)
+            SmartPlaybackQueue.recordPlayback(repository.storage.appContext, track.id, track.displayName)
+        }
+    }
+
+    fun playQueueIndex(index: Int) {
+        val q = _uiState.value.queueTrackIds
+        val id = q.getOrNull(index) ?: return
+        val track = tracks.value.firstOrNull { it.id == id } ?: return
+        _uiState.update { it.copy(selectedTrackId = track.id, queueCurrentIndex = index) }
+        persistQueueSnapshot()
+        audioPlayer.play(track.filePath, track.displayName, "A", seekToMs = 0, gainDb = 0f)
+        viewModelScope.launch {
+            repository.recordTrackPlayed(track.id)
+            SmartPlaybackQueue.recordPlayback(repository.storage.appContext, track.id, track.displayName)
+        }
+    }
+
+    fun skipNextInQueue() {
+        val s = _uiState.value
+        if (s.queueTrackIds.isEmpty()) return
+        val nextIdx = SmartPlaybackQueue.nextIndex(
+            SmartQueueState(
+                queueTrackIds = s.queueTrackIds,
+                currentIndex = s.queueCurrentIndex,
+                repeatMode = s.repeatMode,
+                shuffleEnabled = s.shuffleEnabled
+            )
+        )
+        if (nextIdx >= 0) {
+            playQueueIndex(nextIdx)
+        } else {
+            audioPlayer.stop()
+        }
+    }
+
+    fun skipPreviousInQueue() {
+        val s = _uiState.value
+        if (s.queueTrackIds.isEmpty()) return
+        val prevIdx = SmartPlaybackQueue.previousIndex(
+            SmartQueueState(
+                queueTrackIds = s.queueTrackIds,
+                currentIndex = s.queueCurrentIndex,
+                repeatMode = s.repeatMode,
+                shuffleEnabled = s.shuffleEnabled
+            )
+        )
+        if (prevIdx >= 0) {
+            playQueueIndex(prevIdx)
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val cur = _uiState.value.queueTrackIds.toMutableList()
+        if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return
+        val activeId = cur.getOrNull(_uiState.value.queueCurrentIndex)
+        val moved = cur.removeAt(fromIndex)
+        cur.add(toIndex, moved)
+        val nextIdx = activeId?.let { cur.indexOf(it) } ?: _uiState.value.queueCurrentIndex
+        _uiState.update { it.copy(queueTrackIds = cur, queueCurrentIndex = nextIdx) }
+        persistQueueSnapshot()
+    }
+
+    fun removeFromQueue(index: Int) {
+        val cur = _uiState.value.queueTrackIds.toMutableList()
+        if (index !in cur.indices) return
+        cur.removeAt(index)
+        val curIdx = _uiState.value.queueCurrentIndex
+        val nextIdx = when {
+            cur.isEmpty() -> -1
+            index < curIdx -> curIdx - 1
+            index == curIdx -> curIdx.coerceAtMost(cur.lastIndex)
+            else -> curIdx
+        }
+        _uiState.update { it.copy(queueTrackIds = cur, queueCurrentIndex = nextIdx) }
+        persistQueueSnapshot()
+    }
+
+    fun toggleQueueShuffle() {
+        _uiState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+        persistQueueSnapshot()
+    }
+
+    fun cycleQueueRepeatMode() {
+        val next = SmartPlaybackQueue.cycleRepeatMode(_uiState.value.repeatMode)
+        _uiState.update { it.copy(repeatMode = next) }
+        if (next == RepeatMode.ONE != audioPlayer.state.value.isLooping) {
+            audioPlayer.toggleLoop()
+        }
+        persistQueueSnapshot()
+    }
+
+    private fun handlePlaybackCompleted() {
+        val s = _uiState.value
+        if (s.repeatMode == RepeatMode.ONE) {
+            val activeIdx = s.queueCurrentIndex
+            if (activeIdx >= 0) playQueueIndex(activeIdx)
+            return
+        }
+        if (s.queueTrackIds.isNotEmpty()) {
+            skipNextInQueue()
+        }
+    }
+
     fun playFile(path: String, label: String, slot: String = "A", gainDb: Float = 0f) {
-        audioPlayer.play(path, label, slot, seekToMs = 0, gainDb = gainDb)
+        val matched = tracks.value.firstOrNull { it.filePath == path }
+        if (matched != null && slot == "A") {
+            playTrackWithQueue(matched)
+        } else {
+            audioPlayer.play(path, label, slot, seekToMs = 0, gainDb = gainDb)
+        }
     }
 
     fun switchCompareSlot(slot: String, track: AudioTrackItem) {
@@ -1257,7 +1733,7 @@ class UaoViewModel(
         audioPlayer.switchAb(pathA, labelA, pathB, labelB)
     }
 
-    fun toggleLoopPlayback() = audioPlayer.toggleLoop()
+    fun toggleLoopPlayback() = cycleQueueRepeatMode()
     fun cyclePlaybackSpeed() = audioPlayer.cycleSpeed()
     fun togglePause() = audioPlayer.togglePause()
     fun seekPlayback(ms: Int) = audioPlayer.seekTo(ms)

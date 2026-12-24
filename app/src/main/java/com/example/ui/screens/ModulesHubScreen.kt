@@ -4,22 +4,29 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.library.QuickActionsCenter
+import com.example.core.library.WorkspaceTarget
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
 import com.example.ui.components.ActiveTrackBanner
@@ -30,12 +37,26 @@ fun ModulesHubScreen(
     activeTrack: AudioTrackItem?,
     onOpenModule: (ModuleType) -> Unit,
     onChangeTrack: () -> Unit,
-    onOpenAutopilot: () -> Unit = {}
+    onOpenAutopilot: () -> Unit = {},
+    onOpenOptions: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val studioQuickActions = remember(activeTrack?.id) {
+        QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.STUDIO)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "Studio & DSP Tools",
-            subtitle = "25 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE"
+            subtitle = "25 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
+            actions = {
+                IconButton(
+                    onClick = onOpenOptions,
+                    modifier = Modifier.testTag("studio_open_options_button")
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = "Ouvrir Options unifiées")
+                }
+            }
         )
 
         LazyVerticalGrid(
@@ -69,10 +90,55 @@ fun ModulesHubScreen(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("UAO Intelligent Auto · AI Companion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("UAO Intelligent Auto · Smart Companion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text("Measure -> Decide -> Act -> Guardian Verify -> DIN Report", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f))
                         }
                         Icon(Icons.Default.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
+            }
+            if (studioQuickActions.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "ACTIONS RAPIDES STUDIO (PERSONNALISÉES)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = onOpenOptions,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Configurer", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(studioQuickActions.take(10), key = { it.spec.id }) { itemAction ->
+                                AssistChip(
+                                    onClick = {
+                                        QuickActionsCenter.recordUsage(context, itemAction.spec, activeTrack?.displayName ?: "Studio")
+                                        onOpenModule(itemAction.spec.targetModule)
+                                    },
+                                    enabled = itemAction.hardwareCompatible,
+                                    leadingIcon = {
+                                        Icon(
+                                            if (itemAction.isFavorite) Icons.Default.Star else Icons.Default.Bolt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = { Text("${itemAction.spec.title} · ${itemAction.capabilityLabel}", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("studio_quick_${itemAction.spec.id}")
+                                )
+                            }
+                        }
                     }
                 }
             }

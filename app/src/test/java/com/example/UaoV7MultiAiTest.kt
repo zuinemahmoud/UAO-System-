@@ -165,8 +165,6 @@ class UaoV7MultiAiTest {
 
     @Test
     fun fallbackManagerHandles429TimeoutAndCyclicAntiLoopBillingProtection() = runBlocking {
-        // Disable built-in Gemini slot so test uses deterministic MockWebServer chain A -> B -> A loop
-        AIProviderManager.setProviderEnabled(context, "gemini_firebase", false)
 
         val primary = AIProviderManager.saveProvider(
             context,
@@ -265,6 +263,22 @@ class UaoV7MultiAiTest {
         assertFalse(blocked.succeeded)
         assertTrue(blocked.blockedByConsent)
 
+        // Configure an enabled external cloud provider to test explicit consent gate
+        AIProviderManager.saveProvider(
+            context,
+            AiProviderProfile(
+                id = "openai",
+                displayName = "OpenAI",
+                type = AiProviderType.OPENAI,
+                endpointUrl = server.url("/v1/chat/completions").toString(),
+                modelName = "gpt-4o-mini",
+                enabled = true,
+                isDefault = true,
+                priority = 1
+            ),
+            newApiKey = "sk-consent-test-123"
+        )
+
         // Grant explicit consent -> unblocked route
         AIProviderManager.setConsentState(
             context,
@@ -283,7 +297,6 @@ class UaoV7MultiAiTest {
     @Test
     fun idempotencyKeyPreventsDuplicateBillingAndUsageSurvivesDefaultProviderSwitch() = runBlocking {
         AIFallbackManager.clearIdempotencyCache()
-        AIProviderManager.setProviderEnabled(context, "gemini_firebase", false)
 
         val p1 = AIProviderManager.saveProvider(
             context,

@@ -510,8 +510,8 @@ private fun AddCustomProviderDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        AiProviderType.GEMINI_DIRECT_API to "Gemini API",
                         AiProviderType.CUSTOM_OPENAI_COMPATIBLE to "OpenAI API",
+                        AiProviderType.DEEPSEEK to "DeepSeek",
                         AiProviderType.LOCAL_SERVER to "Local LLM",
                         AiProviderType.ANTHROPIC to "Claude"
                     ).forEach { (type, shortLabel) ->

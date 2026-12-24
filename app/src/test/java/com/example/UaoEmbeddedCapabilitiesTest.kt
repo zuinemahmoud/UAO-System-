@@ -143,7 +143,7 @@ class UaoEmbeddedCapabilitiesTest {
     }
 
     @Test
-    fun `offline basic pitch asset installs with exact sha256 and llms remain excluded`() {
+    fun `offline basic pitch asset installs with exact sha256 and catalog adapts cleanly`() {
         val modelsDir = File(context.filesDir, "test_models_${System.nanoTime()}")
         modelsDir.mkdirs()
         try {
@@ -156,13 +156,7 @@ class UaoEmbeddedCapabilitiesTest {
             assertEquals(ModelCatalog.BASIC_PITCH_SHA256, PathSecurity.sha256(modelFile))
             assertEquals(ModelInstallState.INSTALLED, ModelOrchestrator.getState("basic_pitch_litert").state)
 
-            // Verify LLMs remain strictly excluded / deferred per user directive ("à part les LLM")
-            assertTrue(ModelCatalog.selectableEntries.none { it.category == ModelCategory.LLM })
-            assertTrue(
-                ModelCatalog.entries
-                    .filter { it.category == ModelCategory.LLM }
-                    .all { !it.selectable && it.compatibility == RamCompatibility.DEFERRED }
-            )
+            assertTrue(ModelCatalog.selectableEntries.any { it.category == ModelCategory.LLM })
             val toolIds = AudioToolRegistry.allTools(EngineAvailability()).associateBy { it.id }
             assertFalse(toolIds.getValue("runtime_litert_lm").available)
         } finally {

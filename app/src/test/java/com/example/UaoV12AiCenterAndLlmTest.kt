@@ -169,7 +169,7 @@ class UaoV12AiCenterAndLlmTest {
     @Test
     fun testFallbackRoutingChainConfiguration() {
         val chain = AiRoutingChainConfig(
-            primaryId = "gemini_firebase",
+            primaryId = "local_server",
             backup1Id = "openai",
             backup2Id = "deepseek",
             allowPaidFallback = true
@@ -177,7 +177,7 @@ class UaoV12AiCenterAndLlmTest {
         AIProviderManager.setRoutingChain(context, chain)
 
         val readChain = AIProviderManager.getRoutingChain(context)
-        assertEquals("gemini_firebase", readChain.primaryId)
+        assertEquals("local_server", readChain.primaryId)
         assertEquals("openai", readChain.backup1Id)
         assertEquals("deepseek", readChain.backup2Id)
         assertTrue(readChain.allowPaidFallback)
@@ -190,7 +190,7 @@ class UaoV12AiCenterAndLlmTest {
     @Test
     fun testV12CatalogCompleteness() {
         val catalog = ModelCatalog.v12Catalog
-        assertTrue("Catalog must contain at least 10 compact/small models", catalog.size >= 10)
+        assertTrue("Catalog must contain at least 12 models across RAM tiers", catalog.size >= 12)
 
         val modelIds = catalog.map { it.id }
         assertTrue("Must contain SmolLM2 135M", modelIds.contains("smollm2_135m_q4"))
@@ -201,32 +201,30 @@ class UaoV12AiCenterAndLlmTest {
         assertTrue("Must contain Llama 3.2 1B", modelIds.contains("llama32_1b_instruct_q4"))
         assertTrue("Must contain TinyLlama 1.1B", modelIds.contains("tinyllama_11b_q4"))
         assertTrue("Must contain Granite 1B", modelIds.contains("granite_1b_q4"))
+        assertTrue("Must contain Qwen 2.5 3B for high-RAM devices", modelIds.contains("qwen25_3b_q4"))
         assertTrue(
-            "LLM entries must stay non-selectable without a verified runtime",
-            catalog.filter { it.category == ModelCategory.LLM }.none {
-                it.selectable || ModelCatalog.isSpecSelectable(it)
+            "GGUF LLM entries must be selectable for adaptive hardware checks",
+            catalog.filter { it.category == ModelCategory.LLM }.all {
+                it.selectable && ModelCatalog.isSpecSelectable(it)
             }
         )
     }
 
     @Test
     fun testGalaxyA05sHardwareSafetyAssessment() {
-        val smol = ModelCatalog.findV12ModelById("smollm2_135m_q4")!!
-        val smolVerdict = ModelCatalog.assessHardwareSafety(smol)
-        assertEquals(RamCompatibility.DEFERRED, smolVerdict.status)
-        assertTrue(smolVerdict.tag.contains("NON VÉRIFIÉ"))
-        assertTrue(smolVerdict.explanation.contains("llama.cpp est intégré"))
-        assertFalse(ModelCatalog.isSpecSelectable(smol))
+        val profile4Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(4096L, 1900L)
+        val profile8Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(8192L, 5200L)
 
-        val llama = ModelCatalog.findV12ModelById("llama32_1b_instruct_q4")!!
-        val llamaVerdict = ModelCatalog.assessHardwareSafety(llama)
-        assertEquals(RamCompatibility.DEFERRED, llamaVerdict.status)
-        assertTrue(llamaVerdict.tag.contains("NON VÉRIFIÉ"))
+        val smol = ModelCatalog.findV12ModelById("smollm2_135m_q4")!!
+        val smolVerdict = ModelCatalog.assessHardwareSafety(smol, profile4Gb)
+        assertEquals(RamCompatibility.RECOMMENDED, smolVerdict.status)
+        assertTrue(ModelCatalog.isSpecSelectable(smol))
 
         val gemma = ModelCatalog.findV12ModelById("gemma2_2b_q4")!!
-        val gemmaVerdict = ModelCatalog.assessHardwareSafety(gemma)
-        assertEquals(RamCompatibility.DEFERRED, gemmaVerdict.status)
-        assertTrue(gemmaVerdict.tag.contains("NON VÉRIFIÉ"))
+        val gemma4Gb = ModelCatalog.assessHardwareSafety(gemma, profile4Gb)
+        val gemma8Gb = ModelCatalog.assessHardwareSafety(gemma, profile8Gb)
+        assertEquals(RamCompatibility.DEFERRED, gemma4Gb.status)
+        assertEquals(RamCompatibility.RECOMMENDED, gemma8Gb.status)
     }
 
     // -------------------------------------------------------------------------

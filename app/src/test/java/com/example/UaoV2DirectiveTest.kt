@@ -23,38 +23,33 @@ import kotlin.math.sin
 @Config(sdk = [36])
 class UaoV2DirectiveTest {
 
-    // ────────────────────────── P0-1: Strict < 900 MiB LLM Policy ──────────────────────────
+    // ────────────────────────── P0-1: Adaptive Hardware Policy (No Arbitrary 900 MiB Cap) ──────────────────────────
 
     @Test
-    fun modelCatalogEnforcesStrict900MiBLimitAndExcludesOversizedModels() {
+    fun modelCatalogAdaptsDynamicallyWithout900MiBCap() {
         val selectable = ModelCatalog.selectableEntries
-        val bannedIds = listOf("gemma3n_e2b", "qwen25_15b_q4", "phi35_mini_q4")
-        bannedIds.forEach { id ->
-            assertFalse("Oversized model $id must be excluded", selectable.any { it.id == id })
-            assertNull("findById must reject $id", ModelCatalog.findById(id))
-        }
+        assertTrue("Catalog must expose models across RAM tiers", selectable.size >= 10)
+        // Models > 900 MiB (e.g. Qwen 2.5 1.5B, Gemma 2 2B, Qwen 2.5 3B) are now present and selectable
+        assertNotNull(ModelCatalog.findById("qwen25_15b_q4"))
+        assertNotNull(ModelCatalog.findById("gemma2_2b_q4"))
+        assertNotNull(ModelCatalog.findById("qwen25_3b_q4"))
 
-        // Exact boundary checks
-        assertTrue(ModelCatalog.isLlmSizeAllowed(530L * 1024L * 1024L))
-        assertTrue(ModelCatalog.isLlmSizeAllowed(ModelCatalog.MAX_LLM_BYTES - 1L))
-        assertFalse("Exactly 900 MiB must be rejected", ModelCatalog.isLlmSizeAllowed(ModelCatalog.MAX_LLM_BYTES))
-        assertFalse("Above 900 MiB must be rejected", ModelCatalog.isLlmSizeAllowed(950L * 1024L * 1024L))
-        assertFalse("Empty file must be rejected", ModelCatalog.isLlmSizeAllowed(0L))
-        assertFalse(ModelCatalog.isLlmSizeMbAllowed(900))
-        assertTrue(ModelCatalog.isLlmSizeMbAllowed(899))
+        // Verify hardware adaptation across 2 GB vs 12 GB RAM profiles
+        val profile2Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(2048L, 900L)
+        val profile12Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(12288L, 8000L)
 
-        // Every listed LLM entry is strictly < 900 MiB, separates file/RAM/temp estimates,
-        // and (as of V4.2) is marked DEFERRED & non-selectable until LiteRT-LM runtime is integrated.
-        val llmEntries = ModelCatalog.entries.filter { it.category == ModelCategory.LLM }
-        assertTrue("Expected deferred LLM catalog entries", llmEntries.isNotEmpty())
-        assertTrue("No LLM may be selectable without LiteRT-LM runtime", ModelCatalog.filterByCategory(ModelCategory.LLM).isEmpty())
-        llmEntries.forEach { m ->
-            assertTrue("${m.id} must be < 900 MiB", m.sizeMb < 900)
-            assertTrue("${m.id} load RAM must be reported separately", m.ramLoadEstimateMb > 0)
+        val gemma2b = ModelCatalog.findById("gemma2_2b_q4")!!
+        val assess2Gb = com.example.core.runtime.HardwareAdaptationEngine.assessModel(gemma2b, profile2Gb, ModelCatalog.v12Catalog)
+        val assess12Gb = com.example.core.runtime.HardwareAdaptationEngine.assessModel(gemma2b, profile12Gb, ModelCatalog.v12Catalog)
+
+        assertFalse("2B model must not be safe on 2 GB device", assess2Gb.canLoadSafely)
+        assertNotNull("Lighter alternative should be suggested on 2 GB", assess2Gb.lighterAlternativeId)
+        assertTrue("2B model must be compatible on 12 GB device", assess12Gb.canLoadSafely)
+
+        selectable.forEach { m ->
+            assertTrue("${m.id} load RAM must be reported", m.ramLoadEstimateMb > 0)
             assertTrue("${m.id} inference RAM must be >= load RAM", m.ramInferenceEstimateMb >= m.ramLoadEstimateMb)
             assertTrue("${m.id} temp disk must be > 0", m.tempStorageMb > 0)
-            assertEquals("${m.id} must be DEFERRED", RamCompatibility.DEFERRED, m.compatibility)
-            assertFalse("${m.id} must not be selectable", m.selectable)
         }
 
         // Basic Pitch pinned revision & SHA-256 present

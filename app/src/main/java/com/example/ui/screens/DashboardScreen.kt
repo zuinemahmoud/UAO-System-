@@ -350,7 +350,7 @@ fun DashboardScreen(
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusPill("MediaCodec", availability.androidMediaCodec, NominalGreen, Modifier.weight(1f))
-                            StatusPill("AI Opt-in", availability.firebaseAiLogic, NominalGreen, Modifier.weight(1f))
+                            StatusPill("Smart Intel", availability.smartIntelligenceNative, NominalGreen, Modifier.weight(1f))
                             StatusPill("FFmpeg Opt", availability.ffmpegBundled, PeakAmber, Modifier.weight(1f))
                         }
                     }

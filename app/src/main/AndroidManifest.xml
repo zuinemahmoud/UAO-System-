@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Used exclusively for opt-in Gemini AI assistance via Firebase AI Logic; never uploads audio automatically. -->
+    <!-- Optional INTERNET for user-enabled LAN/cloud AI endpoints, AcoustID/MusicBrainz, and verified model downloads; UAO runs 100% offline. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Background Autopilot / Batch, MediaSession playback, and System LIVE AudioPlaybackCapture -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

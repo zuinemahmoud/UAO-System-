@@ -171,12 +171,13 @@ fun SystemSetupDialog(
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
+                            val hwSnap = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(context) }
                             Text(
                                 text = "Modèle : ${Build.MANUFACTURER} ${Build.MODEL} (${Build.HARDWARE})",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(
-                                text = "Profil de référence : Samsung Galaxy A05s · Snapdragon 680 · 4 Go RAM",
+                                text = "Profil adaptatif : ${hwSnap.ramTier.label} · ${hwSnap.cpuCores} cœurs · ABI ${hwSnap.primaryAbi} · Mode conseillé : ${hwSnap.recommendedMode.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

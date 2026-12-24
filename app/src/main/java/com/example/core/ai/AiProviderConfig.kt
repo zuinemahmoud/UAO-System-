@@ -10,12 +10,12 @@ enum class AiProviderId(
     val isLiveAdapter: Boolean,
     val note: String
 ) {
-    GEMINI_FIREBASE(
-        id = "gemini_firebase",
-        label = "Gemini (Firebase AI Logic)",
+    UAO_SMART_INTELLIGENCE(
+        id = "uao_smart_intelligence",
+        label = "UAO Smart Intelligence (Hors ligne)",
         requiresUserKey = false,
         isLiveAdapter = true,
-        note = "Active built-in · App Check · No API key required"
+        note = "Moteur natif hors ligne · Arbres de décision · Règles · Bandit contextuel"
     ),
     OPENAI(
         id = "openai",
@@ -61,20 +61,6 @@ enum class AiProviderType(
     val defaultModel: String,
     val defaultRequiresKey: Boolean
 ) {
-    GEMINI_FIREBASE(
-        id = "gemini_firebase",
-        label = "Gemini (Firebase AI Logic)",
-        defaultEndpoint = "firebase://ai-logic",
-        defaultModel = "gemini-4-hydrogen",
-        defaultRequiresKey = false
-    ),
-    GEMINI_DIRECT_API(
-        id = "gemini_direct_api",
-        label = "Gemini Direct API (BYO Key)",
-        defaultEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        defaultModel = "gemini-2.0-flash",
-        defaultRequiresKey = true
-    ),
     OPENAI(
         id = "openai",
         label = "OpenAI",
@@ -155,9 +141,9 @@ data class LanServerPreset(
 }
 
 data class AiRoutingChainConfig(
-    val primaryId: String = "gemini_firebase",
-    val backup1Id: String? = "openai",
-    val backup2Id: String? = "deepseek",
+    val primaryId: String = "local_server",
+    val backup1Id: String? = null,
+    val backup2Id: String? = null,
     val allowPaidFallback: Boolean = false
 )
 
@@ -194,7 +180,7 @@ data class AiUsageSnapshot(
     val requestCount: Int = 0,
     val inputChars: Long = 0L,
     val outputChars: Long = 0L,
-    val lastProviderId: String = AiProviderId.GEMINI_FIREBASE.id
+    val lastProviderId: String = AiProviderId.UAO_SMART_INTELLIGENCE.id
 )
 
 data class CloudConsentState(
@@ -230,8 +216,8 @@ object AiUsageTracker {
             requestCount = prefs.getInt(KEY_REQUESTS, 0),
             inputChars = prefs.getLong(KEY_INPUT_CHARS, 0L),
             outputChars = prefs.getLong(KEY_OUTPUT_CHARS, 0L),
-            lastProviderId = prefs.getString(KEY_LAST_PROVIDER, AiProviderId.GEMINI_FIREBASE.id)
-                ?: AiProviderId.GEMINI_FIREBASE.id
+            lastProviderId = prefs.getString(KEY_LAST_PROVIDER, AiProviderId.UAO_SMART_INTELLIGENCE.id)
+                ?: AiProviderId.UAO_SMART_INTELLIGENCE.id
         )
     }
 

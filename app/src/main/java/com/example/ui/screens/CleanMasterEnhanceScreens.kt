@@ -37,7 +37,13 @@ fun CleanScreen(
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit,
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
+    canUndoAiAction: Boolean = false,
+    onUndoAiAction: () -> Unit = {}
 ) {
     val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
@@ -152,7 +158,13 @@ fun CleanScreen(
                     aiState = aiState,
                     quickPrompts = listOf("Nettoyage doux recommandé", "Réglage anti-bruit voix"),
                     onAsk = onAskAi,
-                    onClear = onClearAi
+                    onClear = onClearAi,
+                    onUpdateActionParam = onUpdateActionParam,
+                    onPreviewAction = onPreviewAction,
+                    onApplyAction = onApplyAction,
+                    onApplyAllActions = onApplyAllActions,
+                    canUndoAiAction = canUndoAiAction,
+                    onUndoAiAction = onUndoAiAction
                 )
             }
         }
@@ -178,7 +190,13 @@ fun MasterScreen(
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit,
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
+    canUndoAiAction: Boolean = false,
+    onUndoAiAction: () -> Unit = {}
 ) {
     var refExpanded by remember { mutableStateOf(false) }
     val isExpert = isExpertExperience()
@@ -345,7 +363,13 @@ fun MasterScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi,
                     onSuggestMasterSetup = onSuggestAiMaster,
-                    onApplyMasterSuggestion = onApplyAiMaster
+                    onApplyMasterSuggestion = onApplyAiMaster,
+                    onUpdateActionParam = onUpdateActionParam,
+                    onPreviewAction = onPreviewAction,
+                    onApplyAction = onApplyAction,
+                    onApplyAllActions = onApplyAllActions,
+                    canUndoAiAction = canUndoAiAction,
+                    onUndoAiAction = onUndoAiAction
                 )
             }
             // Reference Match EQ selector
@@ -503,7 +527,13 @@ fun EnhanceScreen(
     onPreviewAndRun: (AudioTrackItem) -> Unit,
     onPlayOutput: (String, String) -> Unit,
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
+    canUndoAiAction: Boolean = false,
+    onUndoAiAction: () -> Unit = {}
 ) {
     val isExpert = isExpertExperience()
     Column(modifier = Modifier.fillMaxSize()) {
@@ -597,7 +627,13 @@ fun EnhanceScreen(
                     aiState = aiState,
                     quickPrompts = listOf("Conseils clarté & air", "Quel profil choisir ?"),
                     onAsk = onAskAi,
-                    onClear = onClearAi
+                    onClear = onClearAi,
+                    onUpdateActionParam = onUpdateActionParam,
+                    onPreviewAction = onPreviewAction,
+                    onApplyAction = onApplyAction,
+                    onApplyAllActions = onApplyAllActions,
+                    canUndoAiAction = canUndoAiAction,
+                    onUndoAiAction = onUndoAiAction
                 )
             }
         }

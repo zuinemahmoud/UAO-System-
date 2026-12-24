@@ -25,7 +25,7 @@ enum class ModuleType(
     VOCAL_STUDIO("vocal_studio", "14", "Vocal Studio", "Vocal", "Vocal chain: HPF, de-hum, de-ess, comp, echo & double-track"),
     SAMPLE_STUDIO("sample_studio", "15", "Sample Studio", "Sample", "Transients, BPM detect, slice, reverse, pitch & loop export"),
     FX_RACK("fx_rack", "16", "FX Library", "FX", "Modular EQ, filters, comp, saturation, width & echo rack"),
-    AI_CREATIVE("ai_creative", "17", "Scripts & Lyrics", "AI Write", "Safe workflow scripts & original lyrics (opt-in Gemini)"),
+    AI_CREATIVE("ai_creative", "17", "Scripts & Lyrics", "AI Write", "Offline workflow scripts & lyrics (Smart Engine / opt-in AI)"),
     MODEL_MANAGER("model_manager", "18", "Model Manager", "Models", "LiteRT-LM, Demucs, MIDI catalog, RAM check & SHA-256 verify", optionalToolNote = "External runtimes optional"),
     SOUNDCLOUD("soundcloud", "19", "SoundCloud", "Cloud", "Official links, playlists & saved references (no bypass)"),
     HELP_ABOUT("help_about", "20", "Wiki & About", "Help", "User guide, searchable Wiki, licenses & MFTH Studio identity"),
@@ -41,6 +41,32 @@ enum class LibrarySort(val label: String) {
     NAME_ASC("Name A–Z"),
     DURATION_DESC("Duration"),
     SIZE_DESC("Size")
+}
+
+enum class LibraryViewMode(val label: String) {
+    LIST("Liste"),
+    GRID("Grille"),
+    ALBUMS("Albums"),
+    ARTISTS("Artistes"),
+    FOLDERS("Dossiers"),
+    PLAYLISTS("Playlists"),
+    RECENTLY_ADDED("Récents"),
+    FAVORITES("Favoris"),
+    HISTORY("Historique"),
+    UNSORTED("Non classés")
+}
+
+enum class PlayerPresentationMode(val label: String) {
+    MINI_BAR("Mini barre"),
+    EXPANDED_SHEET("Feuille étendue"),
+    LARGE_COVER("Grande pochette"),
+    COMPACT_MINI("Mini compact"),
+    LIBRARY_INTEGRATED("Intégré Bibliothèque");
+
+    companion object {
+        fun fromId(raw: String?): PlayerPresentationMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MINI_BAR
+    }
 }
 
 data class AudioTrackItem(
@@ -62,12 +88,16 @@ data class AudioTrackItem(
     val importedAt: Long = System.currentTimeMillis(),
     val lastLufs: Double? = null,
     val lastTruePeakDb: Double? = null,
-    val lastClippingCount: Long? = null
+    val lastClippingCount: Long? = null,
+    val artist: String = "",
+    val album: String = "",
+    val genre: String = "",
+    val isFavorite: Boolean = false,
+    val lastPlayedAt: Long = 0L,
+    val playCount: Int = 0
 ) {
     val file: java.io.File get() = java.io.File(filePath)
     val fileExtension: String get() = format
-    val artist: String get() = "UAO Artist"
-    val album: String get() = "UAO Library"
     val watermarkVerified: Boolean get() = isProcessed
 }
 
@@ -334,7 +364,7 @@ data class EngineAvailability(
     val pureKotlinDsp: Boolean = true,
     val androidMediaCodec: Boolean = true,
     val riffMetadataWriter: Boolean = true,
-    val firebaseAiLogic: Boolean = true,
+    val smartIntelligenceNative: Boolean = true,
     val ffmpegBundled: Boolean = false,
     val fpcalcBundled: Boolean = false,
     val audiowmarkBundled: Boolean = false,

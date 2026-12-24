@@ -27,6 +27,7 @@ data class PlaybackState(
     val isLooping: Boolean = false,
     val monoPreview: Boolean = false,
     val gainCompensationDb: Float = 0f,
+    val volume: Float = 1.0f,
     val error: String? = null
 )
 
@@ -49,6 +50,7 @@ class AbAudioPlayer(private val context: Context? = null) {
     private var focusRequest: AudioFocusRequest? = null
     private var noisyReceiverRegistered = false
     private var resumeAfterTransientLoss = false
+    var onTrackCompleted: (() -> Unit)? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -73,7 +75,7 @@ class AbAudioPlayer(private val context: Context? = null) {
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 player?.let { mp ->
-                    applyGainAndSpeed(mp, _state.value.gainCompensationDb, _state.value.playbackSpeed)
+                    applyGainAndSpeed(mp, _state.value.gainCompensationDb, _state.value.playbackSpeed, _state.value.volume)
                     if (resumeAfterTransientLoss) {
                         resumeAfterTransientLoss = false
                         runCatching {
@@ -174,6 +176,7 @@ class AbAudioPlayer(private val context: Context? = null) {
         val currentLoop = _state.value.isLooping
         val currentSpeed = _state.value.playbackSpeed
         val currentMono = _state.value.monoPreview
+        val currentVolume = _state.value.volume
         try {
             releasePlayer()
             val mp = MediaPlayer()
@@ -189,6 +192,7 @@ class AbAudioPlayer(private val context: Context? = null) {
                 isLooping = currentLoop,
                 monoPreview = currentMono,
                 gainCompensationDb = gainDb,
+                volume = currentVolume,
                 error = null
             )
             mp.apply {
@@ -202,7 +206,7 @@ class AbAudioPlayer(private val context: Context? = null) {
                 isLooping = currentLoop
                 setOnPreparedListener { ready ->
                     if (player !== ready) return@setOnPreparedListener
-                    applyGainAndSpeed(ready, gainDb, currentSpeed)
+                    applyGainAndSpeed(ready, gainDb, currentSpeed, currentVolume)
                     if (seekToMs in 1 until ready.duration) ready.seekTo(seekToMs)
                     ready.start()
                     _state.value = _state.value.copy(
@@ -227,6 +231,7 @@ class AbAudioPlayer(private val context: Context? = null) {
                         _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
                         abandonFocus()
                         UaoPlaybackService.syncPlayback(context, label, false, false, 0L, 0L, isLiveEngine = false)
+                        onTrackCompleted?.invoke()
                     }
                 }
                 prepareAsync()
@@ -236,10 +241,17 @@ class AbAudioPlayer(private val context: Context? = null) {
         }
     }
 
-    private fun applyGainAndSpeed(mp: MediaPlayer, gainDb: Float, speed: Float) {
-        val linear = 10.0.pow(gainDb.coerceIn(-24f, 0f) / 20.0).toFloat().coerceIn(0.05f, 1f)
-        runCatching { mp.setVolume(linear, linear) }
+    private fun applyGainAndSpeed(mp: MediaPlayer, gainDb: Float, speed: Float, volume: Float = _state.value.volume) {
+        val gainLinear = 10.0.pow(gainDb.coerceIn(-24f, 0f) / 20.0).toFloat().coerceIn(0.05f, 1f)
+        val finalVol = (gainLinear * volume.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        runCatching { mp.setVolume(finalVol, finalVol) }
         runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f)) }
+    }
+
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _state.value = _state.value.copy(volume = clamped)
+        player?.let { applyGainAndSpeed(it, _state.value.gainCompensationDb, _state.value.playbackSpeed, clamped) }
     }
 
     fun switchSlot(slot: String, path: String, label: String, gainDb: Float = 0f) {

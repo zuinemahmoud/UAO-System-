@@ -99,7 +99,7 @@ fun VisualizerStudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Lightweight rendering (Galaxy A05s)", style = MaterialTheme.typography.bodySmall)
+                    Text("Rendu léger / économe (économie batterie & RAM)", style = MaterialTheme.typography.bodySmall)
                     Switch(
                         checked = lightMode,
                         onCheckedChange = { lightMode = it },

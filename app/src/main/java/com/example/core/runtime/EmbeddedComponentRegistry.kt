@@ -194,12 +194,14 @@ object EmbeddedComponentRegistry {
 
     private fun probeMp3Encoder(sampleWav: File, tempDir: File): EmbeddedComponentReport {
         val mp3 = File.createTempFile("diag_mp3_", ".mp3", tempDir)
+        val decodedWav = File.createTempFile("diag_mp3_dec_", ".wav", tempDir)
         return try {
             Jump3rMp3Encoder.encodeWavToMp3(sampleWav, mp3, bitrateKbps = 192)
-            val ok = mp3.length() > 500L
+            val decHdr = com.example.core.audio.Jump3rMp3Decoder.decodeMp3ToWav(mp3, decodedWav)
+            val ok = mp3.length() > 500L && decodedWav.length() > 1000L && decHdr.totalFrames > 0L
             EmbeddedComponentReport(
                 id = "mp3_encoder",
-                name = "Jump3r MP3 Encoder (LAME port)",
+                name = "Jump3r MP3 Codec (Encode + Decode)",
                 version = "1.0.5",
                 license = "LGPL-2.1 (de.sciss:jump3r)",
                 architectures = "All ABIs (pure JVM/Kotlin)",
@@ -208,14 +210,15 @@ object EmbeddedComponentRegistry {
                 installed = true,
                 initialized = true,
                 selfTestPassed = ok,
-                capabilities = listOf("CBR/VBR MP3 encoding (64–320 kbps)", "ID3v2.4 post-tagging"),
+                capabilities = listOf("CBR/VBR MP3 encoding (64–320 kbps)", "Offline pure-Java MP3 decoding", "ID3v2 tags"),
                 status = if (ok) ComponentStatus.TESTED else ComponentStatus.FAILED,
-                installNote = "Decoding MP3 uses Android MediaCodec on device."
+                installNote = "Encodage et décodage MP3 100 % hors ligne via Jump3r (sans MediaCodec requis)."
             )
         } catch (e: Exception) {
-            failedReport("mp3_encoder", "Jump3r MP3 Encoder", "1.0.5", "LGPL-2.1", e)
+            failedReport("mp3_encoder", "Jump3r MP3 Codec", "1.0.5", "LGPL-2.1", e)
         } finally {
             mp3.delete()
+            decodedWav.delete()
         }
     }
 
@@ -425,7 +428,7 @@ object EmbeddedComponentRegistry {
             selfTestPassed = true,
             capabilities = listOf("Vocals / Drums / Bass / Other offline DSP", "Low-RAM streaming execution"),
             status = ComponentStatus.IMPLEMENTED,
-            installNote = "Neural Demucs remains deferred per 4 GB RAM policy."
+            installNote = "Séparation DSP 4-Stems adaptative active sur tous appareils (2 à 32+ Go RAM)."
         )
     } catch (e: Exception) {
         failedReport("stem_separator_dsp", "4-Stem DSP Separator", "UAO v6", "First-party", e)

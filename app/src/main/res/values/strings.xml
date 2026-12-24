@@ -52,5 +52,5 @@
     <string name="model_manager_title">18 · Model Manager</string>
     <string name="model_download_button">Download</string>
     <string name="model_delete_button">Delete</string>
-    <string name="model_limit_notice">Strict LLM limit: download file size must be strictly &lt; 900 MiB. Oversized models are excluded.</string>
+    <string name="model_limit_notice">Adaptive hardware policy: UAO evaluates real device RAM, ABIs, and storage (2 GB to 32+ GB) with no arbitrary file-size cap.</string>
 </resources>

@@ -49,10 +49,8 @@ class UaoV7ModelAndAiStoreTest {
     }
 
     @Test
-    fun llmCatalogEnforcesStrict900MiBCapAndCustomModelPersists() {
-        ModelCatalog.entries.filter { it.category == ModelCategory.LLM }.forEach { llm ->
-            assertTrue("LLM ${llm.id} must be < 900 MiB", llm.sizeMb < 900)
-        }
+    fun llmCatalogSupportsAdaptiveLargeModelsAndCustomModelPersists() {
+        assertTrue("Catalog should contain both compact and >900 MiB models", ModelCatalog.entries.any { it.category == ModelCategory.LLM && it.sizeMb >= 900 })
         val custom = LocalModelSpec(
             id = "custom_test_model",
             name = "Custom Test Audio",
@@ -152,19 +150,19 @@ class UaoV7ModelAndAiStoreTest {
     @Test
     fun routingChainExportContainsNoSecretsAndRespectsPaidFallbackToggle() {
         val cfg = AiRoutingChainConfig(
-            primaryId = "gemini_firebase",
-            backup1Id = "gemini_direct",
-            backup2Id = "groq",
+            primaryId = "local_server",
+            backup1Id = "openai",
+            backup2Id = "deepseek",
             allowPaidFallback = false
         )
         AIProviderManager.setRoutingChain(context, cfg)
         val loaded = AIProviderManager.getRoutingChain(context)
-        assertEquals("gemini_firebase", loaded.primaryId)
+        assertEquals("local_server", loaded.primaryId)
         assertFalse(loaded.allowPaidFallback)
 
-        SecureKeyVault.storeSecret(context, "gemini_direct", "SUPER_SECRET_KEY_999")
+        SecureKeyVault.storeSecret(context, "openai", "SUPER_SECRET_KEY_999")
         val exported = AIProviderManager.exportProvidersConfigJsonWithoutSecrets(context)
         assertFalse(exported.contains("SUPER_SECRET_KEY_999"))
-        assertTrue(exported.contains("gemini_direct"))
+        assertTrue(exported.contains("openai"))
     }
 }

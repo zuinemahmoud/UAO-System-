@@ -18,12 +18,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.core.ai.configureAppCheck
 import com.example.core.models.ModuleType
+import com.example.core.models.PlayerPresentationMode
 import com.example.ui.UaoViewModel
 import com.example.ui.components.ActiveJobOverlayBanner
-import com.example.ui.components.AudioTransportBar
 import com.example.ui.components.ProcessingPlanDialog
+import com.example.ui.components.UaoUnifiedPlayer
 import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
 
@@ -38,7 +38,6 @@ private enum class TopTab(val labelRes: Int, val icon: ImageVector) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         val app = application as UaoApplication
         setContent {
@@ -276,7 +275,13 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     storage = viewModel.repository.storage,
                                     onMessage = viewModel::showMessage,
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ANALYZE, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ANALYZE, activeTrack) },
+                                    onUpdateActionParam = viewModel::updateRecommendedActionParam,
+                                    onPreviewAction = viewModel::previewRecommendedAction,
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAllActions = viewModel::applyAllRecommendedActions,
+                                    canUndoAiAction = uiState.canUndoAiAction,
+                                    onUndoAiAction = viewModel::undoLastAiAction
                                 )
                                 ModuleType.CLEANING -> CleanScreen(
                                     track = activeTrack,
@@ -295,7 +300,13 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.CLEANING, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.CLEANING, activeTrack) },
+                                    onUpdateActionParam = viewModel::updateRecommendedActionParam,
+                                    onPreviewAction = viewModel::previewRecommendedAction,
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAllActions = viewModel::applyAllRecommendedActions,
+                                    canUndoAiAction = uiState.canUndoAiAction,
+                                    onUndoAiAction = viewModel::undoLastAiAction
                                 )
                                 ModuleType.MASTER -> MasterScreen(
                                     track = activeTrack,
@@ -319,7 +330,13 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.MASTER, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.MASTER, activeTrack) },
+                                    onUpdateActionParam = viewModel::updateRecommendedActionParam,
+                                    onPreviewAction = viewModel::previewRecommendedAction,
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAllActions = viewModel::applyAllRecommendedActions,
+                                    canUndoAiAction = uiState.canUndoAiAction,
+                                    onUndoAiAction = viewModel::undoLastAiAction
                                 )
                                 ModuleType.ENHANCE -> EnhanceScreen(
                                     track = activeTrack,
@@ -339,7 +356,13 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ENHANCE, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ENHANCE, activeTrack) },
+                                    onUpdateActionParam = viewModel::updateRecommendedActionParam,
+                                    onPreviewAction = viewModel::previewRecommendedAction,
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAllActions = viewModel::applyAllRecommendedActions,
+                                    canUndoAiAction = uiState.canUndoAiAction,
+                                    onUndoAiAction = viewModel::undoLastAiAction
                                 )
                                 ModuleType.COMPARE -> CompareScreen(
                                     tracks = tracks,
@@ -564,56 +587,109 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenReports = { currentTab = TopTab.REPORTS },
                                     onOpenAutopilot = { showAutopilot = true }
                                 )
-                                TopTab.LIBRARY -> LibraryScreen(
-                                    tracks = tracks,
-                                    uiState = uiState,
-                                    onImportUris = viewModel::importUris,
-                                    onGenerateSynthetic = viewModel::generateSyntheticSignal,
-                                    onSelectTrack = viewModel::selectTrack,
-                                    onOpenModule = { mod, tr ->
-                                        if (tr != null) viewModel.selectTrack(tr)
-                                        openModule(mod)
-                                    },
-                                    onSearchChange = viewModel::updateSearch,
-                                    onFilterChange = viewModel::updateFormatFilter,
-                                    onFolderFilterChange = viewModel::updateFolderFilter,
-                                    onSortChange = viewModel::updateSort,
-                                    onToggleMulti = viewModel::toggleMultiSelect,
-                                    onClearMulti = viewModel::clearMultiSelect,
-                                    onSendToBatch = {
-                                        viewModel.buildBatchQueueFromSelection()
-                                        activeModule = ModuleType.BATCH
-                                    },
-                                    onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
-                                    onDeleteTrack = viewModel::deleteTrack,
-                                    onToggleTheme = viewModel::toggleDarkTheme,
-                                    darkTheme = darkTheme,
-                                    playlists = playlists,
-                                    watchedFolders = watchedFolders,
-                                    onAddWatchedFolder = { uri -> viewModel.addWatchedFolderAndScan(context, uri) },
-                                    onRescanWatchedFolder = viewModel::rescanWatchedFolder,
-                                    onRemoveWatchedFolder = viewModel::removeWatchedFolder,
-                                    onCreatePlaylist = viewModel::createPlaylist,
-                                    onDeletePlaylist = viewModel::deletePlaylist,
-                                    onSelectPlaylist = viewModel::selectPlaylistFilter,
-                                    onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
-                                    onRunHealthScan = viewModel::runLibraryHealthScan,
-                                    onDismissHealthScan = viewModel::clearHealthSummary,
-                                    artistProfiles = artistProfiles,
-                                    preferences = prefs,
-                                    onSaveArtistProfile = viewModel::saveArtistProfile,
-                                    onDuplicateArtistProfile = viewModel::duplicateArtistProfile,
-                                    onSetDefaultArtistProfile = viewModel::setDefaultArtistProfile,
-                                    onDeleteArtistProfile = viewModel::deleteArtistProfile,
-                                    onLoadQuickTagPreview = viewModel::previewQuickTag,
-                                    onApplyQuickTag = viewModel::applyQuickTag,
-                                    onSaveSetupConfig = viewModel::saveSetupConfig
-                                )
+                                TopTab.LIBRARY -> {
+                                    val playerMode = PlayerPresentationMode.fromId(prefs.playerMode)
+                                    val integrated = playerMode == PlayerPresentationMode.LIBRARY_INTEGRATED
+                                    LibraryScreen(
+                                        tracks = tracks,
+                                        uiState = uiState,
+                                        onImportUris = viewModel::importUris,
+                                        onGenerateSynthetic = viewModel::generateSyntheticSignal,
+                                        onSelectTrack = viewModel::selectTrack,
+                                        onOpenModule = { mod, tr ->
+                                            if (tr != null) viewModel.selectTrack(tr)
+                                            openModule(mod)
+                                        },
+                                        onSearchChange = viewModel::updateSearch,
+                                        onFilterChange = viewModel::updateFormatFilter,
+                                        onFolderFilterChange = viewModel::updateFolderFilter,
+                                        onSortChange = viewModel::updateSort,
+                                        onToggleMulti = viewModel::toggleMultiSelect,
+                                        onClearMulti = viewModel::clearMultiSelect,
+                                        onSendToBatch = {
+                                            viewModel.buildBatchQueueFromSelection()
+                                            activeModule = ModuleType.BATCH
+                                        },
+                                        onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
+                                        onDeleteTrack = viewModel::deleteTrack,
+                                        onToggleTheme = viewModel::toggleDarkTheme,
+                                        darkTheme = darkTheme,
+                                        playlists = playlists,
+                                        watchedFolders = watchedFolders,
+                                        onAddWatchedFolder = { uri -> viewModel.addWatchedFolderAndScan(context, uri) },
+                                        onRescanWatchedFolder = viewModel::rescanWatchedFolder,
+                                        onRemoveWatchedFolder = viewModel::removeWatchedFolder,
+                                        onCreatePlaylist = viewModel::createPlaylist,
+                                        onDeletePlaylist = viewModel::deletePlaylist,
+                                        onSelectPlaylist = viewModel::selectPlaylistFilter,
+                                        onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                        onRunHealthScan = viewModel::runLibraryHealthScan,
+                                        onDismissHealthScan = viewModel::clearHealthSummary,
+                                        artistProfiles = artistProfiles,
+                                        preferences = prefs,
+                                        onSaveArtistProfile = viewModel::saveArtistProfile,
+                                        onDuplicateArtistProfile = viewModel::duplicateArtistProfile,
+                                        onSetDefaultArtistProfile = viewModel::setDefaultArtistProfile,
+                                        onDeleteArtistProfile = viewModel::deleteArtistProfile,
+                                        onLoadQuickTagPreview = viewModel::previewQuickTag,
+                                        onApplyQuickTag = viewModel::applyQuickTag,
+                                        onSaveSetupConfig = viewModel::saveSetupConfig,
+                                        onSetViewMode = viewModel::setLibraryViewMode,
+                                        onToggleFavorite = viewModel::toggleTrackFavorite,
+                                        onRenamePlaylist = viewModel::renamePlaylist,
+                                        onDuplicatePlaylist = viewModel::duplicatePlaylist,
+                                        onUpdatePlaylistCover = viewModel::updatePlaylistCover,
+                                        onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                                        onMovePlaylistTrack = viewModel::movePlaylistTrack,
+                                        onCreatePlaylistFromAlbum = viewModel::createPlaylistFromAlbum,
+                                        onPreviewPlaylistAsAlbum = viewModel::previewPlaylistAsAlbum,
+                                        onExportPlaylistAsAlbum = viewModel::exportPlaylistAsAlbum,
+                                        onOpenOptions = {
+                                            showAutopilot = false
+                                            activeModule = null
+                                            currentTab = TopTab.SETTINGS
+                                            viewModel.refreshStorageUsage()
+                                        },
+                                        integratedPlayerSlot = if (integrated) {
+                                            {
+                                                UaoUnifiedPlayer(
+                                                    playback = playback,
+                                                    mode = playerMode,
+                                                    tracks = tracks,
+                                                    queueTrackIds = uiState.queueTrackIds,
+                                                    queueCurrentIndex = uiState.queueCurrentIndex,
+                                                    repeatMode = uiState.repeatMode,
+                                                    shuffleEnabled = uiState.shuffleEnabled,
+                                                    volume = prefs.playerVolume,
+                                                    onTogglePause = viewModel::togglePause,
+                                                    onStop = viewModel::stopPlayback,
+                                                    onSeek = viewModel::seekPlayback,
+                                                    onPrev = viewModel::skipPreviousInQueue,
+                                                    onNext = viewModel::skipNextInQueue,
+                                                    onToggleShuffle = viewModel::toggleQueueShuffle,
+                                                    onCycleRepeat = viewModel::cycleQueueRepeatMode,
+                                                    onCycleSpeed = viewModel::cyclePlaybackSpeed,
+                                                    onVolumeChange = viewModel::setPlayerVolume,
+                                                    onChangeMode = viewModel::setPlayerMode,
+                                                    onPlayQueueIndex = viewModel::playQueueIndex,
+                                                    onMoveQueueItem = viewModel::moveQueueItem,
+                                                    onRemoveFromQueue = viewModel::removeFromQueue
+                                                )
+                                            }
+                                        } else null
+                                    )
+                                }
                                 TopTab.MODULES -> ModulesHubScreen(
                                     activeTrack = activeTrack,
                                     onOpenModule = openModule,
                                     onChangeTrack = { currentTab = TopTab.LIBRARY },
-                                    onOpenAutopilot = { showAutopilot = true }
+                                    onOpenAutopilot = { showAutopilot = true },
+                                    onOpenOptions = {
+                                        showAutopilot = false
+                                        activeModule = null
+                                        currentTab = TopTab.SETTINGS
+                                        viewModel.refreshStorageUsage()
+                                    }
                                 )
                                 TopTab.REPORTS -> ReportsScreen(
                                     reports = reports,
@@ -625,29 +701,63 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     latestDin = uiState.latestDinResult?.din,
                                     onOpenAutopilot = { showAutopilot = true }
                                 )
-                                TopTab.SETTINGS -> SettingsScreen(
+                                TopTab.SETTINGS -> OptionsScreen(
                                     prefs = prefs,
+                                    storage = viewModel.repository.storage,
                                     storageUsage = uiState.storageUsage,
-                                    availability = uiState.engineAvailability,
-                                    onToggleDarkTheme = viewModel::toggleDarkTheme,
-                                    onToggleLowRam = viewModel::setLowRamMode,
+                                    tracks = tracks,
+                                    watchedFolders = watchedFolders,
+                                    artistProfiles = artistProfiles,
+                                    onSaveUnifiedOptions = viewModel::saveUnifiedOptions,
+                                    onResetUnifiedDefaults = viewModel::resetUnifiedOptionsToDefaults,
                                     onClearTemp = viewModel::clearTempStorage,
-                                    onSelectThemeId = viewModel::setThemeId,
-                                    onSelectExperienceMode = viewModel::setUiExperienceMode
+                                    onAddWatchedFolder = { uri -> viewModel.addWatchedFolderAndScan(context, uri) },
+                                    onRescanWatchedFolder = viewModel::rescanWatchedFolder,
+                                    onRemoveWatchedFolder = viewModel::removeWatchedFolder,
+                                    onRunHealthScan = viewModel::runLibraryHealthScan,
+                                    onSaveArtistProfile = viewModel::saveArtistProfile,
+                                    onDuplicateArtistProfile = viewModel::duplicateArtistProfile,
+                                    onSetDefaultArtistProfile = viewModel::setDefaultArtistProfile,
+                                    onDeleteArtistProfile = viewModel::deleteArtistProfile,
+                                    onSaveSetupConfig = viewModel::saveSetupConfig,
+                                    onOpenModelManager = { activeModule = ModuleType.MODEL_MANAGER },
+                                    onMessage = viewModel::showMessage
                                 )
                             }
                         }
                     }
 
-                    AudioTransportBar(
-                        playback = playback,
-                        onTogglePause = viewModel::togglePause,
-                        onStop = viewModel::stopPlayback,
-                        onSeek = viewModel::seekPlayback,
-                        onToggleLoop = viewModel::toggleLoopPlayback,
-                        onCycleSpeed = viewModel::cyclePlaybackSpeed,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    val currentPlayerMode = PlayerPresentationMode.fromId(prefs.playerMode)
+                    val isIntegratedInLibrary = currentPlayerMode == PlayerPresentationMode.LIBRARY_INTEGRATED &&
+                        currentTab == TopTab.LIBRARY &&
+                        activeModule == null &&
+                        !showAutopilot
+                    if (!isIntegratedInLibrary) {
+                        UaoUnifiedPlayer(
+                            playback = playback,
+                            mode = currentPlayerMode,
+                            tracks = tracks,
+                            queueTrackIds = uiState.queueTrackIds,
+                            queueCurrentIndex = uiState.queueCurrentIndex,
+                            repeatMode = uiState.repeatMode,
+                            shuffleEnabled = uiState.shuffleEnabled,
+                            volume = prefs.playerVolume,
+                            onTogglePause = viewModel::togglePause,
+                            onStop = viewModel::stopPlayback,
+                            onSeek = viewModel::seekPlayback,
+                            onPrev = viewModel::skipPreviousInQueue,
+                            onNext = viewModel::skipNextInQueue,
+                            onToggleShuffle = viewModel::toggleQueueShuffle,
+                            onCycleRepeat = viewModel::cycleQueueRepeatMode,
+                            onCycleSpeed = viewModel::cyclePlaybackSpeed,
+                            onVolumeChange = viewModel::setPlayerVolume,
+                            onChangeMode = viewModel::setPlayerMode,
+                            onPlayQueueIndex = viewModel::playQueueIndex,
+                            onMoveQueueItem = viewModel::moveQueueItem,
+                            onRemoveFromQueue = viewModel::removeFromQueue,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }

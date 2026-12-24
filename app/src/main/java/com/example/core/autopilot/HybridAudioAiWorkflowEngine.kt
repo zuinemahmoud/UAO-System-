@@ -2,8 +2,12 @@ package com.example.core.autopilot
 
 import android.content.Context
 import com.example.core.ai.AIRouter
+import com.example.core.ai.AiAudioActionBridge
+import com.example.core.ai.AiAudioExecutionResult
 import com.example.core.ai.AiCapability
+import com.example.core.ai.AiStructuredAnalysis
 import com.example.core.ai.LocalLlmRuntimeEngine
+import com.example.core.ai.V10AiRecommendedAction
 import com.example.core.dsp.AudioAnalyzer
 import com.example.core.mastering.V10ChainNode
 import com.example.core.mastering.V10ModularDspChain
@@ -25,7 +29,8 @@ data class HybridDspPlan(
     val compressionRatio: Double = 2.0,
     val compressionThresholdDb: Double = -18.0,
     val reasoningExplanation: String = "",
-    val modelUsed: String = "Deterministic DSP Logic"
+    val modelUsed: String = "Deterministic DSP Logic",
+    val structuredAnalysis: AiStructuredAnalysis? = null
 )
 
 data class HybridWorkflowResult(
@@ -36,7 +41,8 @@ data class HybridWorkflowResult(
     val plan: HybridDspPlan,
     val finalMetrics: AnalysisResult,
     val qaReport: QualityCheckReport,
-    val dinReportSnippet: String
+    val dinReportSnippet: String,
+    val executionResult: AiAudioExecutionResult
 )
 
 object HybridAudioAiWorkflowEngine {
@@ -68,7 +74,12 @@ object HybridAudioAiWorkflowEngine {
             appendLine("Recommend high-pass filter cutoff, shelf EQ adjustments, compression threshold, and limiter ceiling.")
         }
 
-        // Step 3: LLM reasoning (Local GGUF or Active Cloud Provider)
+        // Step 3: Native UAO Smart Intelligence Plan + Optional LLM/External reasoning
+        val smartPlan = com.example.core.intelligence.SmartIntelligenceOrchestrator.evaluateAndPlan(
+            context = context,
+            analysis = analysis,
+            goalPrompt = targetReleaseFormat
+        )
         val adviceResult: Pair<String, String> = if (LocalLlmRuntimeEngine.isModelLoaded()) {
             val localText = LocalLlmRuntimeEngine.generateText(prompt, maxTokens = 64)
             Pair(localText, LocalLlmRuntimeEngine.activeModel.value?.spec?.name ?: "Local GGUF Model")
@@ -86,30 +97,99 @@ object HybridAudioAiWorkflowEngine {
             if (fbRes?.succeeded == true && fbRes.response != null) {
                 Pair(fbRes.response.text, fbRes.response.providerName)
             } else {
-                Pair("Apply high-pass at 32Hz, gentle high shelf +0.5dB at 10kHz, tame dynamic peaks to -1.0 dBTP ceiling.", "Rule-based DSP Autopilot")
+                Pair(smartPlan.explanationSummary, "UAO Smart Intelligence (Hors ligne)")
             }
         }
         val adviceText = adviceResult.first
         val modelName = adviceResult.second
 
-        // Compute initial deterministic parameters
-        val targetLufs = if (targetReleaseFormat.contains("-14")) -14.0 else -16.0
-        val hpCutoff = if (analysis.lufsIntegrated > -12.0) 35.0 else 28.0
-        val compThresh = (analysis.lufsIntegrated - 4.0).coerceIn(-24.0, -12.0)
+        // Extract deterministic/ML parameters from SmartIntelligenceOrchestrator plan + fallback bounds
+        val masterParamsFromPlan = smartPlan.actions
+            .flatMap { it.parameters }
+            .associateBy { it.key }
+        val targetLufs = masterParamsFromPlan["targetLufs"]?.value?.toDouble()
+            ?: if (targetReleaseFormat.contains("-14")) -14.0 else -16.0
+        val ceilingDb = masterParamsFromPlan["ceilingDbtp"]?.value?.toDouble() ?: -1.0
+        val hpCutoff = masterParamsFromPlan["highPassHz"]?.value?.toDouble()
+            ?: if (analysis.lufsIntegrated > -12.0) 35.0 else 28.0
+        val lowShelf = masterParamsFromPlan["lowShelfDb"]?.value?.toDouble()
+            ?: if (analysis.lufsIntegrated < -20.0) 1.0 else 0.0
+        val highShelf = masterParamsFromPlan["airShelfDb"]?.value?.toDouble() ?: 0.5
+        val compRatio = masterParamsFromPlan["compRatio"]?.value?.toDouble() ?: 2.0
+        val compThresh = masterParamsFromPlan["compThresholdDb"]?.value?.toDouble()
+            ?: (analysis.lufsIntegrated - 4.0).coerceIn(-24.0, -12.0)
+
+        val structuredAnalysis = AiAudioActionBridge.buildDeterministicFallbackAnalysis(
+            analysis = analysis,
+            targetReleaseFormat = targetReleaseFormat,
+            providerLabel = modelName
+        )
 
         val plan = HybridDspPlan(
             targetLufs = targetLufs,
-            peakCeilingDb = -1.0,
+            peakCeilingDb = ceilingDb,
             highPassHz = hpCutoff,
-            lowShelfGainDb = if (analysis.lufsIntegrated < -20.0) 1.0 else 0.0,
-            highShelfGainDb = 0.5,
-            compressionRatio = 2.0,
+            lowShelfGainDb = lowShelf,
+            highShelfGainDb = highShelf,
+            compressionRatio = compRatio,
             compressionThresholdDb = compThresh,
             reasoningExplanation = adviceText,
-            modelUsed = modelName
+            modelUsed = modelName,
+            structuredAnalysis = structuredAnalysis
         )
 
         analysis to plan
+    }
+
+    suspend fun previewAction(
+        context: Context,
+        sourceFile: File,
+        action: V10AiRecommendedAction
+    ): File = withContext(Dispatchers.IO) {
+        val tempDir = File(context.cacheDir, "ai_preview_tmp")
+        AiAudioActionBridge.renderPreviewRecommendation(sourceFile, action, tempDir)
+    }
+
+    suspend fun applySingleAction(
+        context: Context,
+        sourceFile: File,
+        initialMetrics: AnalysisResult,
+        action: V10AiRecommendedAction,
+        targetOutputDir: File
+    ): AiAudioExecutionResult = withContext(Dispatchers.IO) {
+        AiAudioActionBridge.executeRecommendations(
+            context = context,
+            sourceFile = sourceFile,
+            actions = listOf(action),
+            outputDir = targetOutputDir,
+            beforeMetricsOverride = initialMetrics
+        )
+    }
+
+    suspend fun applySelectedActions(
+        context: Context,
+        sourceFile: File,
+        initialMetrics: AnalysisResult,
+        actions: List<V10AiRecommendedAction>,
+        targetOutputDir: File
+    ): AiAudioExecutionResult = withContext(Dispatchers.IO) {
+        AiAudioActionBridge.executeRecommendations(
+            context = context,
+            sourceFile = sourceFile,
+            actions = actions,
+            outputDir = targetOutputDir,
+            beforeMetricsOverride = initialMetrics
+        )
+    }
+
+    fun undoExecution(exec: AiAudioExecutionResult): Pair<Boolean, String> {
+        val f = exec.outputFile
+        if (f != null && f.exists()) {
+            val deleted = f.delete()
+            return if (deleted) true to "Traitement annulé : fichier de sortie supprimé."
+            else false to "Impossible de supprimer le fichier de sortie."
+        }
+        return true to "Aucun fichier à annuler."
     }
 
     /**
@@ -173,7 +253,7 @@ object HybridAudioAiWorkflowEngine {
                 tempDir = tempDir
             )
 
-            // Step 6: Post-processing objective QA
+            // Step 6: Post-processing objective QA + Smart ResultValidator
             val finalMetrics = AudioAnalyzer.analyzeWav(
                 wavFile = outputFile,
                 originalFile = outputFile
@@ -185,6 +265,10 @@ object HybridAudioAiWorkflowEngine {
                 expectedChannels = initialMetrics.channels,
                 expectedDurationMs = initialMetrics.durationMs
             )
+            val smartValidation = com.example.core.intelligence.SmartIntelligenceOrchestrator.validateAfterExecution(
+                before = initialMetrics,
+                after = finalMetrics
+            )
 
             // Step 7: DIN Session Logging
             val dinSnippet = buildString {
@@ -195,9 +279,25 @@ object HybridAudioAiWorkflowEngine {
                 appendLine("Initial LUFS: ${String.format("%.2f", initialMetrics.lufsIntegrated)} | Final LUFS: ${String.format("%.2f", finalMetrics.lufsIntegrated)}")
                 appendLine("Initial Peak: ${String.format("%.2f", initialMetrics.truePeakDbtp)} dBTP | Final Peak: ${String.format("%.2f", finalMetrics.truePeakDbtp)} dBTP")
                 appendLine("QA Verification: ${if (qaReport.passed) "PASSED" else "FAILED"}")
+                appendLine(smartValidation.summary)
                 appendLine("Output SHA-256: ${qaReport.outputSha256}")
                 appendLine("================================================")
             }
+
+            val execRes = AiAudioExecutionResult(
+                sessionId = sessionId,
+                sourceFile = sourceFile,
+                sourceSha256Before = sourceShaBefore,
+                outputFile = outputFile,
+                beforeMetrics = initialMetrics,
+                afterMetrics = finalMetrics,
+                comparison = null,
+                qaReport = qaReport,
+                appliedActionIds = listOf("hybrid_master_preset"),
+                skippedUnsupportedIds = emptyList(),
+                succeeded = qaReport.passed,
+                finalReportText = dinSnippet
+            )
 
             HybridWorkflowResult(
                 sessionId = sessionId,
@@ -207,7 +307,8 @@ object HybridAudioAiWorkflowEngine {
                 plan = plan,
                 finalMetrics = finalMetrics,
                 qaReport = qaReport,
-                dinReportSnippet = dinSnippet
+                dinReportSnippet = dinSnippet,
+                executionResult = execRes
             )
         } finally {
             tempDir.deleteRecursively()

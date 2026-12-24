@@ -325,6 +325,12 @@ object MediaDecoder {
         if (OggOpusEncoder.probeOggOpus(sourceFile) != null) {
             return OggOpusEncoder.decodeOggOpusToWav(sourceFile, tempWavFile, isCancelled)
         }
+        if (probeMp3(sourceFile, sourceFile.extension.lowercase(), strictMagic = false) != null) {
+            val decoded = runCatching {
+                Jump3rMp3Decoder.decodeMp3ToWav(sourceFile, tempWavFile, isCancelled)
+            }
+            if (decoded.isSuccess) return decoded.getOrThrow()
+        }
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {

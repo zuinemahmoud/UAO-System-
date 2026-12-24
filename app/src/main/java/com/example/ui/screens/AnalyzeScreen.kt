@@ -52,7 +52,13 @@ fun AnalyzeScreen(
     storage: UaoStorageManager? = null,
     onMessage: (String) -> Unit = {},
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
+    canUndoAiAction: Boolean = false,
+    onUndoAiAction: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val txtExporter = rememberLauncherForActivityResult(
@@ -464,7 +470,13 @@ fun AnalyzeScreen(
                     aiState = aiState,
                     quickPrompts = listOf("Diagnostiquer les mesures", "Que corriger avant master ?"),
                     onAsk = onAskAi,
-                    onClear = onClearAi
+                    onClear = onClearAi,
+                    onUpdateActionParam = onUpdateActionParam,
+                    onPreviewAction = onPreviewAction,
+                    onApplyAction = onApplyAction,
+                    onApplyAllActions = onApplyAllActions,
+                    canUndoAiAction = canUndoAiAction,
+                    onUndoAiAction = onUndoAiAction
                 )
             }
         }

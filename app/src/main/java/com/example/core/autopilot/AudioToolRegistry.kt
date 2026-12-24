@@ -326,17 +326,17 @@ object AudioToolRegistry {
             name = "LiteRT-LM On-Device LLM Runtime",
             version = "not-bundled",
             category = "AI_LOCAL",
-            supportedFormats = listOf("GGUF", "LITERTLM"),
+            supportedFormats = listOf("LITERTLM"),
             estimatedRamMb = 0,
             cpuSpeedClass = "N/A",
             offlineCapable = true,
-            dependencies = listOf("LiteRT-LM AAR + local model < 900 MiB"),
+            dependencies = listOf("LiteRT-LM AAR (.task format)"),
             license = "Apache-2.0 (runtime absent)",
             supportsCancel = false,
             supportsResume = false,
             riskLevel = ToolRiskLevel.HIGH,
             available = false,
-            unavailableReason = "LiteRT-LM runtime is excluded by design; using deterministic offline rules instead."
+            unavailableReason = "LiteRT-LM (.task) runtime non inclus ; UAO utilise llama.cpp (GGUF) et son Intelligence Native."
         ),
         RegisteredAudioTool(
             id = "lookup_acoustid",

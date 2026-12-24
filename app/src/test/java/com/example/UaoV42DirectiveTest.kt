@@ -40,20 +40,17 @@ import kotlin.math.sqrt
 @Config(sdk = [36])
 class UaoV42DirectiveTest {
 
-    // ────────────────────────── P0-1: Deferred LLMs ──────────────────────────
+    // ────────────────────────── P0-1: Adaptive Hardware LLMs ──────────────────────────
 
     @Test
-    fun deferredLlmsAreNonSelectableAndExcludedFromSelectableCatalog() {
-        val deferredIds = listOf("gemma3_1b_q4", "llama32_1b_q4")
-        deferredIds.forEach { id ->
-            val spec = ModelCatalog.entries.firstOrNull { it.id == id }
-            assertNotNull("Catalog should transparently document $id", spec)
-            assertEquals("$id must be DEFERRED", RamCompatibility.DEFERRED, spec!!.compatibility)
-            assertFalse("$id must NOT be selectable", spec.selectable)
-            assertNull("findById must reject non-selectable $id", ModelCatalog.findById(id))
-            assertFalse("selectableEntries must omit $id", ModelCatalog.selectableEntries.any { it.id == id })
-        }
-        assertTrue(ModelCatalog.filterByCategory(ModelCategory.LLM).isEmpty())
+    fun adaptiveHardwareCatalogScalesFrom2GbTo32GbRam() {
+        val models = ModelCatalog.filterByCategory(ModelCategory.LLM)
+        assertTrue("Adaptive catalog should include GGUF LLMs", models.isNotEmpty())
+        val large3b = ModelCatalog.findById("qwen25_3b_q4")!!
+        val prof2Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(2048L, 900L)
+        val prof16Gb = com.example.core.runtime.HardwareAdaptationEngine.profileForSimulatedRam(16384L, 12000L)
+        assertFalse(com.example.core.runtime.HardwareAdaptationEngine.assessModel(large3b, prof2Gb, ModelCatalog.v12Catalog).canLoadSafely)
+        assertTrue(com.example.core.runtime.HardwareAdaptationEngine.assessModel(large3b, prof16Gb, ModelCatalog.v12Catalog).canLoadSafely)
     }
 
     // ────────────────────────── P0-2: ModelOrchestrator Disk & Unload ──────────────────────────

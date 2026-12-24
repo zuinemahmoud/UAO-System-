@@ -23,7 +23,13 @@ data class AudioTrackEntity(
     val importedAt: Long,
     val lastLufs: Double?,
     val lastTruePeakDb: Double?,
-    val lastClippingCount: Long?
+    val lastClippingCount: Long?,
+    val artist: String = "",
+    val album: String = "",
+    val genre: String = "",
+    val isFavorite: Boolean = false,
+    val lastPlayedAt: Long = 0L,
+    val playCount: Int = 0
 )
 
 @Entity(tableName = "operation_reports")
@@ -62,7 +68,8 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val description: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val coverUri: String = ""
 )
 
 @Entity(
@@ -73,7 +80,8 @@ data class PlaylistEntity(
 data class PlaylistTrackCrossRef(
     val playlistId: Long,
     val trackId: Long,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val position: Int = 0
 )
 
 @Entity(
@@ -167,6 +175,15 @@ interface AudioTrackDao {
     @Query("UPDATE audio_tracks SET lastLufs = :lufs, lastTruePeakDb = :truePeak, lastClippingCount = :clips WHERE id = :id")
     suspend fun updateAnalysisSummary(id: Long, lufs: Double, truePeak: Double, clips: Long)
 
+    @Query("UPDATE audio_tracks SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun updateFavorite(id: Long, isFavorite: Boolean)
+
+    @Query("UPDATE audio_tracks SET lastPlayedAt = :playedAt, playCount = playCount + 1 WHERE id = :id")
+    suspend fun recordPlayed(id: Long, playedAt: Long)
+
+    @Query("UPDATE audio_tracks SET artist = :artist, album = :album, genre = :genre WHERE id = :id")
+    suspend fun updateMetadataFields(id: Long, artist: String, album: String, genre: String)
+
     @Query("DELETE FROM audio_tracks WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
@@ -209,14 +226,32 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
 
-    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY addedAt ASC")
+    @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
+    suspend fun getPlaylistById(id: Long): PlaylistEntity?
+
+    @Query("SELECT trackId FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC, addedAt ASC")
     fun observeTrackIds(playlistId: Long): Flow<List<Long>>
+
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC, addedAt ASC")
+    suspend fun getPlaylistRefsOnce(playlistId: Long): List<PlaylistTrackCrossRef>
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun maxPosition(playlistId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(entity: PlaylistEntity): Long
 
+    @Query("UPDATE playlists SET name = :name, description = :description WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, name: String, description: String)
+
+    @Query("UPDATE playlists SET coverUri = :coverUri WHERE id = :playlistId")
+    suspend fun updatePlaylistCover(playlistId: Long, coverUri: String)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addTrackToPlaylist(ref: PlaylistTrackCrossRef)
+
+    @Query("UPDATE playlist_tracks SET position = :position WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun updateTrackPosition(playlistId: Long, trackId: Long, position: Int)
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
@@ -303,7 +338,7 @@ interface V7AuditReportDao {
         FingerprintHistoryEntity::class,
         V7AuditReportEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class UaoDatabase : RoomDatabase() {
@@ -437,6 +472,19 @@ abstract class UaoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `artist` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `album` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `genre` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `isFavorite` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `lastPlayedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `audio_tracks` ADD COLUMN `playCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `playlists` ADD COLUMN `coverUri` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `playlist_tracks` ADD COLUMN `position` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: UaoDatabase? = null
 
@@ -447,7 +495,7 @@ abstract class UaoDatabase : RoomDatabase() {
                     UaoDatabase::class.java,
                     "uao_system_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { INSTANCE = it }
             }
         }

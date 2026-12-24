@@ -105,8 +105,8 @@ class UaoPhases5To9Test {
     @Test
     fun aiProviderRegistryUsageTrackerAndKeyMaskingWork() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertFalse(AiProviderId.GEMINI_FIREBASE.requiresUserKey)
-        assertTrue(AiProviderId.GEMINI_FIREBASE.isLiveAdapter)
+        assertFalse(AiProviderId.UAO_SMART_INTELLIGENCE.requiresUserKey)
+        assertTrue(AiProviderId.UAO_SMART_INTELLIGENCE.isLiveAdapter)
         assertTrue(AiProviderId.OPENAI.requiresUserKey)
         assertTrue(AiProviderId.OPENAI.isLiveAdapter)
 
@@ -115,13 +115,13 @@ class UaoPhases5To9Test {
         assertEquals("sk-••••xyz", SecureKeyVault.maskKey("sk-123456789xyz"))
 
         AiUsageTracker.reset(context)
-        AiUsageTracker.record(context, AiProviderId.GEMINI_FIREBASE.id, 120, 480)
-        AiUsageTracker.record(context, AiProviderId.GEMINI_FIREBASE.id, 80, 220)
+        AiUsageTracker.record(context, AiProviderId.UAO_SMART_INTELLIGENCE.id, 120, 480)
+        AiUsageTracker.record(context, AiProviderId.UAO_SMART_INTELLIGENCE.id, 80, 220)
         val snap = AiUsageTracker.snapshot(context)
         assertEquals(2, snap.requestCount)
         assertEquals(200L, snap.inputChars)
         assertEquals(700L, snap.outputChars)
-        assertEquals(AiProviderId.GEMINI_FIREBASE.id, snap.lastProviderId)
+        assertEquals(AiProviderId.UAO_SMART_INTELLIGENCE.id, snap.lastProviderId)
 
         AiUsageTracker.reset(context)
         assertEquals(0, AiUsageTracker.snapshot(context).requestCount)

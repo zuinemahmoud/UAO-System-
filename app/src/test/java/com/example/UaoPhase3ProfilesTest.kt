@@ -132,7 +132,7 @@ class UaoPhase3ProfilesTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, UaoDatabase::class.java, dbName)
-            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4)
+            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4, UaoDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         try {

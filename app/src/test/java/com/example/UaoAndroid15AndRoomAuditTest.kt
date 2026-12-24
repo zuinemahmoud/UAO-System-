@@ -35,7 +35,7 @@ class UaoAndroid15AndRoomAuditTest {
 
         // 1. Migrate DB through v1..v4
         val db = Room.databaseBuilder(context, UaoDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4)
+            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4, UaoDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 
@@ -75,7 +75,7 @@ class UaoAndroid15AndRoomAuditTest {
         rawSqLite.close()
 
         val upgraded = Room.databaseBuilder(context, UaoDatabase::class.java, v1File.absolutePath)
-            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4)
+            .addMigrations(UaoDatabase.MIGRATION_1_2, UaoDatabase.MIGRATION_2_3, UaoDatabase.MIGRATION_3_4, UaoDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         val helperDb = upgraded.openHelper.writableDatabase

@@ -701,8 +701,8 @@ fun SettingsScreen(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Low-RAM Streaming Mode", style = MaterialTheme.typography.titleSmall)
-                                Text("Uses 1024-frame buffers for Galaxy A05s (4 GB RAM)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Low-RAM / Économie (Streaming 512–1024 frames)", style = MaterialTheme.typography.titleSmall)
+                                Text("Force le traitement séquentiel compact sur les appareils modestes ou en multi-tâches.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(checked = prefs.lowRamMode, onCheckedChange = onToggleLowRam)
                         }
@@ -741,7 +741,7 @@ fun SettingsScreen(
                         EngineRow("Pure-Kotlin Streaming DSP", availability.pureKotlinDsp)
                         EngineRow("Android MediaCodec (Decode / AAC)", availability.androidMediaCodec)
                         EngineRow("RIFF LIST/INFO Metadata Writer", availability.riffMetadataWriter)
-                        EngineRow("Firebase AI Logic (Gemini, opt-in)", availability.firebaseAiLogic)
+                        EngineRow("UAO Smart Intelligence (Hors ligne)", availability.smartIntelligenceNative)
                         EngineRow("FFmpeg / FFprobe Native Binary", availability.ffmpegBundled)
                         EngineRow("Chromaprint / fpcalc Binary", availability.fpcalcBundled)
                         EngineRow("audiowmark CLI Binary", availability.audiowmarkBundled)
@@ -772,10 +772,10 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("PRIVACY & AUDIT DISCLOSURE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(
-                            "• Local-first DSP: all audio processing, analysis, fingerprinting, and watermarking run 100% on-device.\n" +
-                                "• Network access is used by optional features: Gemini text assistance, external fingerprint/metadata lookups, and model downloads. The app must identify the selected service and the data required before each external request.\n" +
+                            "• Local-first DSP & Intelligence: all audio processing, analysis, Smart Intelligence decisions, fingerprinting, and watermarking run 100% on-device.\n" +
+                                "• Network access is strictly optional for user-configured LAN/external AI endpoints, AcoustID/MusicBrainz lookups, and verified asset downloads.\n" +
                                 "• Originals in UAO-DATA/MUSIC/ are never overwritten.\n" +
-                                "• Audio DSP and file rendering are performed locally. The AI text-assistance path sends text or technical context, not audio binaries. External identification and metadata services receive the data required for the requested lookup.",
+                                "• External endpoints (if enabled by the user) only receive text metrics or metadata required for the requested query, never raw audio.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )

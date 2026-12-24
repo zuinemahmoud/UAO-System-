@@ -747,8 +747,8 @@ fun EmptyStatePanel(
 }
 
 /**
- * Reusable opt-in Gemini AI assistant card integrated across all 12 UAO System modules.
- * Sends technical metrics/metadata text only upon explicit user action; never uploads audio binaries.
+ * UAO Smart Intelligence & optional external AI assistant card integrated across UAO System modules.
+ * Executes offline natively via UAO Smart Intelligence; external endpoints are strictly opt-in (metrics text only).
  */
 @Composable
 fun UaoAiAssistantCard(
@@ -759,7 +759,13 @@ fun UaoAiAssistantCard(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
     onSuggestMasterSetup: ((String) -> Unit)? = null,
-    onApplyMasterSuggestion: (() -> Unit)? = null
+    onApplyMasterSuggestion: (() -> Unit)? = null,
+    onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
+    onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
+    canUndoAiAction: Boolean = false,
+    onUndoAiAction: () -> Unit = {}
 ) {
     var question by remember(module.id) { mutableStateOf("") }
     val activeForModule = when (aiState) {
@@ -792,20 +798,32 @@ fun UaoAiAssistantCard(
                     )
                     Column {
                         Text(
-                            text = "Assistant IA · ${module.shortTitle}",
+                            text = "UAO Smart Assistant · ${module.shortTitle}",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Opt-in · métriques texte uniquement (audio jamais envoyé)",
+                            text = "Natif hors ligne · API externe strictement optionnelle",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                if (activeForModule && aiState !is AiUiState.Idle && aiState !is AiUiState.Loading) {
-                    IconButton(onClick = onClear, modifier = Modifier.testTag("ai_clear_${module.id}")) {
-                        Icon(Icons.Default.Close, contentDescription = "Effacer la réponse IA", modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canUndoAiAction) {
+                        TextButton(
+                            onClick = onUndoAiAction,
+                            modifier = Modifier.testTag("ai_undo_${module.id}")
+                        ) {
+                            Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Annuler", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (activeForModule && aiState !is AiUiState.Idle && aiState !is AiUiState.Loading) {
+                        IconButton(onClick = onClear, modifier = Modifier.testTag("ai_clear_${module.id}")) {
+                            Icon(Icons.Default.Close, contentDescription = "Effacer la réponse IA", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -866,7 +884,7 @@ fun UaoAiAssistantCard(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Générer un réglage Mastering V9 (JSON IA)")
+                    Text("Générer un réglage Mastering V9 (Actions IA)")
                 }
             }
 
@@ -910,6 +928,104 @@ fun UaoAiAssistantCard(
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Appliquer ce réglage IA")
+                                    }
+                                }
+                                if (aiState.recommendedActions.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "ACTIONS AUDIO EXÉCUTABLES (${aiState.recommendedActions.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        TextButton(
+                                            onClick = { onApplyAllActions(aiState.recommendedActions) },
+                                            modifier = Modifier.testTag("ai_apply_all_${module.id}")
+                                        ) {
+                                            Text("Tout appliquer")
+                                        }
+                                    }
+                                    aiState.recommendedActions.forEach { act ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        act.targetEngine.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        "${act.category.label} · ${(act.confidence * 100).toInt()}%",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = NominalGreen
+                                                    )
+                                                }
+                                                Text(act.problemIdentified, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                                if (act.explanation.isNotBlank()) {
+                                                    Text(act.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Text("Résultat attendu : ${act.expectedResult}", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+
+                                                act.parameters.forEach { param ->
+                                                    if (param.isBoolean) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(param.label, style = MaterialTheme.typography.bodySmall)
+                                                            Switch(
+                                                                checked = param.boolValue || param.value >= 0.5f,
+                                                                onCheckedChange = { checked ->
+                                                                    onUpdateActionParam(act.id, param.key, null, checked)
+                                                                }
+                                                            )
+                                                        }
+                                                    } else {
+                                                        LabeledSlider(
+                                                            label = param.label,
+                                                            valueText = "${"%.2f".format(param.value)} ${param.unit}".trim(),
+                                                            value = param.value,
+                                                            valueRange = param.minValue..param.maxValue
+                                                        ) { nv ->
+                                                            onUpdateActionParam(act.id, param.key, nv, null)
+                                                        }
+                                                    }
+                                                }
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = { onPreviewAction(act) },
+                                                        modifier = Modifier.weight(1f).testTag("ai_preview_action_${act.id}")
+                                                    ) {
+                                                        Text("Aperçu")
+                                                    }
+                                                    Button(
+                                                        onClick = { onApplyAction(act) },
+                                                        modifier = Modifier.weight(1f).testTag("ai_apply_action_${act.id}")
+                                                    ) {
+                                                        Text("Appliquer")
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -263,8 +263,10 @@ object LocalLlmRuntimeEngine {
 
                 unloadModelInternal()
 
+                val profile = com.example.core.runtime.HardwareAdaptationEngine.detect(context)
+                val adaptiveCfg = com.example.core.runtime.HardwareAdaptationEngine.resolveDspConfig(profile)
                 val mem = ModelOrchestrator.readDeviceMemory(context)
-                val memoryCheck = ModelOrchestrator.canLoadModel(spec, mem.availableRamMb, mem.lowMemory)
+                val memoryCheck = ModelOrchestrator.canLoadModel(spec, mem.availableRamMb, mem.lowMemory, profile.totalRamMb)
                 require(memoryCheck.first) { memoryCheck.second ?: "Insufficient memory for model" }
 
                 val engine = llamaEngine ?: AiChat.getInferenceEngine(context).also { llamaEngine = it }
@@ -276,8 +278,9 @@ object LocalLlmRuntimeEngine {
                     throw initState.exception
                 }
 
+                val targetCtx = if (contextLimit == 1024) adaptiveCfg.defaultLlmContextTokens else contextLimit
                 val effectiveContextLimit = minOf(
-                    contextLimit.coerceIn(512, InferenceEngine.DEFAULT_CONTEXT_SIZE),
+                    targetCtx.coerceIn(512, 8192),
                     metadata.contextLength
                 )
                 engine.loadModel(modelFile.absolutePath, effectiveContextLimit)
@@ -479,15 +482,17 @@ object LocalLlmRuntimeEngine {
                     sourceUrl = "SAF Storage",
                     fileName = targetFile.name,
                     expectedSha256 = sha256,
-                    compatibility = RamCompatibility.DEFERRED,
-                    tasks = "User imported ${meta.architecture} model",
-                    runtimeStatus = "Imported into private storage · SHA-256 calculated; inference runtime unavailable",
+                    compatibility = if (ramInf > 1200) RamCompatibility.CAUTION else RamCompatibility.RECOMMENDED,
+                    tasks = "Modèle ${meta.architecture} importé par l'utilisateur",
+                    runtimeStatus = "Importé hors ligne · SHA-256 vérifié · Prêt pour llama.cpp",
                     selectable = true,
                     version = "1.0",
-                    runtimeName = if (meta.isValidGguf) "No GGUF inference runtime" else "Unrecognized format",
-                    compatibleFormats = "GGUF, LiteRT",
+                    runtimeName = "llama.cpp (GGUF Android)",
+                    compatibleFormats = "GGUF v2/v3",
                     isCustom = true,
-                    sourceType = "SAF_IMPORT"
+                    sourceType = "SAF_IMPORT",
+                    architecture = meta.architecture,
+                    recommendedRamMb = (ramInf * 14) / 10
                 )
 
                 ModelCatalog.registerCustomModel(context, spec)

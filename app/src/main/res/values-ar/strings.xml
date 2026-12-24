@@ -52,5 +52,5 @@
     <string name="model_manager_title">18 · مدير النماذج</string>
     <string name="model_download_button">تنزيل</string>
     <string name="model_delete_button">حذف</string>
-    <string name="model_limit_notice">حد صارم لنماذج LLM: حجم الملف أقل من 900 ميجابايت حصراً. النماذج الأكبر مستبعدة.</string>
+    <string name="model_limit_notice">سياسة التكيف الذكي: يقيّم UAO الذاكرة الفعلية والمعالج وسعة التخزين (من 2 إلى 32+ جيجابايت) دون سقف تعسفي لحجم الملف.</string>
 </resources>

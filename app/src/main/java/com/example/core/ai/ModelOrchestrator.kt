@@ -3,6 +3,9 @@ package com.example.core.ai
 import android.app.ActivityManager
 import android.content.Context
 import android.os.StatFs
+import com.example.core.runtime.HardwareAdaptationEngine
+import com.example.core.runtime.ModelCompatibilityTier
+import com.example.core.runtime.PerformanceMode
 import com.example.core.security.PathSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,16 +43,14 @@ data class DownloadOutcome(
 )
 
 /**
- * Coordinates local AI model lifecycle on memory-constrained devices (Galaxy A05s — 4 GB RAM):
- * - Single-engine lock (Mutex) so two heavy engines never execute concurrently.
- * - Real Android ActivityManager.MemoryInfo check with safety headroom.
- * - On-demand verified HTTP download (strict < 900 MiB LLM cap, StatFs disk check,
- *   cancel support, atomic finalize, SHA-256 verification before install).
+ * Coordinates local AI model lifecycle dynamically across Android devices (2 GB to 32+ GB RAM):
+ * - Single-engine lock (Mutex) to prevent unmanaged peak-RAM spikes during simultaneous heavy loads.
+ * - Real Android ActivityManager.MemoryInfo & StatFs checks via [HardwareAdaptationEngine].
+ * - Zero arbitrary file-size cap (900 MiB cap removed); allows resume/cancel + SHA-256 verification.
  * - Explicit unload/release and delete support.
  */
 object ModelOrchestrator {
 
-    private const val SAFETY_HEADROOM_MB = 350L
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
 
@@ -110,50 +111,52 @@ object ModelOrchestrator {
     }
 
     /**
-     * Strict disk-space check: unknown or zero free space (<= 0 MB) is NEVER treated as sufficient.
+     * Real storage-space check before download/install (unknown/0 MB safely refused).
      */
     fun checkDiskSpaceForInstall(spec: LocalModelSpec, freeMb: Long): Pair<Boolean, String?> {
-        val neededDiskMb = maxOf(spec.sizeMb.toLong() * 2L, spec.tempStorageMb.toLong(), 16L)
+        val neededDiskMb = maxOf(spec.sizeMb.toLong() + 64L, spec.tempStorageMb.toLong(), 16L)
         if (freeMb <= 0L) {
-            return false to "Available storage could not be verified (${freeMb} MB). Installation refused safely."
+            return false to "Espace disque disponible non vérifiable ($freeMb Mo). Installation refusée par sécurité."
         }
         if (freeMb < neededDiskMb) {
-            return false to "Insufficient storage (${freeMb} MB free, need ~${neededDiskMb} MB incl. temp buffer)."
+            return false to "Stockage insuffisant ($freeMb Mo libres, ~${neededDiskMb} Mo requis avec tampon)."
         }
         return true to null
     }
 
-    fun canLoadModel(spec: LocalModelSpec, availableRamMb: Long, lowMemory: Boolean = false): Pair<Boolean, String?> {
+    fun canLoadModel(
+        spec: LocalModelSpec,
+        availableRamMb: Long,
+        lowMemory: Boolean = false,
+        totalRamMb: Long = maxOf(availableRamMb * 2L, 4096L),
+        allowTightOverride: Boolean = true
+    ): Pair<Boolean, String?> {
         if (!ModelCatalog.isSpecSelectable(spec)) {
-            return false to "Model is deferred or excluded by strict < ${ModelCatalog.MAX_LLM_MIB} MiB policy"
+            return false to "Le runtime requis (${spec.runtimeName}) n'est pas disponible pour ${spec.name}."
         }
         if (lowMemory) {
-            return false to "System reports low memory; close other apps before running ${spec.name}"
+            return false to "Le système signale un manque critique de RAM ; libérez de la mémoire avant de charger ${spec.name}."
         }
-        if (availableRamMb > 0L) {
-            val required = spec.ramInferenceEstimateMb.toLong() + SAFETY_HEADROOM_MB
-            if (availableRamMb < required) {
-                return false to "Insufficient free RAM (${availableRamMb} MB free, ~${required} MB recommended incl. safety margin)"
+        val simProfile = HardwareAdaptationEngine.profileForSimulatedRam(
+            totalRamMb = totalRamMb,
+            availableRamMb = availableRamMb.coerceAtLeast(256L),
+            lowMemory = lowMemory
+        )
+        val assessment = HardwareAdaptationEngine.assessModel(spec, simProfile, ModelCatalog.v12Catalog)
+        return when (assessment.tier) {
+            ModelCompatibilityTier.RECOMMENDED -> true to null
+            ModelCompatibilityTier.TIGHT_WARNING -> {
+                if (allowTightOverride) true to assessment.warningMessage
+                else false to assessment.warningMessage
             }
+            ModelCompatibilityTier.INSUFFICIENT_RAM,
+            ModelCompatibilityTier.ABI_INCOMPATIBLE,
+            ModelCompatibilityTier.RUNTIME_MISSING -> false to assessment.warningMessage
         }
-        return true to null
     }
 
-    /**
-     * Refreshes local install status from [modelsDir] without triggering any network access.
-     */
-    fun refreshInstalledStates(modelsDir: File) {
-        ModelCatalog.entries.forEach { spec ->
-            if (!ModelCatalog.isSpecSelectable(spec)) {
-                updateState(spec.id) {
-                    it.copy(
-                        state = ModelInstallState.UNAVAILABLE,
-                        progress = 0f,
-                        message = spec.runtimeStatus
-                    )
-                }
-                return@forEach
-            }
+    fun refreshInstalledStates(modelsDir: File, customModels: List<LocalModelSpec> = emptyList()) {
+        (ModelCatalog.entries + customModels).distinctBy { it.id }.forEach { spec ->
             val file = resolveModelFile(modelsDir, spec)
             if (file.exists() && file.length() > 0L) {
                 val valid = ModelCatalog.validateModelFileForInstall(file, spec.category, spec.expectedSha256)
@@ -165,7 +168,7 @@ object ModelOrchestrator {
                             installedPath = file.absolutePath,
                             verifiedSha256 = valid.actualSha256,
                             fileSizeBytes = valid.actualSizeBytes,
-                            message = "Ready (${valid.actualSizeBytes / 1024} KB verified)"
+                            message = "Prêt (${valid.actualSizeBytes / 1024} Ko vérifiés)"
                         )
                     }
                 } else {
@@ -175,31 +178,30 @@ object ModelOrchestrator {
                             progress = 0f,
                             installedPath = file.absolutePath,
                             fileSizeBytes = file.length(),
-                            message = valid.error ?: "Integrity check failed"
+                            message = valid.error ?: "Échec de vérification SHA-256"
                         )
                     }
                 }
             } else {
                 updateState(spec.id) {
-                    val state = if (spec.downloadUrl.isBlank()) ModelInstallState.UNAVAILABLE else ModelInstallState.AVAILABLE
+                    val state = if (!ModelCatalog.isSpecSelectable(spec) || (spec.downloadUrl.isBlank() && spec.bundledAssetName.isBlank())) {
+                        ModelInstallState.UNAVAILABLE
+                    } else {
+                        ModelInstallState.AVAILABLE
+                    }
                     it.copy(
                         state = state,
                         progress = 0f,
                         installedPath = null,
                         verifiedSha256 = null,
                         fileSizeBytes = 0L,
-                        message = if (spec.downloadUrl.isBlank()) "Deferred — runtime not integrated" else "Not downloaded"
+                        message = if (state == ModelInstallState.UNAVAILABLE) spec.runtimeStatus else "Disponible au téléchargement"
                     )
                 }
             }
         }
     }
 
-    /**
-     * Extracts all offline-bundled model assets (such as `basicpitch.tflite`) into [modelsDir]
-     * if missing or failing SHA-256 verification, using atomic write-then-move.
-     * Never hits network and never alters LLMs (which remain deferred).
-     */
     fun ensureBundledAssetsInstalled(
         context: Context,
         modelsDir: File,
@@ -264,7 +266,7 @@ object ModelOrchestrator {
                     installedPath = targetFile.absolutePath,
                     verifiedSha256 = check.actualSha256,
                     fileSizeBytes = check.actualSizeBytes,
-                    message = "Ready (${check.actualSizeBytes / 1024} KB verified)"
+                    message = "Prêt (${check.actualSizeBytes / 1024} Ko vérifiés)"
                 )
             }
             targetFile
@@ -274,7 +276,7 @@ object ModelOrchestrator {
                 it.copy(
                     state = ModelInstallState.FAILED,
                     progress = 0f,
-                    message = "Failed to extract asset '${spec.bundledAssetName}': ${e.message}"
+                    message = "Impossible d'extraire '${spec.bundledAssetName}' : ${e.message}"
                 )
             }
             null
@@ -286,13 +288,10 @@ object ModelOrchestrator {
         return PathSecurity.resolveSafeChild(modelsDir, safeName)
     }
 
-    /**
-     * Acquires the single-engine mutex so only one AI engine executes at a time on 4 GB RAM.
-     */
     suspend fun <T> withSingleEngine(modelId: String, block: suspend () -> T): T {
         return engineMutex.withLock {
             _activeEngineId.value = modelId
-            updateState(modelId) { it.copy(state = ModelInstallState.RUNNING, message = "Running inference…") }
+            updateState(modelId) { it.copy(state = ModelInstallState.RUNNING, message = "Exécution en cours…") }
             try {
                 block()
             } finally {
@@ -301,9 +300,6 @@ object ModelOrchestrator {
         }
     }
 
-    /**
-     * Actually invokes any registered resource releaser callback before resetting state.
-     */
     fun unloadCurrent(modelId: String? = null) {
         val target = modelId ?: _activeEngineId.value ?: return
         val releaser = resourceReleasers.remove(target)
@@ -315,21 +311,35 @@ object ModelOrchestrator {
         }
         updateState(target) {
             val restored = if (it.installedPath != null) ModelInstallState.INSTALLED else ModelInstallState.AVAILABLE
-            it.copy(state = restored, message = if (releaser != null) "Unloaded (resources released)" else "Unloaded")
+            it.copy(state = restored, message = if (releaser != null) "Déchargé (ressources libérées)" else "Déchargé")
         }
     }
 
     private const val PREFS_ORCH = "uao_v7_model_orchestrator"
     private const val KEY_MAX_MEMORY_MB = "max_memory_limit_mb"
 
-    fun getMaxMemoryLimitMb(context: Context): Int =
-        context.getSharedPreferences(PREFS_ORCH, Context.MODE_PRIVATE)
-            .getInt(KEY_MAX_MEMORY_MB, 1200)
-            .coerceIn(256, 3584)
+    /**
+     * Dynamically scales RAM budget from the device's real memory (2 GB -> 32+ GB) when no
+     * manual user override is saved. Never enforces an arbitrary 3584 MB ceiling.
+     */
+    fun getMaxMemoryLimitMb(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_ORCH, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_MAX_MEMORY_MB)) {
+            return prefs.getInt(KEY_MAX_MEMORY_MB, 1200).coerceAtLeast(256)
+        }
+        val profile = HardwareAdaptationEngine.detect(context)
+        val cfg = HardwareAdaptationEngine.resolveDspConfig(profile, PerformanceMode.AUTO)
+        return cfg.maxModelPeakRamMb.toInt().coerceAtLeast(256)
+    }
 
     fun setMaxMemoryLimitMb(context: Context, limitMb: Int) {
         context.getSharedPreferences(PREFS_ORCH, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_MAX_MEMORY_MB, limitMb.coerceIn(256, 3584)).apply()
+            .edit().putInt(KEY_MAX_MEMORY_MB, limitMb.coerceAtLeast(256)).apply()
+    }
+
+    fun clearManualMemoryLimit(context: Context) {
+        context.getSharedPreferences(PREFS_ORCH, Context.MODE_PRIVATE)
+            .edit().remove(KEY_MAX_MEMORY_MB).apply()
     }
 
     private fun partFileFor(tempDir: File, spec: LocalModelSpec): File =
@@ -358,12 +368,12 @@ object ModelOrchestrator {
         tempDir: File
     ): DownloadOutcome {
         if (!sourceFile.exists() || !sourceFile.isFile) {
-            return DownloadOutcome(false, error = "Imported model file does not exist")
+            return DownloadOutcome(false, error = "Le fichier importé n'existe pas.")
         }
         val validation = ModelCatalog.validateModelFileForInstall(sourceFile, spec.category, spec.expectedSha256)
         if (!validation.valid) {
             updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, message = validation.error) }
-            return DownloadOutcome(false, error = validation.error ?: "Model validation failed")
+            return DownloadOutcome(false, error = validation.error ?: "Validation échouée")
         }
         modelsDir.mkdirs()
         tempDir.mkdirs()
@@ -379,37 +389,34 @@ object ModelOrchestrator {
                     installedPath = target.absolutePath,
                     verifiedSha256 = validation.actualSha256,
                     fileSizeBytes = validation.actualSizeBytes,
-                    message = "Imported & SHA-256 verified (${validation.actualSizeBytes / 1024} KB)"
+                    message = "Importé & SHA-256 vérifié (${validation.actualSizeBytes / 1024} Ko)"
                 )
             }
             DownloadOutcome(true, file = target, sha256 = validation.actualSha256)
         } catch (e: Exception) {
             if (tmp.exists()) tmp.delete()
-            DownloadOutcome(false, error = e.message ?: "Import failed")
+            DownloadOutcome(false, error = e.message ?: "Échec d'importation")
         }
     }
 
     fun testModelRuntime(spec: LocalModelSpec, modelsDir: File): Pair<Boolean, String> {
         val file = resolveModelFile(modelsDir, spec)
         if (!file.exists() || file.length() <= 0L) {
-            return false to "Model file not installed."
+            return false to "Fichier du modèle non installé."
         }
         val check = ModelCatalog.validateModelFileForInstall(file, spec.category, spec.expectedSha256)
-        if (!check.valid) return false to (check.error ?: "Integrity check failed")
+        if (!check.valid) return false to (check.error ?: "Échec d'intégrité")
         return if (spec.id == "basic_pitch_litert") {
-            true to "Basic Pitch LiteRT artifact verified (${check.actualSizeBytes / 1024} KB, SHA-256 OK, ready for LiteRT inference)."
+            true to "Artefact Basic Pitch LiteRT vérifié (${check.actualSizeBytes / 1024} Ko, SHA-256 OK, prêt pour l'inférence)."
         } else {
-            true to "Model file verified on disk (${check.actualSizeBytes / 1024} KB, SHA-256 OK)."
+            true to "Fichier modèle vérifié sur disque (${check.actualSizeBytes / 1024} Ko, SHA-256 OK)."
         }
     }
 
     /**
-     * Downloads a model on demand into [modelsDir], enforcing:
-     * - selectable & LLM < 900 MiB policy
-     * - strict free disk check (0 / unknown refused)
-     * - true HTTP Range pause/resume persisted via `.part` + manifest JSON
-     * - cooperative pause vs cancel
-     * - SHA-256 verification before atomic move
+     * Downloads a model on demand into [modelsDir], enforcing real disk availability,
+     * HTTP Range resume, cooperative pause/cancel, and SHA-256 verification before install.
+     * No artificial file-size limit is applied.
      */
     suspend fun downloadModel(
         spec: LocalModelSpec,
@@ -421,7 +428,7 @@ object ModelOrchestrator {
         freeSpaceMbOverride: Long? = null
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         if (!ModelCatalog.isSpecSelectable(spec)) {
-            val msg = "Model excluded/deferred by policy"
+            val msg = "Runtime indisponible pour ce modèle (${spec.runtimeName})"
             updateState(spec.id) { it.copy(state = ModelInstallState.INCOMPATIBLE, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
@@ -431,7 +438,7 @@ object ModelOrchestrator {
                     spec.downloadUrl.startsWith("http://localhost")
                 ))
         if (spec.downloadUrl.isBlank() || !schemeOk) {
-            val msg = "No verified HTTPS download URL configured for ${spec.name}"
+            val msg = "Aucune URL HTTPS configurée pour ${spec.name}"
             updateState(spec.id) { it.copy(state = ModelInstallState.UNAVAILABLE, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
@@ -439,7 +446,7 @@ object ModelOrchestrator {
         val freeMb = freeSpaceMbOverride ?: availableDiskMb(modelsDir)
         val (diskOk, diskMsg) = checkDiskSpaceForInstall(spec, freeMb)
         if (!diskOk) {
-            val msg = diskMsg ?: "Insufficient storage"
+            val msg = diskMsg ?: "Stockage insuffisant"
             updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
@@ -458,7 +465,7 @@ object ModelOrchestrator {
                     state = ModelInstallState.DOWNLOADING,
                     progress = 0f,
                     fileSizeBytes = existingBytes,
-                    message = if (existingBytes > 0L) "Resuming from ${existingBytes / 1024} KB…" else "Connecting…"
+                    message = if (existingBytes > 0L) "Reprise depuis ${existingBytes / 1024} Ko…" else "Connexion…"
                 )
             }
             conn = (URL(spec.downloadUrl).openConnection() as HttpURLConnection).apply {
@@ -474,16 +481,19 @@ object ModelOrchestrator {
             val code = conn.responseCode
             val resumed = existingBytes > 0L && code == HttpURLConnection.HTTP_PARTIAL
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code downloading ${spec.name}")
+                throw IllegalStateException("HTTP $code lors du téléchargement de ${spec.name}")
             }
             if (!resumed && existingBytes > 0L) {
-                // Server ignored Range header (returned 200 full body) -> restart cleanly
                 existingBytes = 0L
             }
             val serverLen = conn.contentLengthLong
             val totalExpected = if (serverLen > 0L) existingBytes + serverLen else -1L
-            if (spec.category == ModelCategory.LLM && totalExpected >= ModelCatalog.MAX_LLM_BYTES) {
-                throw IllegalStateException("Server file exceeds strict ${ModelCatalog.MAX_LLM_MIB} MiB LLM cap")
+            if (totalExpected > 0L && freeSpaceMbOverride == null) {
+                val expectedMb = totalExpected / (1024L * 1024L)
+                val currentFree = availableDiskMb(modelsDir)
+                if (currentFree > 0L && expectedMb + 32L > currentFree) {
+                    throw IllegalStateException("Espace disque insuffisant pour la taille réelle du serveur (${expectedMb} Mo vs ${currentFree} Mo libres)")
+                }
             }
 
             conn.inputStream.use { input ->
@@ -510,7 +520,7 @@ object ModelOrchestrator {
                                     state = ModelInstallState.PAUSED,
                                     progress = prog,
                                     fileSizeBytes = downloaded,
-                                    message = "Paused at ${downloaded / 1024} KB (resumable)"
+                                    message = "En pause à ${downloaded / 1024} Ko (reprise possible)"
                                 )
                             }
                             return@withContext DownloadOutcome(false, error = "Paused")
@@ -518,9 +528,6 @@ object ModelOrchestrator {
                         val n = input.read(buf)
                         if (n <= 0) break
                         downloaded += n
-                        if (spec.category == ModelCategory.LLM && downloaded >= ModelCatalog.MAX_LLM_BYTES) {
-                            throw IllegalStateException("Stream exceeded strict ${ModelCatalog.MAX_LLM_MIB} MiB LLM cap")
-                        }
                         out.write(buf, 0, n)
                         val prog = if (totalExpected > 0L) (downloaded.toFloat() / totalExpected.toFloat()).coerceIn(0f, 0.99f) else 0f
                         updateState(spec.id) {
@@ -528,7 +535,7 @@ object ModelOrchestrator {
                                 state = ModelInstallState.DOWNLOADING,
                                 progress = prog,
                                 fileSizeBytes = downloaded,
-                                message = "Downloading ${downloaded / 1024} KB…"
+                                message = "Téléchargement ${downloaded / 1024} Ko…"
                             )
                         }
                     }
@@ -536,10 +543,10 @@ object ModelOrchestrator {
                 }
             }
 
-            updateState(spec.id) { it.copy(state = ModelInstallState.DOWNLOADED, progress = 0.99f, message = "Verifying SHA-256…") }
+            updateState(spec.id) { it.copy(state = ModelInstallState.DOWNLOADED, progress = 0.99f, message = "Vérification SHA-256…") }
             val validation = ModelCatalog.validateModelFileForInstall(tmpFile, spec.category, spec.expectedSha256)
             if (!validation.valid) {
-                throw IllegalStateException(validation.error ?: "Model verification failed")
+                throw IllegalStateException(validation.error ?: "Échec de vérification du modèle")
             }
 
             PathSecurity.atomicCommit(tmpFile, targetFile, modelsDir.parentFile ?: modelsDir)
@@ -551,17 +558,17 @@ object ModelOrchestrator {
                     installedPath = targetFile.absolutePath,
                     verifiedSha256 = validation.actualSha256,
                     fileSizeBytes = validation.actualSizeBytes,
-                    message = "Installed & SHA-256 verified"
+                    message = "Installé & vérifié (${validation.actualSizeBytes / 1024} Ko)"
                 )
             }
             DownloadOutcome(true, file = targetFile, sha256 = validation.actualSha256)
         } catch (e: InterruptedException) {
             if (tmpFile.exists()) tmpFile.delete()
             if (manifestFile.exists()) manifestFile.delete()
-            updateState(spec.id) { it.copy(state = ModelInstallState.AVAILABLE, progress = 0f, message = "Cancelled") }
+            updateState(spec.id) { it.copy(state = ModelInstallState.AVAILABLE, progress = 0f, message = "Annulé") }
             DownloadOutcome(false, error = "Cancelled")
         } catch (e: Exception) {
-            val msg = e.message ?: "Download failed"
+            val msg = e.message ?: "Échec du téléchargement"
             if (tmpFile.exists()) tmpFile.delete()
             if (manifestFile.exists()) manifestFile.delete()
             updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, progress = 0f, message = msg) }
@@ -571,7 +578,6 @@ object ModelOrchestrator {
         }
     }
 
-    /** Deletes an installed model cleanly and resets its state. */
     fun deleteModel(spec: LocalModelSpec, modelsDir: File): Boolean {
         val file = resolveModelFile(modelsDir, spec)
         val ok = !file.exists() || file.delete()
@@ -579,12 +585,12 @@ object ModelOrchestrator {
             unloadCurrent(spec.id)
             updateState(spec.id) {
                 it.copy(
-                    state = if (spec.downloadUrl.isBlank()) ModelInstallState.UNAVAILABLE else ModelInstallState.AVAILABLE,
+                    state = if (spec.downloadUrl.isBlank() && spec.bundledAssetName.isBlank()) ModelInstallState.UNAVAILABLE else ModelInstallState.AVAILABLE,
                     progress = 0f,
                     installedPath = null,
                     verifiedSha256 = null,
                     fileSizeBytes = 0L,
-                    message = "Deleted"
+                    message = "Supprimé"
                 )
             }
         }

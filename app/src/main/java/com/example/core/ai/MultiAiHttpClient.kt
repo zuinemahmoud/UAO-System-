@@ -86,51 +86,6 @@ object MultiAiHttpClient {
             )
         }
 
-        if (provider.type == AiProviderType.GEMINI_FIREBASE) {
-            val start = System.currentTimeMillis()
-            val text = try {
-                UaoAiService.streamAdvice("$systemPrompt\n\n$userPrompt") {}
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                val message = "Firebase AI Logic request failed (${e.javaClass.simpleName})."
-                AIProviderManager.recordUsageAndStatus(
-                    context = context,
-                    providerId = provider.id,
-                    inputChars = userPrompt.length,
-                    outputChars = 0,
-                    latencyMs = latency,
-                    success = false,
-                    errorSummary = message
-                )
-                throw AiProviderCallException(
-                    providerId = provider.id,
-                    failureKind = AiFailureKind.NETWORK_ERROR,
-                    isRetryable = true,
-                    message = message
-                )
-            }
-            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            AIProviderManager.recordUsageAndStatus(
-                context = context,
-                providerId = provider.id,
-                inputChars = userPrompt.length,
-                outputChars = text.length,
-                latencyMs = latency,
-                success = text.isNotBlank(),
-                errorSummary = if (text.isBlank()) "Firebase AI Logic returned an empty response" else null
-            )
-            return@withContext AiCompletionResponse(
-                providerId = provider.id,
-                providerName = provider.displayName,
-                modelUsed = provider.modelName,
-                text = text,
-                latencyMs = latency,
-                statusCode = 0
-            )
-        }
-
         val url = provider.endpointUrl.trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw AiProviderCallException(
@@ -212,81 +167,6 @@ object MultiAiHttpClient {
         provider: AiProviderProfile,
         baseClient: OkHttpClient = sharedClient
     ): AiConnectionTestResult {
-        if (provider.type == AiProviderType.GEMINI_FIREBASE) {
-            val startedAt = System.currentTimeMillis()
-            val probePrompt = "UAO ping. Reply with OK."
-            return try {
-                val response = UaoAiService.probeModel(
-                    modelName = provider.modelName,
-                    prompt = probePrompt
-                )
-                val latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-                val success = response.isNotBlank()
-                val diagnostic = if (success) {
-                    "Firebase AI Logic returned a response in ${latencyMs}ms; HTTP status is unavailable from the SDK"
-                } else {
-                    "Firebase AI Logic returned an empty response"
-                }
-                AIProviderManager.recordUsageAndStatus(
-                    context = context,
-                    providerId = provider.id,
-                    inputChars = probePrompt.length,
-                    outputChars = response.length,
-                    latencyMs = latencyMs,
-                    success = success,
-                    errorSummary = if (success) null else diagnostic
-                )
-                AIProviderManager.recordVerificationResult(
-                    context = context,
-                    providerId = provider.id,
-                    success = success,
-                    latencyMs = latencyMs,
-                    reportedModel = provider.modelName,
-                    errorMessage = if (success) null else diagnostic
-                )
-                AiConnectionTestResult(
-                    providerId = provider.id,
-                    ok = success,
-                    statusCode = 0,
-                    latencyMs = latencyMs,
-                    modelReported = provider.modelName,
-                    failureKind = if (success) AiFailureKind.NONE else AiFailureKind.SERVER_ERROR,
-                    diagnosticMessage = diagnostic
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-                val diagnostic = "Firebase AI Logic request failed (${e.javaClass.simpleName})"
-                AIProviderManager.recordUsageAndStatus(
-                    context = context,
-                    providerId = provider.id,
-                    inputChars = probePrompt.length,
-                    outputChars = 0,
-                    latencyMs = latencyMs,
-                    success = false,
-                    errorSummary = diagnostic
-                )
-                AIProviderManager.recordVerificationResult(
-                    context = context,
-                    providerId = provider.id,
-                    success = false,
-                    latencyMs = latencyMs,
-                    reportedModel = provider.modelName,
-                    errorMessage = diagnostic
-                )
-                AiConnectionTestResult(
-                    providerId = provider.id,
-                    ok = false,
-                    statusCode = 0,
-                    latencyMs = latencyMs,
-                    modelReported = provider.modelName,
-                    failureKind = AiFailureKind.NETWORK_ERROR,
-                    diagnosticMessage = diagnostic
-                )
-            }
-        }
-
         return try {
             val res = completeText(
                 context = context,
@@ -312,11 +192,7 @@ object MultiAiHttpClient {
                 modelReported = res.modelUsed,
                 failureKind = if (success) AiFailureKind.NONE else AiFailureKind.SERVER_ERROR,
                 diagnosticMessage = if (success) {
-                    if (res.statusCode == 0) {
-                        "Connected via Firebase AI Logic in ${res.latencyMs}ms · model=${res.modelUsed} · response received; HTTP status unavailable from SDK"
-                    } else {
-                        "Connected (HTTP ${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · response received"
-                    }
+                    "Connected (HTTP ${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · response received"
                 } else "Empty response from provider"
             )
         } catch (e: AiProviderCallException) {
@@ -347,34 +223,8 @@ object MultiAiHttpClient {
         systemPrompt: String,
         userPrompt: String
     ): Request {
-        val resolvedUrl = if (provider.type == AiProviderType.GEMINI_DIRECT_API) {
-            url.replace("{model}", provider.modelName.trim())
-        } else url
-        val builder = Request.Builder().url(resolvedUrl)
+        val builder = Request.Builder().url(url)
         return when (provider.type) {
-            AiProviderType.GEMINI_DIRECT_API -> {
-                val payload = JSONObject().apply {
-                    if (systemPrompt.isNotBlank()) {
-                        put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-                    }
-                    put(
-                        "contents",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("role", "user")
-                                .put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
-                        )
-                    )
-                    put(
-                        "generationConfig",
-                        JSONObject()
-                            .put("temperature", provider.temperature.toDouble())
-                            .put("maxOutputTokens", provider.maxTokens)
-                    )
-                }
-                if (apiKey.isNotBlank()) builder.header("x-goog-api-key", apiKey)
-                builder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-            }
             AiProviderType.ANTHROPIC -> {
                 val payload = JSONObject().apply {
                     put("model", provider.modelName)
@@ -421,17 +271,6 @@ object MultiAiHttpClient {
             root.optString("model", fallbackModel).ifBlank { fallbackModel }
         }
         val text = when (type) {
-            AiProviderType.GEMINI_DIRECT_API -> {
-                val candidates = root.optJSONArray("candidates")
-                val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0) {
-                    buildString {
-                        for (i in 0 until parts.length()) {
-                            append(parts.optJSONObject(i)?.optString("text").orEmpty())
-                        }
-                    }
-                } else ""
-            }
             AiProviderType.ANTHROPIC -> {
                 val content = root.optJSONArray("content")
                 if (content != null && content.length() > 0) {

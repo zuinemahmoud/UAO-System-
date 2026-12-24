@@ -132,9 +132,18 @@ class UaoRepository(
         sourceUri: String,
         category: String,
         isProcessed: Boolean,
-        parentId: Long?
+        parentId: Long?,
+        artistOverride: String? = null,
+        albumOverride: String? = null,
+        genreOverride: String? = null
     ): AudioTrackItem {
         val info = MediaDecoder.probe(file)
+        val wavMeta = if (WavCodec.isWavFile(file)) {
+            runCatching { WavCodec.readHeader(file).metadata }.getOrDefault(emptyMap())
+        } else emptyMap()
+        val resolvedArtist = artistOverride ?: info.artist.ifBlank { wavMeta["artist"].orEmpty() }
+        val resolvedAlbum = albumOverride ?: info.album.ifBlank { wavMeta["album"].orEmpty() }
+        val resolvedGenre = genreOverride ?: info.genre.ifBlank { wavMeta["genre"].orEmpty() }
         val hash = PathSecurity.sha256(file)
         val entity = AudioTrackEntity(
             displayName = displayName,
@@ -154,7 +163,13 @@ class UaoRepository(
             importedAt = System.currentTimeMillis(),
             lastLufs = null,
             lastTruePeakDb = null,
-            lastClippingCount = null
+            lastClippingCount = null,
+            artist = resolvedArtist,
+            album = resolvedAlbum,
+            genre = resolvedGenre,
+            isFavorite = false,
+            lastPlayedAt = 0L,
+            playCount = 0
         )
         val id = db.audioTrackDao().insert(entity)
         return entity.copy(id = id).toDomain()
@@ -878,16 +893,242 @@ class UaoRepository(
         db.reportDao().deleteById(id)
     }
 
-    suspend fun createPlaylist(name: String, description: String = ""): Long = withContext(Dispatchers.IO) {
-        db.playlistDao().insertPlaylist(PlaylistEntity(name = name.trim().ifBlank { "Playlist" }, description = description.trim()))
+    suspend fun toggleTrackFavorite(trackId: Long, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        if (trackId > 0L) db.audioTrackDao().updateFavorite(trackId, isFavorite)
+    }
+
+    suspend fun recordTrackPlayed(trackId: Long) = withContext(Dispatchers.IO) {
+        if (trackId > 0L) db.audioTrackDao().recordPlayed(trackId, System.currentTimeMillis())
+    }
+
+    suspend fun updateTrackMetadataFields(trackId: Long, artist: String, album: String, genre: String) =
+        withContext(Dispatchers.IO) {
+            if (trackId > 0L) {
+                db.audioTrackDao().updateMetadataFields(trackId, artist.trim(), album.trim(), genre.trim())
+            }
+        }
+
+    suspend fun createPlaylist(name: String, description: String = "", coverUri: String = ""): Long =
+        withContext(Dispatchers.IO) {
+            db.playlistDao().insertPlaylist(
+                PlaylistEntity(
+                    name = name.trim().ifBlank { "Playlist" },
+                    description = description.trim(),
+                    coverUri = coverUri
+                )
+            )
+        }
+
+    suspend fun renamePlaylist(playlistId: Long, name: String, description: String = "") =
+        withContext(Dispatchers.IO) {
+            val clean = name.trim().ifBlank { "Playlist" }
+            db.playlistDao().renamePlaylist(playlistId, clean, description.trim())
+        }
+
+    suspend fun updatePlaylistCover(playlistId: Long, coverUri: String) = withContext(Dispatchers.IO) {
+        db.playlistDao().updatePlaylistCover(playlistId, coverUri)
+    }
+
+    suspend fun duplicatePlaylist(playlistId: Long, newName: String? = null): Long = withContext(Dispatchers.IO) {
+        val original = db.playlistDao().getPlaylistById(playlistId)
+        val copyName = (newName?.trim().takeIf { !it.isNullOrBlank() }
+            ?: "${original?.name ?: "Playlist"} (Copie)")
+        val newId = db.playlistDao().insertPlaylist(
+            PlaylistEntity(
+                name = copyName,
+                description = original?.description.orEmpty(),
+                coverUri = original?.coverUri.orEmpty()
+            )
+        )
+        val refs = db.playlistDao().getPlaylistRefsOnce(playlistId)
+        refs.forEachIndexed { idx, ref ->
+            db.playlistDao().addTrackToPlaylist(
+                PlaylistTrackCrossRef(
+                    playlistId = newId,
+                    trackId = ref.trackId,
+                    position = idx
+                )
+            )
+        }
+        newId
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long) = withContext(Dispatchers.IO) {
-        db.playlistDao().addTrackToPlaylist(PlaylistTrackCrossRef(playlistId, trackId))
+        val nextPos = db.playlistDao().maxPosition(playlistId) + 1
+        db.playlistDao().addTrackToPlaylist(
+            PlaylistTrackCrossRef(playlistId = playlistId, trackId = trackId, position = nextPos)
+        )
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) = withContext(Dispatchers.IO) {
         db.playlistDao().removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun movePlaylistTrack(playlistId: Long, fromIndex: Int, toIndex: Int) = withContext(Dispatchers.IO) {
+        val refs = db.playlistDao().getPlaylistRefsOnce(playlistId).toMutableList()
+        if (fromIndex !in refs.indices || toIndex !in refs.indices || fromIndex == toIndex) return@withContext
+        val moved = refs.removeAt(fromIndex)
+        refs.add(toIndex, moved)
+        refs.forEachIndexed { idx, ref ->
+            db.playlistDao().updateTrackPosition(playlistId, ref.trackId, idx)
+        }
+    }
+
+    suspend fun getPlaylistTracksOnce(playlistId: Long): List<AudioTrackItem> = withContext(Dispatchers.IO) {
+        val refs = db.playlistDao().getPlaylistRefsOnce(playlistId)
+        refs.mapNotNull { ref -> db.audioTrackDao().getById(ref.trackId)?.toDomain() }
+    }
+
+    suspend fun createPlaylistFromAlbum(albumName: String, trackIds: List<Long>): Long = withContext(Dispatchers.IO) {
+        val newId = createPlaylist(
+            name = albumName.trim().ifBlank { "Album Playlist" },
+            description = "Créée depuis l'album $albumName"
+        )
+        trackIds.distinct().forEachIndexed { idx, tid ->
+            db.playlistDao().addTrackToPlaylist(
+                PlaylistTrackCrossRef(playlistId = newId, trackId = tid, position = idx)
+            )
+        }
+        newId
+    }
+
+    data class PlaylistAlbumExportPreview(
+        val playlistName: String,
+        val trackCount: Int,
+        val totalBytes: Long,
+        val targetDirectory: String,
+        val plannedFileNames: List<String>
+    )
+
+    suspend fun previewPlaylistAsAlbum(
+        playlistId: Long,
+        albumName: String
+    ): PlaylistAlbumExportPreview = withContext(Dispatchers.IO) {
+        val playlist = db.playlistDao().getPlaylistById(playlistId)
+        val tracks = getPlaylistTracksOnce(playlistId)
+        val safeAlbum = PathSecurity.sanitizeFileName(albumName.ifBlank { playlist?.name ?: "Album" }, "Album")
+        val targetDir = File(File(storage.outputDir, "Albums"), safeAlbum)
+        val planned = tracks.mapIndexed { idx, t ->
+            val num = (idx + 1).toString().padStart(2, '0')
+            val stem = PathSecurity.sanitizeBaseName(t.displayName)
+            val ext = File(t.filePath).extension.ifBlank { t.format.lowercase() }.ifBlank { "wav" }
+            "${num}_${stem}.$ext"
+        }
+        PlaylistAlbumExportPreview(
+            playlistName = playlist?.name ?: "Playlist",
+            trackCount = tracks.size,
+            totalBytes = tracks.sumOf { it.sizeBytes },
+            targetDirectory = targetDir.absolutePath,
+            plannedFileNames = planned
+        )
+    }
+
+    /**
+     * Non-destructive export of a Playlist into UAO-DATA/OUTPUT/Albums/<SafeAlbumName>/.
+     * Original audio files are strictly preserved untouched.
+     */
+    suspend fun exportPlaylistAsAlbum(
+        playlistId: Long,
+        albumName: String,
+        artistName: String = "",
+        coverPathOrUri: String = ""
+    ): Pair<List<AudioTrackItem>, File> = withContext(Dispatchers.IO) {
+        val playlist = db.playlistDao().getPlaylistById(playlistId)
+        val sourceTracks = getPlaylistTracksOnce(playlistId)
+        require(sourceTracks.isNotEmpty()) { "La playlist est vide." }
+
+        val resolvedAlbum = albumName.trim().ifBlank { playlist?.name ?: "UAO Album" }
+        val safeAlbumDirName = PathSecurity.sanitizeFileName(resolvedAlbum, "UAO_Album")
+        val albumsRoot = PathSecurity.resolveSafeChild(storage.outputDir, "Albums").apply { mkdirs() }
+        val albumDir = PathSecurity.resolveSafeChild(albumsRoot, safeAlbumDirName).apply { mkdirs() }
+
+        val exportedItems = mutableListOf<AudioTrackItem>()
+        sourceTracks.forEachIndexed { idx, track ->
+            val src = File(track.filePath)
+            if (!src.exists()) return@forEachIndexed
+            val trackNum = (idx + 1).toString().padStart(2, '0')
+            val stem = PathSecurity.sanitizeBaseName(track.displayName)
+            val ext = src.extension.ifBlank { "wav" }.lowercase()
+            val targetFile = PathSecurity.uniqueNonOverwritingFile(albumDir, "${trackNum}_${stem}.$ext")
+            val tempFile = storage.createTempFile("album_exp_${trackNum}", ext)
+            val resolvedArtist = artistName.trim().ifBlank { track.artist }
+            try {
+                if (WavCodec.isWavFile(src)) {
+                    val existing = readExistingMetadata(track)
+                    val draft = existing.copy(
+                        title = existing.title.ifBlank { stem },
+                        artist = resolvedArtist,
+                        album = resolvedAlbum,
+                        trackNumber = (idx + 1).toString()
+                    )
+                    MetadataEditor.writeWavMetadataCopy(src, tempFile, draft)
+                } else {
+                    src.inputStream().buffered(32 * 1024).use { inp ->
+                        tempFile.outputStream().buffered(32 * 1024).use { out ->
+                            inp.copyTo(out, 32 * 1024)
+                            out.flush()
+                        }
+                    }
+                }
+                PathSecurity.atomicCreateNew(tempFile, targetFile, storage.dataRoot)
+                val item = indexLocalFile(
+                    file = targetFile,
+                    displayName = targetFile.name,
+                    sourceUri = "",
+                    category = "OUTPUT",
+                    isProcessed = true,
+                    parentId = track.id,
+                    artistOverride = resolvedArtist,
+                    albumOverride = resolvedAlbum,
+                    genreOverride = track.genre
+                )
+                exportedItems.add(item)
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
+            }
+        }
+
+        if (coverPathOrUri.isNotBlank()) {
+            val coverTemp = storage.createTempFile("album_cover", "png")
+            val coverTarget = PathSecurity.uniqueNonOverwritingFile(albumDir, "cover.png")
+            try {
+                val srcCoverFile = File(coverPathOrUri)
+                if (srcCoverFile.exists() && srcCoverFile.isFile) {
+                    srcCoverFile.copyTo(coverTemp, overwrite = true)
+                    PathSecurity.atomicCreateNew(coverTemp, coverTarget, storage.dataRoot)
+                } else {
+                    val uri = Uri.parse(coverPathOrUri)
+                    storage.appContext.contentResolver.openInputStream(uri)?.use { inp ->
+                        coverTemp.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    if (coverTemp.exists() && coverTemp.length() > 0L) {
+                        PathSecurity.atomicCreateNew(coverTemp, coverTarget, storage.dataRoot)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (coverTemp.exists()) coverTemp.delete()
+            }
+        }
+
+        persistReport(
+            module = ModuleType.EXPORT,
+            inputName = playlist?.name ?: resolvedAlbum,
+            inputPath = "",
+            outputName = albumDir.name,
+            outputPath = albumDir.absolutePath,
+            status = "SUCCESS",
+            summary = "Album \"$resolvedAlbum\" exporté (${exportedItems.size} piste(s), originaux préservés).",
+            paramsJson = JSONObject().apply {
+                put("mode", "PLAYLIST_TO_ALBUM")
+                put("album", resolvedAlbum)
+                put("artist", artistName.trim())
+                put("trackCount", exportedItems.size)
+            },
+            before = null,
+            after = null
+        )
+        exportedItems to albumDir
     }
 
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
@@ -1093,7 +1334,9 @@ class UaoRepository(
         channels = channels, durationMs = durationMs, sizeBytes = sizeBytes, sha256 = sha256,
         folderCategory = folderCategory, isProcessed = isProcessed, parentTrackId = parentTrackId,
         importedAt = importedAt, lastLufs = lastLufs, lastTruePeakDb = lastTruePeakDb,
-        lastClippingCount = lastClippingCount
+        lastClippingCount = lastClippingCount,
+        artist = artist, album = album, genre = genre,
+        isFavorite = isFavorite, lastPlayedAt = lastPlayedAt, playCount = playCount
     )
 
     private fun ArtistProfileEntity.toDomain() = ArtistProfile(

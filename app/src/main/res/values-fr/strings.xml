@@ -52,5 +52,5 @@
     <string name="model_manager_title">18 · Modèles IA</string>
     <string name="model_download_button">Télécharger</string>
     <string name="model_delete_button">Supprimer</string>
-    <string name="model_limit_notice">Limite stricte LLM : taille du fichier strictement &lt; 900 Mio. Les modèles trop lourds sont exclus.</string>
+    <string name="model_limit_notice">Adaptation matérielle dynamique : UAO évalue la RAM libre, l\'ABI et le stockage réels (2 Go à 32+ Go) sans plafond arbitraire.</string>
 </resources>

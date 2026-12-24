@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,23 +17,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.library.QuickActionsCenter
+import com.example.core.library.WorkspaceTarget
 import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.LibrarySort
+import com.example.core.models.LibraryViewMode
 import com.example.core.models.ModuleType
 import com.example.core.models.QuickTagPreviewItem
 import com.example.core.models.SyntheticSignalType
+import com.example.data.UaoRepository
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.UaoUiState
 import com.example.ui.components.*
-import com.example.ui.dialogs.AiCenterDialog
-import com.example.ui.dialogs.ExtensionCenterDialog
-import com.example.ui.dialogs.HybridWorkflowDialog
-import com.example.ui.dialogs.ModelLibraryDialog
-import com.example.ui.dialogs.SystemSetupDialog
 import com.example.ui.dialogs.VlcPlayerDialog
 import com.example.ui.theme.NominalGreen
 
@@ -75,26 +76,35 @@ fun LibraryScreen(
     onDeleteArtistProfile: (Long) -> Unit = {},
     onLoadQuickTagPreview: suspend (List<AudioTrackItem>, ArtistProfile, Boolean) -> List<QuickTagPreviewItem> = { _, _, _ -> emptyList() },
     onApplyQuickTag: (List<AudioTrackItem>, ArtistProfile, Boolean) -> Unit = { _, _, _ -> },
-    onSaveSetupConfig: (String, String, String, String, String, String, String, Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> }
+    onSaveSetupConfig: (String, String, String, String, String, String, String, Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onSetViewMode: (LibraryViewMode) -> Unit = {},
+    onToggleFavorite: (AudioTrackItem) -> Unit = {},
+    onRenamePlaylist: (Long, String, String) -> Unit = { _, _, _ -> },
+    onDuplicatePlaylist: (Long) -> Unit = {},
+    onUpdatePlaylistCover: (Long, String) -> Unit = { _, _ -> },
+    onRemoveTrackFromPlaylist: (Long, Long) -> Unit = { _, _ -> },
+    onMovePlaylistTrack: (Long, Int, Int) -> Unit = { _, _, _ -> },
+    onCreatePlaylistFromAlbum: (String, List<AudioTrackItem>) -> Unit = { _, _ -> },
+    onPreviewPlaylistAsAlbum: suspend (Long, String) -> UaoRepository.PlaylistAlbumExportPreview? = { _, _ -> null },
+    onExportPlaylistAsAlbum: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
+    onOpenOptions: () -> Unit = {},
+    integratedPlayerSlot: (@Composable () -> Unit)? = null
 ) {
+    val context = LocalContext.current
     var showSyntheticDialog by remember { mutableStateOf(false) }
     var showPlaylistsDialog by remember { mutableStateOf(false) }
     var showFoldersDialog by remember { mutableStateOf(false) }
     var showProfilesDialog by remember { mutableStateOf(false) }
-    var showSetupDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var showV9PlayerDialog by remember { mutableStateOf(false) }
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
-    var showV10Studio by remember { mutableStateOf(false) }
-    var showV11Studio by remember { mutableStateOf(false) }
-    var showAiCenter by remember { mutableStateOf(false) }
-    var showModelLibrary by remember { mutableStateOf(false) }
-    var showExtensionCenter by remember { mutableStateOf(false) }
-    var showSystemSetup by remember { mutableStateOf(false) }
     var showVlcPlayer by remember { mutableStateOf(false) }
-    var showHybridWorkflow by remember { mutableStateOf(false) }
+
+    val libraryQuickActions = remember(tracks.size, uiState.selectedTrackId) {
+        QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.LIBRARY)
+    }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -105,9 +115,7 @@ fun LibraryScreen(
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
-        if (treeUri != null) {
-            onAddWatchedFolder(treeUri)
-        }
+        if (treeUri != null) onAddWatchedFolder(treeUri)
     }
 
     val filtered = remember(
@@ -117,13 +125,18 @@ fun LibraryScreen(
         uiState.folderFilter,
         uiState.sortMode,
         uiState.activePlaylistId,
-        uiState.activePlaylistTrackIds
+        uiState.activePlaylistTrackIds,
+        uiState.libraryViewMode
     ) {
         val base = tracks.filter { t ->
-            val plOk = uiState.activePlaylistId == null || t.id in uiState.activePlaylistTrackIds
+            val plOk = uiState.libraryViewMode == LibraryViewMode.PLAYLISTS ||
+                uiState.activePlaylistId == null ||
+                t.id in uiState.activePlaylistTrackIds
             val qOk = uiState.searchQuery.isBlank() ||
                 t.displayName.contains(uiState.searchQuery, ignoreCase = true) ||
-                t.format.contains(uiState.searchQuery, ignoreCase = true)
+                t.format.contains(uiState.searchQuery, ignoreCase = true) ||
+                t.artist.contains(uiState.searchQuery, ignoreCase = true) ||
+                t.album.contains(uiState.searchQuery, ignoreCase = true)
             val folderOk = when (uiState.folderFilter) {
                 "ALL" -> true
                 else -> t.folderCategory.equals(uiState.folderFilter, ignoreCase = true)
@@ -134,21 +147,40 @@ fun LibraryScreen(
                 "MUSIC" -> !t.isProcessed
                 else -> t.format.equals(uiState.formatFilter, ignoreCase = true)
             }
-            plOk && qOk && folderOk && fOk
+            val modeOk = when (uiState.libraryViewMode) {
+                LibraryViewMode.FAVORITES -> t.isFavorite
+                LibraryViewMode.HISTORY -> t.lastPlayedAt > 0L
+                LibraryViewMode.UNSORTED -> t.artist.isBlank() && t.album.isBlank() && t.genre.isBlank()
+                else -> true
+            }
+            plOk && qOk && folderOk && fOk && modeOk
         }
-        when (uiState.sortMode) {
-            LibrarySort.DATE_DESC -> base.sortedByDescending { it.importedAt }
-            LibrarySort.NAME_ASC -> base.sortedBy { it.displayName.lowercase() }
-            LibrarySort.DURATION_DESC -> base.sortedByDescending { it.durationMs }
-            LibrarySort.SIZE_DESC -> base.sortedByDescending { it.sizeBytes }
+        when (uiState.libraryViewMode) {
+            LibraryViewMode.RECENTLY_ADDED -> base.sortedByDescending { it.importedAt }
+            LibraryViewMode.HISTORY -> base.sortedByDescending { it.lastPlayedAt }
+            else -> when (uiState.sortMode) {
+                LibrarySort.DATE_DESC -> base.sortedByDescending { it.importedAt }
+                LibrarySort.NAME_ASC -> base.sortedBy { it.displayName.lowercase() }
+                LibrarySort.DURATION_DESC -> base.sortedByDescending { it.durationMs }
+                LibrarySort.SIZE_DESC -> base.sortedByDescending { it.sizeBytes }
+            }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "UAO System",
-            subtitle = "LOCAL OFFLINE AUDIO WORKSTATION · ${tracks.size} FILE(S)",
+            title = "UAO Bibliothèque",
+            subtitle = "LOCAL OFFLINE LIBRARY · ${tracks.size} FILE(S) · ${uiState.libraryViewMode.label.uppercase()}",
             actions = {
+                IconButton(
+                    onClick = onOpenOptions,
+                    modifier = Modifier.testTag("library_open_options_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Ouvrir Options unifiées"
+                    )
+                }
                 IconButton(
                     onClick = onToggleTheme,
                     modifier = Modifier.testTag("theme_toggle_button")
@@ -161,14 +193,20 @@ fun LibraryScreen(
             }
         )
 
+        if (integratedPlayerSlot != null) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                integratedPlayerSlot()
+            }
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
         ) {
-            // Quick import & test signal bar
+            // Primary library actions
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -197,7 +235,6 @@ fun LibraryScreen(
                 }
             }
 
-            // Multi-select batch banner
             if (uiState.selectedMultiIds.isNotEmpty()) {
                 item {
                     Surface(
@@ -217,9 +254,7 @@ fun LibraryScreen(
                             )
                             TextButton(onClick = onClearMulti) { Text("Clear") }
                             FilledTonalButton(
-                                onClick = {
-                                    quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds }
-                                },
+                                onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
                                 modifier = Modifier.padding(end = 6.dp).testTag("quick_tag_banner_button")
                             ) {
                                 Text("Tag")
@@ -240,7 +275,7 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Search audio files by name or format…") },
+                    placeholder = { Text("Rechercher titre, artiste, album ou format…") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
@@ -257,7 +292,21 @@ fun LibraryScreen(
                 )
             }
 
-            // Phase 2 quick actions: Watched SAF Folders, Playlists & Library Diagnostic
+            // 10 Library View Modes
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(LibraryViewMode.entries, key = { it.name }) { mode ->
+                        FilterChip(
+                            selected = uiState.libraryViewMode == mode,
+                            onClick = { onSetViewMode(mode) },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("lib_view_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            // Clean Library organization & listening shortcuts (no scattered settings dialogs)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -293,7 +342,6 @@ fun LibraryScreen(
                 }
             }
 
-            // Phase 3 quick actions: Artist Profiles & Setup Assistant
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -309,154 +357,75 @@ fun LibraryScreen(
                         Text("Profiles (${artistProfiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = { showSetupDialog = true },
+                        onClick = { showV9PlayerDialog = true },
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("setup_assistant_button")
+                        modifier = Modifier.weight(1f).testTag("v9_player_button")
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            if (preferences.setupCompleted) "Setup ✓" else "Setup",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        Text("Now Playing", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { showVlcPlayer = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("v12_vlc_player_button")
+                    ) {
+                        Icon(Icons.Default.QueuePlayNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Multi-Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
 
-            // V9/V10/V11 Smart Player, Quick Actions, AI Mastering & Restoration Studio (2x2 row for 48dp targets)
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showV9PlayerDialog = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_player_button")
+            // Customizable Quick Actions Strip (Library Workspace)
+            if (libraryQuickActions.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "ACTIONS RAPIDES BIBLIOTHÈQUE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = onOpenOptions,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Personnaliser", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId }
-                                v9QuickActionsTarget = true to activeTrack
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_quick_actions_button")
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Actions", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { showV10Studio = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v10_studio_button")
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("V10 AI", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                        Button(
-                            onClick = { showV11Studio = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v11_studio_button")
-                        ) {
-                            Icon(Icons.Default.Healing, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("V11 Restore", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // V12 AI Center, Model Library, Extensions, System Telemetry, VLC Player & Hybrid Workflow
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "V12 AI & SYSTEM WORKSPACE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { showAiCenter = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_ai_center_button")
-                        ) {
-                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("AI Center", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                        FilledTonalButton(
-                            onClick = { showModelLibrary = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_model_library_button")
-                        ) {
-                            Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("LLM", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                        FilledTonalButton(
-                            onClick = { showExtensionCenter = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_extension_center_button")
-                        ) {
-                            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Options", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showSystemSetup = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_system_setup_button")
-                        ) {
-                            Icon(Icons.Default.SettingsSuggest, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Système", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { showVlcPlayer = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_vlc_player_button")
-                        ) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("VLC Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                        Button(
-                            onClick = { showHybridWorkflow = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v12_hybrid_workflow_button")
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Workflow IA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(libraryQuickActions.take(10), key = { it.spec.id }) { itemAction ->
+                                val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+                                AssistChip(
+                                    onClick = {
+                                        QuickActionsCenter.recordUsage(context, itemAction.spec, activeTrack?.displayName ?: "Workspace")
+                                        onOpenModule(itemAction.spec.targetModule, activeTrack)
+                                    },
+                                    enabled = itemAction.hardwareCompatible,
+                                    leadingIcon = {
+                                        Icon(
+                                            if (itemAction.isFavorite) Icons.Default.Star else Icons.Default.Bolt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = { Text(itemAction.spec.title, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("lib_quick_${itemAction.spec.id}")
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (uiState.activePlaylistId != null) {
+            if (uiState.activePlaylistId != null && uiState.libraryViewMode != LibraryViewMode.PLAYLISTS) {
                 val activePlName = playlists.firstOrNull { it.id == uiState.activePlaylistId }?.name ?: "Playlist"
                 item {
                     AssistChip(
@@ -508,6 +477,7 @@ fun LibraryScreen(
                     }
                 }
             }
+
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -517,7 +487,7 @@ fun LibraryScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Default.Shield, contentDescription = null, tint = NominalGreen, modifier = Modifier.size(16.dp))
                         Text(
-                            "Originals preserved · SAF sandboxed",
+                            "Originaux préservés · ${filtered.size} affiché(s)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -541,39 +511,183 @@ fun LibraryScreen(
                 }
             }
 
-            if (filtered.isEmpty()) {
-                item {
-                    EmptyStatePanel(
-                        icon = Icons.Default.LibraryMusic,
-                        title = if (tracks.isEmpty()) "No audio files yet" else "No matching files",
-                        subtitle = if (tracks.isEmpty())
-                            "Import WAV/MP3/M4A/FLAC via Android SAF or generate a calibrated synthetic WAV test signal to test all 12 DSP modules immediately."
-                        else "Try clearing your search or format filter.",
-                        actionLabel = if (tracks.isEmpty()) "Generate Studio Test Signal" else null,
-                        onAction = if (tracks.isEmpty()) ({ showSyntheticDialog = true }) else null
-                    )
+            // View Mode Content
+            when (uiState.libraryViewMode) {
+                LibraryViewMode.PLAYLISTS -> {
+                    item {
+                        PlaylistWorkspaceSection(
+                            playlists = playlists,
+                            activePlaylistId = uiState.activePlaylistId,
+                            activeOrderedIds = uiState.activePlaylistOrderedIds,
+                            allTracks = tracks,
+                            onSelectPlaylist = onSelectPlaylist,
+                            onCreatePlaylist = onCreatePlaylist,
+                            onRenamePlaylist = onRenamePlaylist,
+                            onDuplicatePlaylist = onDuplicatePlaylist,
+                            onUpdatePlaylistCover = onUpdatePlaylistCover,
+                            onDeletePlaylist = onDeletePlaylist,
+                            onMoveTrack = onMovePlaylistTrack,
+                            onRemoveTrack = onRemoveTrackFromPlaylist,
+                            onPlayTrack = onPlayTrack,
+                            onPreviewPlaylistAsAlbum = onPreviewPlaylistAsAlbum,
+                            onExportPlaylistAsAlbum = onExportPlaylistAsAlbum
+                        )
+                    }
                 }
-            } else {
-                items(filtered, key = { it.id }) { track ->
-                    val isSelected = uiState.selectedTrackId == track.id
-                    val isMulti = track.id in uiState.selectedMultiIds
-                    TrackLibraryCard(
-                        track = track,
-                        isSelected = isSelected,
-                        isMultiSelected = isMulti,
-                        onClick = { onSelectTrack(track); detailTrack = track },
-                        onToggleMulti = { onToggleMulti(track.id) },
-                        onPlay = { onPlayTrack(track) },
-                        onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
-                        onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
-                        onDelete = { onDeleteTrack(track) }
-                    )
+
+                LibraryViewMode.GRID -> {
+                    if (filtered.isEmpty()) {
+                        item { LibraryEmptyPanel(tracks.isEmpty()) { showSyntheticDialog = true } }
+                    } else {
+                        val rows = filtered.chunked(2)
+                        items(rows, key = { pair -> pair.joinToString("_") { it.id.toString() } }) { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEach { track ->
+                                    TrackGridTile(
+                                        track = track,
+                                        isSelected = uiState.selectedTrackId == track.id,
+                                        onClick = { onSelectTrack(track); detailTrack = track },
+                                        onToggleFavorite = { onToggleFavorite(track) },
+                                        onPlay = { onPlayTrack(track) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                LibraryViewMode.ALBUMS -> {
+                    val grouped = filtered.groupBy { it.album.ifBlank { "Sans album" } }.entries.toList()
+                    if (grouped.isEmpty()) {
+                        item { LibraryEmptyPanel(tracks.isEmpty()) { showSyntheticDialog = true } }
+                    } else {
+                        grouped.forEach { (albumName, groupTracks) ->
+                            item(key = "album_hdr_$albumName") {
+                                GroupHeaderCard(
+                                    icon = Icons.Default.Album,
+                                    title = albumName,
+                                    subtitle = "${groupTracks.size} piste(s)",
+                                    primaryActionLabel = "Créer Playlist",
+                                    onPrimaryAction = { onCreatePlaylistFromAlbum(albumName, groupTracks) },
+                                    secondaryActionLabel = "Lire",
+                                    onSecondaryAction = { groupTracks.firstOrNull()?.let(onPlayTrack) }
+                                )
+                            }
+                            items(groupTracks, key = { "alb_${albumName}_${it.id}" }) { track ->
+                                TrackLibraryCard(
+                                    track = track,
+                                    isSelected = uiState.selectedTrackId == track.id,
+                                    isMultiSelected = track.id in uiState.selectedMultiIds,
+                                    onClick = { onSelectTrack(track); detailTrack = track },
+                                    onToggleMulti = { onToggleMulti(track.id) },
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlay = { onPlayTrack(track) },
+                                    onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
+                                    onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
+                                    onDelete = { onDeleteTrack(track) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LibraryViewMode.ARTISTS -> {
+                    val grouped = filtered.groupBy { it.artist.ifBlank { "Artiste inconnu" } }.entries.toList()
+                    if (grouped.isEmpty()) {
+                        item { LibraryEmptyPanel(tracks.isEmpty()) { showSyntheticDialog = true } }
+                    } else {
+                        grouped.forEach { (artistName, groupTracks) ->
+                            item(key = "artist_hdr_$artistName") {
+                                GroupHeaderCard(
+                                    icon = Icons.Default.Person,
+                                    title = artistName,
+                                    subtitle = "${groupTracks.size} piste(s)",
+                                    primaryActionLabel = "Tout lire",
+                                    onPrimaryAction = { groupTracks.firstOrNull()?.let(onPlayTrack) }
+                                )
+                            }
+                            items(groupTracks, key = { "art_${artistName}_${it.id}" }) { track ->
+                                TrackLibraryCard(
+                                    track = track,
+                                    isSelected = uiState.selectedTrackId == track.id,
+                                    isMultiSelected = track.id in uiState.selectedMultiIds,
+                                    onClick = { onSelectTrack(track); detailTrack = track },
+                                    onToggleMulti = { onToggleMulti(track.id) },
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlay = { onPlayTrack(track) },
+                                    onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
+                                    onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
+                                    onDelete = { onDeleteTrack(track) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LibraryViewMode.FOLDERS -> {
+                    val grouped = filtered.groupBy { it.folderCategory.ifBlank { "MUSIC" } }.entries.toList()
+                    if (grouped.isEmpty()) {
+                        item { LibraryEmptyPanel(tracks.isEmpty()) { showSyntheticDialog = true } }
+                    } else {
+                        grouped.forEach { (folderCat, groupTracks) ->
+                            item(key = "folder_hdr_$folderCat") {
+                                GroupHeaderCard(
+                                    icon = Icons.Default.Folder,
+                                    title = "UAO-DATA/$folderCat/",
+                                    subtitle = "${groupTracks.size} fichier(s) · ${watchedFolders.size} dossier(s) SAF surveillé(s)",
+                                    primaryActionLabel = "Gérer SAF",
+                                    onPrimaryAction = { showFoldersDialog = true }
+                                )
+                            }
+                            items(groupTracks, key = { "fld_${folderCat}_${it.id}" }) { track ->
+                                TrackLibraryCard(
+                                    track = track,
+                                    isSelected = uiState.selectedTrackId == track.id,
+                                    isMultiSelected = track.id in uiState.selectedMultiIds,
+                                    onClick = { onSelectTrack(track); detailTrack = track },
+                                    onToggleMulti = { onToggleMulti(track.id) },
+                                    onToggleFavorite = { onToggleFavorite(track) },
+                                    onPlay = { onPlayTrack(track) },
+                                    onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
+                                    onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
+                                    onDelete = { onDeleteTrack(track) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    if (filtered.isEmpty()) {
+                        item { LibraryEmptyPanel(tracks.isEmpty()) { showSyntheticDialog = true } }
+                    } else {
+                        items(filtered, key = { it.id }) { track ->
+                            TrackLibraryCard(
+                                track = track,
+                                isSelected = uiState.selectedTrackId == track.id,
+                                isMultiSelected = track.id in uiState.selectedMultiIds,
+                                onClick = { onSelectTrack(track); detailTrack = track },
+                                onToggleMulti = { onToggleMulti(track.id) },
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onPlay = { onPlayTrack(track) },
+                                onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
+                                onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
+                                onDelete = { onDeleteTrack(track) }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
     if (showSyntheticDialog) {
+        BackHandler { showSyntheticDialog = false }
         AlertDialog(
             onDismissRequest = { showSyntheticDialog = false },
             icon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -611,12 +725,24 @@ fun LibraryScreen(
     }
 
     detailTrack?.let { t ->
+        BackHandler { detailTrack = null }
         AlertDialog(
             onDismissRequest = { detailTrack = null },
             title = { Text(t.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Folder: UAO-DATA/${t.folderCategory}/", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    if (t.artist.isNotBlank() || t.album.isNotBlank() || t.genre.isNotBlank()) {
+                        Text(
+                            listOfNotNull(
+                                t.artist.takeIf { it.isNotBlank() },
+                                t.album.takeIf { it.isNotBlank() },
+                                t.genre.takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     Text("Format: ${t.format} · Codec: ${t.codec}", style = MaterialTheme.typography.bodySmall)
                     val bitsLabel = if (t.bitDepth > 0) "${t.bitDepth}-bit" else "Non disponible"
                     val chLabel = when { t.channels <= 0 -> "Non disponible"; t.channels == 1 -> "Mono"; else -> "${t.channels}ch" }
@@ -627,7 +753,7 @@ fun LibraryScreen(
                     }
                     Text("SHA-256: ${t.sha256.take(24)}…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text("Open directly in module:", style = MaterialTheme.typography.titleSmall)
+                    Text("Ouvrir dans Studio :", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) }, modifier = Modifier.weight(1f)) {
                             Text("Analyze", maxLines = 1)
@@ -670,7 +796,7 @@ fun LibraryScreen(
                     }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text("Add to playlist:", style = MaterialTheme.typography.titleSmall)
+                        Text("Ajouter à une playlist :", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(playlists, key = { it.id }) { pl ->
                                 AssistChip(
@@ -737,14 +863,6 @@ fun LibraryScreen(
         )
     }
 
-    if (showSetupDialog) {
-        SetupAssistantDialog(
-            prefs = preferences,
-            onSaveSetup = onSaveSetupConfig,
-            onDismiss = { showSetupDialog = false }
-        )
-    }
-
     if (showV9PlayerDialog) {
         val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
         V9NowPlayingDialog(
@@ -787,42 +905,6 @@ fun LibraryScreen(
         )
     }
 
-    if (showV10Studio) {
-        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-        V10MasteringStudioDialog(
-            track = activeTrack,
-            onDismiss = { showV10Studio = false }
-        )
-    }
-
-    if (showV11Studio) {
-        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-        V11RestorationStudioDialog(
-            track = activeTrack,
-            allTracks = tracks,
-            onPlayFile = { file, label ->
-                activeTrack?.let { onPlayTrack(it.copy(filePath = file.absolutePath, displayName = "${it.displayName} ($label)")) }
-            },
-            onDismiss = { showV11Studio = false }
-        )
-    }
-
-    if (showAiCenter) {
-        AiCenterDialog(onDismissRequest = { showAiCenter = false })
-    }
-
-    if (showModelLibrary) {
-        ModelLibraryDialog(onDismissRequest = { showModelLibrary = false })
-    }
-
-    if (showExtensionCenter) {
-        ExtensionCenterDialog(onDismissRequest = { showExtensionCenter = false })
-    }
-
-    if (showSystemSetup) {
-        SystemSetupDialog(onDismissRequest = { showSystemSetup = false })
-    }
-
     if (showVlcPlayer) {
         val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
         VlcPlayerDialog(
@@ -832,117 +914,17 @@ fun LibraryScreen(
             onDismissRequest = { showVlcPlayer = false }
         )
     }
-
-    if (showHybridWorkflow) {
-        val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-        if (activeTrack != null) {
-            HybridWorkflowDialog(
-                track = activeTrack,
-                onDismissRequest = { showHybridWorkflow = false }
-            )
-        }
-    }
 }
 
 @Composable
-private fun TrackLibraryCard(
-    track: AudioTrackItem,
-    isSelected: Boolean,
-    isMultiSelected: Boolean,
-    onClick: () -> Unit,
-    onToggleMulti: () -> Unit,
-    onPlay: () -> Unit,
-    onAnalyze: () -> Unit,
-    onMaster: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag("track_card_${track.id}"),
-        color = MaterialTheme.colorScheme.surface
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = isMultiSelected,
-                    onCheckedChange = { onToggleMulti() }
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = track.displayName,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    if (track.isProcessed) MaterialTheme.colorScheme.secondaryContainer
-                                    else MaterialTheme.colorScheme.primaryContainer
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (track.isProcessed) "OUTPUT" else track.format,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (track.isProcessed) MaterialTheme.colorScheme.onSecondaryContainer
-                                else MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    val cardBits = if (track.bitDepth > 0) "${track.bitDepth}-bit" else "Non disponible"
-                    val cardCh = when { track.channels <= 0 -> "Non disponible"; track.channels == 1 -> "Mono"; else -> "${track.channels}ch" }
-                    Text(
-                        text = "${track.sampleRate / 1000.0} kHz · $cardBits · $cardCh · ${formatDuration(track.durationMs)} · ${formatBytes(track.sizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (track.lastLufs != null) {
-                        Text(
-                            text = "LUFS ${"%.1f".format(track.lastLufs)} · TP ${"%.1f".format(track.lastTruePeakDb ?: 0.0)} dBTP · Clips ${track.lastClippingCount ?: 0}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                IconButton(onClick = onPlay, modifier = Modifier.testTag("play_track_${track.id}")) {
-                    Icon(Icons.Default.PlayCircle, contentDescription = "Play audio", tint = MaterialTheme.colorScheme.primary)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onAnalyze, modifier = Modifier.testTag("analyze_track_${track.id}")) {
-                    Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Analyze")
-                }
-                TextButton(onClick = onMaster) {
-                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Master")
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_track_${track.id}")) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete track", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-    }
+private fun LibraryEmptyPanel(noTracksAtAll: Boolean, onGenerateSynthetic: () -> Unit) {
+    EmptyStatePanel(
+        icon = Icons.Default.LibraryMusic,
+        title = if (noTracksAtAll) "Aucun fichier audio" else "Aucun résultat dans cette vue",
+        subtitle = if (noTracksAtAll)
+            "Importez WAV/MP3/M4A/FLAC via Android SAF ou générez un signal de test synthétique."
+        else "Essayez de changer le mode de vue, la recherche ou le filtre.",
+        actionLabel = if (noTracksAtAll) "Generate Studio Test Signal" else null,
+        onAction = if (noTracksAtAll) onGenerateSynthetic else null
+    )
 }

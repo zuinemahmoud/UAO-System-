@@ -148,6 +148,7 @@ fun ModelLibraryDialog(
                                 )
                             }
                         }
+                        val hwSnap = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(context) }
                         Column {
                             Text(
                                 text = "Centre de Modèles LLM",
@@ -159,7 +160,7 @@ fun ModelLibraryDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "Runtimes GGUF & LiteRT · Galaxy A05s",
+                                    text = "GGUF & LiteRT · ${hwSnap.totalRamMb} Mo RAM (${hwSnap.primaryAbi})",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -247,10 +248,9 @@ fun ModelLibraryDialog(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             IconButton(
-                                onClick = { statusNotification = null },
-                                modifier = Modifier.size(24.dp)
+                                onClick = { statusNotification = null }
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -270,14 +270,21 @@ fun ModelLibraryDialog(
                             onFilterChange = { selectedFilter = it },
                             onSelectForDownload = { spec ->
                                 scope.launch {
-                                    statusNotification = "Téléchargement initié pour ${spec.name} (${spec.sizeMb} Mo)..."
-                                    // Verify disk space first
-                                    val stat = android.os.StatFs(context.filesDir.path)
-                                    val freeMb = stat.availableBytes / (1024L * 1024L)
-                                    if (freeMb < spec.tempStorageMb + spec.sizeMb) {
-                                        statusNotification = "Espace insuffisant : ${freeMb} Mo disponibles, requis : ${spec.tempStorageMb + spec.sizeMb} Mo."
+                                    statusNotification = "Téléchargement de ${spec.name} (${spec.sizeMb} Mo) en cours…"
+                                    val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
+                                    val tempDir = File(context.filesDir, "UAO-DATA/TEMP").apply { mkdirs() }
+                                    val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                                    val outcome = ModelOrchestrator.downloadModel(
+                                        spec = spec,
+                                        modelsDir = modelsDir,
+                                        tempDir = tempDir,
+                                        cancelFlag = cancelFlag
+                                    )
+                                    if (outcome.success) {
+                                        refreshInstalled()
+                                        statusNotification = "${spec.name} installé et vérifié (SHA-256)."
                                     } else {
-                                        statusNotification = "Téléchargement indisponible : ce catalogue n'a pas de source et de runtime validés pour l'installation."
+                                        statusNotification = "Téléchargement interrompu : ${outcome.error ?: "Erreur réseau"}"
                                     }
                                 }
                             }
@@ -415,13 +422,20 @@ private fun CatalogTab(
 ) {
     val scrollState = rememberScrollState()
 
+    val context = LocalContext.current
+    val hwProfile = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(context) }
+
     val filtered = ModelCatalog.v12Catalog.filter { spec ->
         val matchesQuery = spec.name.contains(searchQuery, ignoreCase = true) ||
             spec.developer.contains(searchQuery, ignoreCase = true) ||
-            spec.tasks.contains(searchQuery, ignoreCase = true)
+            spec.tasks.contains(searchQuery, ignoreCase = true) ||
+            spec.architecture.contains(searchQuery, ignoreCase = true)
+        val assessment = com.example.core.runtime.HardwareAdaptationEngine.assessModel(
+            spec, hwProfile, ModelCatalog.v12Catalog
+        )
         val matchesFilter = when (selectedFilter) {
-            "A05S_SAFE" -> spec.compatibility == RamCompatibility.RECOMMENDED
-            "GGUF" -> spec.runtimeName.contains("GGUF", ignoreCase = true)
+            "A05S_SAFE", "RAM_OK" -> assessment.canLoadSafely
+            "GGUF" -> spec.compatibleFormats.contains("GGUF", ignoreCase = true)
             else -> true
         }
         matchesQuery && matchesFilter
@@ -453,9 +467,9 @@ private fun CatalogTab(
                 label = { Text("Tous (${ModelCatalog.v12Catalog.size})") }
             )
             FilterChip(
-                selected = selectedFilter == "A05S_SAFE",
-                onClick = { onFilterChange("A05S_SAFE") },
-                label = { Text("Galaxy A05s OK") }
+                selected = selectedFilter == "A05S_SAFE" || selectedFilter == "RAM_OK",
+                onClick = { onFilterChange("RAM_OK") },
+                label = { Text("Compatible RAM") }
             )
             FilterChip(
                 selected = selectedFilter == "GGUF",
@@ -467,6 +481,7 @@ private fun CatalogTab(
         filtered.forEach { spec ->
             ModelCatalogCard(
                 spec = spec,
+                hwProfile = hwProfile,
                 onDownload = { onSelectForDownload(spec) }
             )
         }
@@ -476,11 +491,14 @@ private fun CatalogTab(
 @Composable
 private fun ModelCatalogCard(
     spec: LocalModelSpec,
+    hwProfile: com.example.core.runtime.DynamicHardwareProfile,
     onDownload: () -> Unit
 ) {
-    val verdict = ModelCatalog.assessHardwareSafety(spec)
+    val verdict = ModelCatalog.assessHardwareSafety(spec, hwProfile)
     val alreadyBundled = spec.bundledAssetName.isNotBlank()
-    val downloadAvailable = false
+    val downloadAvailable = !alreadyBundled &&
+        spec.downloadUrl.startsWith("https://") &&
+        (verdict.assessment?.canDownload ?: spec.selectable)
 
     Card(
         modifier = Modifier
@@ -504,7 +522,7 @@ private fun ModelCatalogCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${spec.developer} · ${spec.quantization}",
+                        text = "${spec.developer} · ${spec.architecture} · ${spec.quantization}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -532,50 +550,57 @@ private fun ModelCatalogCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Specs Row: Size, Load RAM, Peak RAM, Temp Disk
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
-                    Text(
-                        text = if (spec.category == ModelCategory.LLM) {
-                            "Taille déclarée : ${spec.sizeMb} Mo"
-                        } else {
-                            "Fichier : ${spec.sizeMb} Mo"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+            // Specs Row: Size, Load RAM, Peak RAM, Recommended RAM
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
+                        Text(
+                            text = "Fichier : ${spec.sizeMb} Mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
+                        Text(
+                            text = "Charge : ~${spec.ramLoadEstimateMb} Mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
+                        Text(
+                            text = "Pic : ~${spec.ramInferenceEstimateMb} Mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
-                    Text(
-                        text = "RAM Inférence : ~${spec.ramInferenceEstimateMb} Mo",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surface) {
-                    Text(
-                        text = if (spec.category == ModelCategory.LLM) {
-                            "llama.cpp intégré · build non validé"
-                        } else {
-                            spec.runtimeName
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+                Text(
+                    text = "Format : ${spec.compatibleFormats} · ABIs : ${spec.supportedAbis} · RAM recommandée : ≥ ${spec.recommendedRamMb} Mo · Runtime : ${spec.runtimeName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Tasks & explanation
             Text(
                 text = "Tâches : ${spec.tasks}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            verdict.assessment?.warningMessage?.let { warn ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = warn,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (verdict.status == RamCompatibility.DEFERRED) MaterialTheme.colorScheme.error else Color(0xFFEF6C00)
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -596,36 +621,20 @@ private fun ModelCatalogCard(
                     modifier = Modifier.testTag("download_model_${spec.id}")
                 ) {
                     Icon(
-                        if (downloadAvailable) Icons.Default.Download else Icons.Default.Block,
+                        if (alreadyBundled) Icons.Default.Verified else if (downloadAvailable) Icons.Default.Download else Icons.Default.Block,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         when {
-                            downloadAvailable -> "Télécharger"
                             alreadyBundled -> "Inclus APK"
+                            downloadAvailable -> "Télécharger"
                             else -> "Indisponible"
                         },
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
-            }
-            if (!downloadAvailable) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    if (alreadyBundled) {
-                        "Ce composant est déjà intégré à l’APK."
-                    } else {
-                        "Le téléchargement est désactivé tant que la source, le SHA-256 et le runtime ne sont pas vérifiés."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (alreadyBundled) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                )
             }
         }
     }

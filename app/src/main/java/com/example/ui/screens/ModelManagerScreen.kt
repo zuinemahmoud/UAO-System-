@@ -68,10 +68,10 @@ fun ModelManagerScreen(
                         }
                         val sha = PathSecurity.sha256(tmp)
                         val mib = tmp.length() / (1024.0 * 1024.0)
-                        val llmOk = ModelCatalog.isLlmSizeAllowed(tmp.length())
+                        val devProfile = com.example.core.runtime.HardwareAdaptationEngine.detect(context, storage.modelsDir)
                         buildString {
-                            append("File size: ${"%.2f".format(mib)} MiB\n")
-                            append("LLM < ${ModelCatalog.MAX_LLM_MIB} MiB check: ${if (llmOk) "PASS" else "REJECTED (too large)"}\n")
+                            append("File size: ${"%.2f".format(mib)} MiB (no arbitrary size cap)\n")
+                            append("Device Free RAM: ${devProfile.availableRamMb} MB / ${devProfile.totalRamMb} MB (${devProfile.ramTier.label})\n")
                             append("SHA-256: $sha")
                         }
                     } catch (e: Exception) {
@@ -102,7 +102,7 @@ fun ModelManagerScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = stringResource(R.string.model_manager_title),
-            subtitle = "STRICT < 900 MiB LLM CAP · EMBEDDED COMPONENT DIAGNOSTICS",
+            subtitle = "ADAPTIVE HARDWARE (2–32+ GB RAM) · ENGINE DIAGNOSTICS",
             onBack = onBack
         )
         Row(
@@ -206,26 +206,28 @@ fun ModelManagerScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
+                val hwProfile = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(context, storage.modelsDir) }
+                val sliderMax = hwProfile.totalRamMb.coerceAtLeast(2048L).toFloat()
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("4 GB RAM & STRICT SIZE POLICY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text("ADAPTIVE HARDWARE POLICY (${hwProfile.ramTier.label})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(stringResource(R.string.model_limit_notice), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(
-                            "Device RAM: ${memSnapshot.availableRamMb} MB free / ${memSnapshot.totalRamMb} MB total · Storage free: $diskFreeMb MB" +
+                            "RAM: ${memSnapshot.availableRamMb} MB free / ${memSnapshot.totalRamMb} MB total · CPU: ${hwProfile.cpuCores} cores · ABI: ${hwProfile.primaryAbi} · Disk: $diskFreeMb MB" +
                                 (activeEngineId?.let { " · Active: $it" } ?: ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Text("Configured Memory Budget: $maxMemoryMb MB", style = MaterialTheme.typography.labelSmall)
+                        Text("Dynamic Memory Budget: $maxMemoryMb MB (Recommended: ${hwProfile.recommendedMode.label})", style = MaterialTheme.typography.labelSmall)
                         Slider(
-                            value = maxMemoryMb.toFloat(),
+                            value = maxMemoryMb.toFloat().coerceIn(256f, sliderMax),
                             onValueChange = { maxMemoryMb = it.toInt() },
                             onValueChangeFinished = { ModelOrchestrator.setMaxMemoryLimitMb(context, maxMemoryMb) },
-                            valueRange = 256f..3072f
+                            valueRange = 256f..sliderMax
                         )
                     }
                 }
@@ -460,7 +462,7 @@ fun ModelManagerScreen(
                                 Text("DEFERRED", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
                             }
                             Text(
-                                "File: ~${dm.sizeMb} MiB (< 900 MiB) · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB",
+                                "File: ~${dm.sizeMb} MiB · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB · Rec. RAM: ${dm.recommendedRamMb} MB",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

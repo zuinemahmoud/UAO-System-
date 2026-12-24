@@ -3,36 +3,37 @@ package com.example.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.Shader
-import android.graphics.Typeface
 import android.media.ExifInterface
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.cover.*
 import com.example.core.models.AudioTrackItem
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
@@ -45,13 +46,11 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Cover Studio (V4.3 hardened for 4 GB RAM devices):
- * - Zero-permission Android Photo Picker import
- * - Safe 2-pass Bitmap decoding (`inJustDecodeBounds` + power-of-2 `inSampleSize`, max 1600 px)
- * - Built-in Android SDK API-24 EXIF orientation handling (90°/180°/270°/flip)
- * - Proper Bitmap recycling on replace & dispose (prevents OOM & native leaks)
- * - Off-UI-thread preview rendering with synchronized snapshot lock for export
- * - Crop/Zoom + Pan X/Y + auto-shrink typography + atomic PNG export to UAO-DATA/OUTPUT/
+ * Cover Studio V2 (Mission 3):
+ * - SAF persistent Fonds & Stickers folders with <=256px alpha-preserving thumbnail cache
+ * - 6 procedural vector Canvas patterns + palettes + full transform controls
+ * - Multi-sticker layer composition, Undo/Redo history, Coherent Random, & Smart Cover
+ * - Non-destructive JSON project save/load in UAO-DATA/PROJECTS/covers/ & atomic 1080px PNG export
  */
 @Composable
 fun CoverStudioScreen(
@@ -64,20 +63,51 @@ fun CoverStudioScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bitmapLock = remember { Any() }
+    val undoStack = remember { CoverUndoStack() }
+
+    var project by remember(track?.id) {
+        mutableStateOf(
+            CoverProjectState(
+                title = track?.displayName?.substringBeforeLast('.') ?: "My Track",
+                artist = track?.artist?.ifBlank { defaultProfile?.artistName.orEmpty() }
+                    ?: defaultProfile?.artistName.orEmpty(),
+                subtitle = track?.album.orEmpty(),
+                projectName = "Cover_${track?.displayName?.substringBeforeLast('.') ?: "Studio"}"
+            )
+        )
+    }
+
+    fun mutateProject(transform: (CoverProjectState) -> CoverProjectState) {
+        undoStack.pushState(project)
+        project = transform(project)
+    }
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var title by remember(track?.id) { mutableStateOf(track?.displayName?.substringBeforeLast('.') ?: "My Track") }
-    var artist by remember { mutableStateOf("") }
-    var subtitle by remember { mutableStateOf("") }
-    var signature by remember { mutableStateOf("UAO System") }
-    var zoom by remember { mutableFloatStateOf(1.0f) }
-    var panX by remember { mutableFloatStateOf(0f) }
-    var panY by remember { mutableFloatStateOf(0f) }
+    var stickerHiResBitmaps by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var safBackgrounds by remember { mutableStateOf<List<CoverSafAssetEntry>>(emptyList()) }
+    var safStickers by remember { mutableStateOf<List<CoverSafAssetEntry>>(emptyList()) }
+    var thumbMap by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var selectedStickerId by remember { mutableStateOf<String?>(null) }
+    var showProjectsDialog by remember { mutableStateOf(false) }
+    var savedProjects by remember { mutableStateOf<List<Pair<File, CoverProjectState>>>(emptyList()) }
     var lastExported by remember { mutableStateOf<File?>(null) }
     var exporting by remember { mutableStateOf(false) }
 
-    // Recycle all owned bitmaps when leaving screen
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            safBackgrounds = CoverSafAssetCache.listAssetsInFolder(context, CoverFolderKind.BACKGROUNDS)
+            safStickers = CoverSafAssetCache.listAssetsInFolder(context, CoverFolderKind.STICKERS)
+            val loadedThumbs = mutableMapOf<String, Bitmap>()
+            (safBackgrounds + safStickers).take(24).forEach { entry ->
+                CoverSafAssetCache.loadThumbnail(context, storage, entry.uriString)?.let { bmp ->
+                    loadedThumbs[entry.uriString] = bmp
+                }
+            }
+            thumbMap = loadedThumbs
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             synchronized(bitmapLock) {
@@ -85,15 +115,22 @@ fun CoverStudioScreen(
                 sourceBitmap = null
                 previewBitmap?.takeIf { !it.isRecycled }?.recycle()
                 previewBitmap = null
+                stickerHiResBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+                stickerHiResBitmaps = emptyMap()
             }
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+    LaunchedEffect(project.backgroundUri) {
+        val uriStr = project.backgroundUri
+        if (uriStr.isBlank()) {
+            synchronized(bitmapLock) {
+                sourceBitmap?.takeIf { !it.isRecycled }?.recycle()
+                sourceBitmap = null
+            }
+        } else {
             val bmp = withContext(Dispatchers.IO) {
-                decodeSafeSampledExifBitmap(context, uri, maxDimensionPx = 1600)
+                decodeSafeSampledExifBitmap(context, Uri.parse(uriStr), maxDimensionPx = 1600)
             }
             if (bmp != null) {
                 synchronized(bitmapLock) {
@@ -101,21 +138,88 @@ fun CoverStudioScreen(
                     sourceBitmap = bmp
                     if (old != null && old !== bmp && !old.isRecycled) old.recycle()
                 }
-                panX = 0f
-                panY = 0f
-                onMessage("Artwork loaded safely (${bmp.width}×${bmp.height})")
-            } else {
-                onMessage("Could not decode selected image")
             }
         }
     }
 
-    // Off-UI-thread preview rendering with old bitmap recycling
-    LaunchedEffect(sourceBitmap, title, artist, subtitle, signature, zoom, panX, panY) {
+    LaunchedEffect(project.stickers.map { it.uriString }.distinct()) {
+        val neededUris = project.stickers.map { it.uriString }.distinct()
+        val loaded = withContext(Dispatchers.IO) {
+            neededUris.mapNotNull { u ->
+                val uri = runCatching { Uri.parse(u) }.getOrNull() ?: return@mapNotNull null
+                val bmp = CoverSafAssetCache.decodeSampledBitmapAlpha(context, uri, 512)
+                if (bmp != null) u to bmp else null
+            }.toMap()
+        }
+        synchronized(bitmapLock) {
+            val old = stickerHiResBitmaps
+            stickerHiResBitmaps = loaded
+            old.forEach { (k, b) -> if (loaded[k] !== b && !b.isRecycled) b.recycle() }
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            mutateProject { it.copy(backgroundUri = uri.toString(), panX = 0f, panY = 0f) }
+            onMessage("Image de fond sélectionnée")
+        }
+    }
+
+    val stickerPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val id = "st_${System.currentTimeMillis()}"
+            mutateProject {
+                it.copy(
+                    stickers = it.stickers + CoverStickerLayer(
+                        id = id,
+                        label = uri.lastPathSegment?.substringAfterLast('/') ?: "Sticker",
+                        uriString = uri.toString()
+                    )
+                )
+            }
+            selectedStickerId = id
+        }
+    }
+
+    val safBackgroundTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    CoverSafAssetCache.saveFolderUri(context, CoverFolderKind.BACKGROUNDS, uri)
+                    safBackgrounds = CoverSafAssetCache.listAssetsInFolder(context, CoverFolderKind.BACKGROUNDS)
+                    val nextThumbs = thumbMap.toMutableMap()
+                    safBackgrounds.take(16).forEach { e ->
+                        CoverSafAssetCache.loadThumbnail(context, storage, e.uriString)?.let { nextThumbs[e.uriString] = it }
+                    }
+                    thumbMap = nextThumbs
+                }
+                onMessage("Dossier SAF Fonds lié (${safBackgrounds.size} image(s))")
+            }
+        }
+    }
+
+    val safStickerTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    CoverSafAssetCache.saveFolderUri(context, CoverFolderKind.STICKERS, uri)
+                    safStickers = CoverSafAssetCache.listAssetsInFolder(context, CoverFolderKind.STICKERS)
+                    val nextThumbs = thumbMap.toMutableMap()
+                    safStickers.take(16).forEach { e ->
+                        CoverSafAssetCache.loadThumbnail(context, storage, e.uriString)?.let { nextThumbs[e.uriString] = it }
+                    }
+                    thumbMap = nextThumbs
+                }
+                onMessage("Dossier SAF Stickers lié (${safStickers.size} sticker(s))")
+            }
+        }
+    }
+
+    LaunchedEffect(project, sourceBitmap, stickerHiResBitmaps) {
         val next = withContext(Dispatchers.Default) {
             synchronized(bitmapLock) {
                 val src = sourceBitmap?.takeIf { !it.isRecycled }
-                renderCoverBitmap(src, 512, title, artist, subtitle, signature, zoom, panX, panY)
+                CoverPatternRenderer.renderFullProject(project, 512, src, stickerHiResBitmaps)
             }
         }
         val old = previewBitmap
@@ -126,14 +230,32 @@ fun CoverStudioScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "25 · Cover Studio",
-            subtitle = "SAFE EXIF IMPORT · CROP/PAN · AUTO-FIT TYPOGRAPHY · PNG EXPORT",
-            onBack = onBack
+            subtitle = "FOND SAF · 6 MOTIFS · STICKERS · UNDO/REDO · PROJET JSON · EXPORT 1080PX",
+            onBack = onBack,
+            actions = {
+                IconButton(
+                    onClick = { undoStack.undo(project)?.let { project = it } },
+                    enabled = undoStack.canUndo,
+                    modifier = Modifier.testTag("cover_undo_button")
+                ) {
+                    Icon(Icons.Default.Undo, contentDescription = "Annuler Cover")
+                }
+                IconButton(
+                    onClick = { undoStack.redo(project)?.let { project = it } },
+                    enabled = undoStack.canRedo,
+                    modifier = Modifier.testTag("cover_redo_button")
+                ) {
+                    Icon(Icons.Default.Redo, contentDescription = "Rétablir Cover")
+                }
+            }
         )
+
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Preview canvas
             item {
                 val bmp = previewBitmap?.takeIf { !it.isRecycled }
                 if (bmp != null) {
@@ -157,17 +279,61 @@ fun CoverStudioScreen(
                     )
                 }
             }
+
+            // Primary creative toolbar (Random, Smart Cover, Save/Load Project, Export)
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { mutateProject { CoverPatternRenderer.generateCoherentRandom(it) } },
+                        modifier = Modifier.weight(1f).testTag("cover_random_button")
+                    ) {
+                        Icon(Icons.Default.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Aléatoire", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            mutateProject {
+                                CoverPatternRenderer.suggestSmartCover(it, track, safBackgrounds, safStickers)
+                            }
+                            onMessage("Smart Cover appliqué (couches modifiables)")
+                        },
+                        modifier = Modifier.weight(1f).testTag("cover_smart_button")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Smart Cover", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
-                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            scope.launch {
+                                val f = withContext(Dispatchers.IO) { CoverProjectStore.saveProject(storage, project) }
+                                onMessage("Projet sauvegardé : ${f.name}")
+                            }
                         },
-                        modifier = Modifier.weight(1f).testTag("cover_pick_image_button")
+                        modifier = Modifier.weight(1f).testTag("cover_save_project_button")
                     ) {
-                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import Artwork")
+                        Icon(Icons.Default.FolderCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sauver JSON", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                savedProjects = withContext(Dispatchers.IO) { CoverProjectStore.listProjects(storage) }
+                                showProjectsDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f).testTag("cover_load_project_button")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Projets", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = {
@@ -178,9 +344,9 @@ fun CoverStudioScreen(
                                     val saved = withContext(Dispatchers.IO) {
                                         val hiRes = synchronized(bitmapLock) {
                                             val src = sourceBitmap?.takeIf { !it.isRecycled }
-                                            renderCoverBitmap(src, 1080, title, artist, subtitle, signature, zoom, panX, panY)
+                                            CoverPatternRenderer.renderFullProject(project, 1080, src, stickerHiResBitmaps)
                                         }
-                                        val out = storage.createUniqueOutputFile("cover_${PathSecurity.sanitizeBaseName(title)}.png")
+                                        val out = storage.createUniqueOutputFile("cover_${PathSecurity.sanitizeBaseName(project.title)}.png")
                                         val tmp = storage.createTempFile("cover_tmp", "png")
                                         try {
                                             FileOutputStream(tmp).use { fos ->
@@ -195,9 +361,9 @@ fun CoverStudioScreen(
                                         }
                                     }
                                     lastExported = saved
-                                    onMessage("Exported cover PNG → ${saved.name}")
+                                    onMessage("Exporté PNG 1080px → ${saved.name}")
                                 } catch (e: Exception) {
-                                    onMessage("Cover export failed: ${e.message ?: "Error"}")
+                                    onMessage("Échec export Cover : ${e.message ?: "Erreur"}")
                                 } finally {
                                     exporting = false
                                 }
@@ -206,43 +372,292 @@ fun CoverStudioScreen(
                         enabled = !exporting,
                         modifier = Modifier.weight(1f).testTag("cover_export_png_button")
                     ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (exporting) "Exporting…" else "Export 1080px")
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (exporting) "…" else "Export PNG", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
+
+            // SAF Fonds & Stickers folder pickers + Photo Picker
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.weight(1f).testTag("cover_pick_image_button")
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Photo Fond", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { safBackgroundTreePicker.launch(null) },
+                            modifier = Modifier.weight(1f).testTag("cover_saf_fonds_button")
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("SAF Fonds (${safBackgrounds.size})", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { safStickerTreePicker.launch(null) },
+                            modifier = Modifier.weight(1f).testTag("cover_saf_stickers_button")
+                        ) {
+                            Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("SAF Stickers (${safStickers.size})", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    if (safBackgrounds.isNotEmpty()) {
+                        Text("Fonds SAF (cache ≤256px) :", style = MaterialTheme.typography.labelSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = project.backgroundUri.isBlank(),
+                                    onClick = { mutateProject { it.copy(backgroundUri = "") } },
+                                    label = { Text("Aucun fond") }
+                                )
+                            }
+                            items(safBackgrounds, key = { it.uriString }) { asset ->
+                                val tBmp = thumbMap[asset.uriString]
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(
+                                            if (project.backgroundUri == asset.uriString) 2.dp else 1.dp,
+                                            if (project.backgroundUri == asset.uriString) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { mutateProject { it.copy(backgroundUri = asset.uriString) } }
+                                        .padding(4.dp)
+                                ) {
+                                    if (tBmp != null && !tBmp.isRecycled) {
+                                        Image(
+                                            bitmap = tBmp.asImageBitmap(),
+                                            contentDescription = asset.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+                                        )
+                                    } else {
+                                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.Image, contentDescription = null)
+                                        }
+                                    }
+                                    Text(asset.displayName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6 Procedural Patterns + Palettes
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("MOTIFS PROCÉDURAUX & PALETTES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(CoverPatternType.entries, key = { it.name }) { pat ->
+                            FilterChip(
+                                selected = project.patternType == pat,
+                                onClick = { mutateProject { it.copy(patternType = pat) } },
+                                label = { Text(pat.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(CoverProjectStore.curatedPalettes, key = { it.id }) { pal ->
+                            FilterChip(
+                                selected = project.primaryColorArgb == pal.primaryArgb && project.accentColorArgb == pal.accentArgb,
+                                onClick = {
+                                    mutateProject {
+                                        it.copy(
+                                            primaryColorArgb = pal.primaryArgb,
+                                            secondaryColorArgb = pal.secondaryArgb,
+                                            accentColorArgb = pal.accentArgb,
+                                            textColorArgb = pal.textArgb
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(ComposeColor(pal.accentArgb))
+                                    )
+                                },
+                                label = { Text(pal.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Text("Opacité motif: ${(project.patternOpacity * 100).toInt()}% · Échelle: ${"%.2f".format(project.patternScale)}× · Rot: ${project.patternRotationDeg.toInt()}° · Tuiles: ${project.patternTileCount}", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Slider(value = project.patternOpacity, onValueChange = { project = project.copy(patternOpacity = it) }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                        Slider(value = project.patternScale, onValueChange = { project = project.copy(patternScale = it) }, valueRange = 0.5f..2.2f, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Slider(value = project.patternRotationDeg, onValueChange = { project = project.copy(patternRotationDeg = it) }, valueRange = -180f..180f, modifier = Modifier.weight(1f))
+                        Slider(value = project.patternTileCount.toFloat(), onValueChange = { project = project.copy(patternTileCount = it.toInt().coerceIn(2, 16)) }, valueRange = 2f..16f, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Slider(value = project.patternOffsetX, onValueChange = { project = project.copy(patternOffsetX = it) }, valueRange = -0.6f..0.6f, modifier = Modifier.weight(1f))
+                        Slider(value = project.patternOffsetY, onValueChange = { project = project.copy(patternOffsetY = it) }, valueRange = -0.6f..0.6f, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
+            // Stickers layer manager
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("STICKERS / COUCHES (${project.stickers.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        TextButton(onClick = {
+                            stickerPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Importer Sticker")
+                        }
+                    }
+                    if (safStickers.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(safStickers, key = { it.uriString }) { asset ->
+                                val tBmp = thumbMap[asset.uriString]
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(60.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val newId = "st_${System.currentTimeMillis()}"
+                                            mutateProject {
+                                                it.copy(
+                                                    stickers = it.stickers + CoverStickerLayer(
+                                                        id = newId,
+                                                        label = asset.displayName,
+                                                        uriString = asset.uriString
+                                                    )
+                                                )
+                                            }
+                                            selectedStickerId = newId
+                                        }
+                                        .padding(4.dp)
+                                ) {
+                                    if (tBmp != null && !tBmp.isRecycled) {
+                                        Image(bitmap = tBmp.asImageBitmap(), contentDescription = asset.displayName, modifier = Modifier.size(44.dp))
+                                    } else {
+                                        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(44.dp))
+                                    }
+                                    Text(asset.displayName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    project.stickers.forEach { st ->
+                        val active = selectedStickerId == st.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                .clickable { selectedStickerId = st.id }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(st.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = {
+                                mutateProject { cur -> cur.copy(stickers = cur.stickers.filterNot { it.id == st.id }) }
+                                if (selectedStickerId == st.id) selectedStickerId = null
+                            }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Supprimer sticker", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    val activeSticker = project.stickers.firstOrNull { it.id == selectedStickerId } ?: project.stickers.lastOrNull()
+                    if (activeSticker != null) {
+                        Text(
+                            "Sticker « ${activeSticker.label} » · Taille ${(activeSticker.scale * 100).toInt()}% · Rot ${activeSticker.rotationDeg.toInt()}° · Opacité ${(activeSticker.alpha * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Slider(
+                                value = activeSticker.offsetX,
+                                onValueChange = { v -> project = project.copy(stickers = project.stickers.map { if (it.id == activeSticker.id) it.copy(offsetX = v) else it }) },
+                                valueRange = -0.5f..0.5f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Slider(
+                                value = activeSticker.offsetY,
+                                onValueChange = { v -> project = project.copy(stickers = project.stickers.map { if (it.id == activeSticker.id) it.copy(offsetY = v) else it }) },
+                                valueRange = -0.5f..0.5f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Slider(
+                                value = activeSticker.scale,
+                                onValueChange = { v -> project = project.copy(stickers = project.stickers.map { if (it.id == activeSticker.id) it.copy(scale = v) else it }) },
+                                valueRange = 0.1f..1.2f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Slider(
+                                value = activeSticker.rotationDeg,
+                                onValueChange = { v -> project = project.copy(stickers = project.stickers.map { if (it.id == activeSticker.id) it.copy(rotationDeg = v) else it }) },
+                                valueRange = -180f..180f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Slider(
+                                value = activeSticker.alpha,
+                                onValueChange = { v -> project = project.copy(stickers = project.stickers.map { if (it.id == activeSticker.id) it.copy(alpha = v) else it }) },
+                                valueRange = 0.1f..1f,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 ContextualAutoModuleCard(
                     moduleTitle = "Cover Studio",
                     onRunAuto = {
                         val (t, a, s) = com.example.core.autopilot.ContextualAutoEngine.suggestCoverFields(
-                            track, title, artist, defaultProfile
+                            track, project.title, project.artist, defaultProfile
                         )
-                        title = t
-                        artist = a
-                        subtitle = s
-                        onMessage("Auto typography proposed (existing artwork preserved untouched)")
+                        mutateProject { it.copy(title = t, artist = a, subtitle = s) }
+                        onMessage("Typographie auto proposée (artwork conservé)")
                     }
                 )
             }
+
+            // Typography + Zoom/Pan controls
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Zoom / Crop: ${"%.2f".format(zoom)}×", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = zoom, onValueChange = { zoom = it }, valueRange = 1.0f..2.5f)
-                    if (sourceBitmap != null && zoom > 1.01f) {
+                    Text("Zoom / Recadrage photo : ${"%.2f".format(project.zoom)}×", style = MaterialTheme.typography.labelSmall)
+                    Slider(value = project.zoom, onValueChange = { project = project.copy(zoom = it) }, valueRange = 1.0f..2.5f)
+                    if (sourceBitmap != null && project.zoom > 1.01f) {
                         Text("Pan X / Y", style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Slider(value = panX, onValueChange = { panX = it }, valueRange = -1f..1f, modifier = Modifier.weight(1f))
-                            Slider(value = panY, onValueChange = { panY = it }, valueRange = -1f..1f, modifier = Modifier.weight(1f))
+                            Slider(value = project.panX, onValueChange = { project = project.copy(panX = it) }, valueRange = -1f..1f, modifier = Modifier.weight(1f))
+                            Slider(value = project.panY, onValueChange = { project = project.copy(panY = it) }, valueRange = -1f..1f, modifier = Modifier.weight(1f))
                         }
                     }
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text("Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = subtitle, onValueChange = { subtitle = it }, label = { Text("Subtitle") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = signature, onValueChange = { signature = it }, label = { Text("Signature / Footer") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = project.projectName, onValueChange = { project = project.copy(projectName = it) }, label = { Text("Nom du projet JSON") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = project.title, onValueChange = { project = project.copy(title = it) }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = project.artist, onValueChange = { project = project.copy(artist = it) }, label = { Text("Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = project.subtitle, onValueChange = { project = project.copy(subtitle = it) }, label = { Text("Subtitle") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = project.signature, onValueChange = { project = project.copy(signature = it) }, label = { Text("Signature / Footer") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             }
+
             lastExported?.let { f ->
                 item {
                     Text("Saved: UAO-DATA/OUTPUT/${f.name}", style = MaterialTheme.typography.bodySmall, color = NominalGreen)
@@ -250,11 +665,46 @@ fun CoverStudioScreen(
             }
         }
     }
+
+    if (showProjectsDialog) {
+        BackHandler { showProjectsDialog = false }
+        AlertDialog(
+            onDismissRequest = { showProjectsDialog = false },
+            title = { Text("Projets Cover (${savedProjects.size})") },
+            text = {
+                if (savedProjects.isEmpty()) {
+                    Text("Aucun projet JSON enregistré dans UAO-DATA/PROJECTS/covers/.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(savedProjects, key = { it.first.absolutePath }) { (file, state) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        mutateProject { state }
+                                        showProjectsDialog = false
+                                        onMessage("Projet chargé : ${file.name}")
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(state.projectName, style = MaterialTheme.typography.titleSmall)
+                                    Text("${state.title} · ${state.patternType.label} · ${state.stickers.size} sticker(s)", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showProjectsDialog = false }) { Text("Fermer") } }
+        )
+    }
 }
 
 /**
  * Pure helper exposed for unit/Robolectric testing: computes power-of-2 `inSampleSize`
- * so the decoded bitmap never blows up RAM on 4 GB devices.
+ * so the decoded bitmap never blows up RAM on low-RAM devices.
  */
 internal fun computeSafeSampleSize(srcWidth: Int, srcHeight: Int, maxDimensionPx: Int): Int {
     if (srcWidth <= 0 || srcHeight <= 0 || maxDimensionPx <= 0) return 1
@@ -272,12 +722,10 @@ internal fun computeSafeSampleSize(srcWidth: Int, srcHeight: Int, maxDimensionPx
 private fun decodeSafeSampledExifBitmap(context: Context, uri: Uri, maxDimensionPx: Int): Bitmap? {
     return try {
         val resolver = context.contentResolver
-        // Pass 1: read dimensions only (zero pixel allocation)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        // Pass 2: read EXIF orientation using built-in API 24 ExifInterface
         val orientation = runCatching {
             resolver.openInputStream(uri)?.use { stream ->
                 ExifInterface(stream).getAttributeInt(
@@ -287,7 +735,6 @@ private fun decodeSafeSampledExifBitmap(context: Context, uri: Uri, maxDimension
             } ?: ExifInterface.ORIENTATION_NORMAL
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-        // Pass 3: decode downsampled bitmap safely
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -336,85 +783,14 @@ internal fun renderCoverBitmap(
     panX: Float = 0f,
     panY: Float = 0f
 ): Bitmap {
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-
-    if (source != null && !source.isRecycled) {
-        val minSide = minOf(source.width, source.height).toFloat()
-        val cropSide = (minSide / zoom.coerceIn(1f, 3f)).toInt().coerceAtLeast(1)
-        val maxLeft = (source.width - cropSide).coerceAtLeast(0)
-        val maxTop = (source.height - cropSide).coerceAtLeast(0)
-        val left = (maxLeft * ((panX.coerceIn(-1f, 1f) + 1f) * 0.5f)).toInt().coerceIn(0, maxLeft)
-        val top = (maxTop * ((panY.coerceIn(-1f, 1f) + 1f) * 0.5f)).toInt().coerceIn(0, maxTop)
-        val srcRect = Rect(left, top, left + cropSide, top + cropSide)
-        val dstRect = Rect(0, 0, sizePx, sizePx)
-        canvas.drawBitmap(source, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
-    } else {
-        val bgPaint = Paint().apply {
-            shader = LinearGradient(
-                0f, 0f, sizePx.toFloat(), sizePx.toFloat(),
-                intArrayOf(Color.rgb(11, 14, 17), Color.rgb(15, 65, 68), Color.rgb(20, 43, 71)),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
-    }
-
-    val scrim = Paint().apply {
-        shader = LinearGradient(
-            0f, sizePx * 0.45f, 0f, sizePx.toFloat(),
-            Color.TRANSPARENT,
-            Color.argb(215, 0, 0, 0),
-            Shader.TileMode.CLAMP
-        )
-    }
-    canvas.drawRect(0f, sizePx * 0.45f, sizePx.toFloat(), sizePx.toFloat(), scrim)
-
-    val pad = sizePx * 0.08f
-    val maxTextWidth = sizePx - pad * 2f
-
-    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = sizePx * 0.085f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(225, 220, 232, 240)
-        textSize = sizePx * 0.045f
-    }
-    val sigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(195, 45, 212, 191)
-        textSize = sizePx * 0.032f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-
-    fun fitTextSize(paint: Paint, text: String, baseSize: Float, minSize: Float) {
-        paint.textSize = baseSize
-        while (paint.textSize > minSize && paint.measureText(text) > maxTextWidth) {
-            paint.textSize -= baseSize * 0.08f
-        }
-    }
-
-    var y = sizePx - pad
-    if (signature.isNotBlank()) {
-        fitTextSize(sigPaint, signature, sizePx * 0.032f, sizePx * 0.020f)
-        canvas.drawText(signature, pad, y, sigPaint)
-        y -= sizePx * 0.06f
-    }
-    if (subtitle.isNotBlank()) {
-        fitTextSize(subPaint, subtitle, sizePx * 0.045f, sizePx * 0.026f)
-        canvas.drawText(subtitle, pad, y, subPaint)
-        y -= sizePx * 0.065f
-    }
-    if (artist.isNotBlank()) {
-        fitTextSize(subPaint, artist, sizePx * 0.048f, sizePx * 0.028f)
-        canvas.drawText(artist, pad, y, subPaint)
-        y -= sizePx * 0.085f
-    }
-    if (title.isNotBlank()) {
-        fitTextSize(titlePaint, title, sizePx * 0.085f, sizePx * 0.038f)
-        canvas.drawText(title, pad, y, titlePaint)
-    }
-    return bmp
+    val fallbackState = CoverProjectState(
+        title = title,
+        artist = artist,
+        subtitle = subtitle,
+        signature = signature,
+        zoom = zoom,
+        panX = panX,
+        panY = panY
+    )
+    return CoverPatternRenderer.renderFullProject(fallbackState, sizePx, source, emptyMap())
 }

@@ -271,17 +271,14 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                     busy = true
                     scope.launch {
                         try {
-                            val (text, usedProviderId) = UaoAiService.streamAdviceRouted(
+                            val (text, _) = UaoAiService.streamAdviceRouted(
                                 context = storage.appContext,
                                 prompt = prompt,
                                 capability = AiCapability.TEXT_CHAT
                             ) { partial -> output = partial }
                             output = text
-                            if (usedProviderId == AiProviderId.GEMINI_FIREBASE.id) {
-                                AiUsageTracker.record(storage.appContext, usedProviderId, prompt.length, text.length)
-                            }
                         } catch (e: Exception) {
-                            onMessage("AI Lyrics unavailable (check connection / opt-in AI): ${e.message ?: "Error"}")
+                            onMessage("Lyrics generation unavailable: ${e.message ?: "Error"}")
                         } finally {
                             busy = false
                         }
@@ -289,7 +286,7 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                 },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().testTag("generate_lyrics_button")
-            ) { Text(if (busy) "Generating via Gemini…" else "Generate / Rewrite Original Lyrics") }
+            ) { Text(if (busy) "Generating…" else "Generate / Rewrite Original Lyrics") }
         }
         item {
             OutlinedTextField(

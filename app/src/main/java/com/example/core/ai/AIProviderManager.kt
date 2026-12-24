@@ -32,42 +32,6 @@ object AIProviderManager {
 
     fun defaultSeedProviders(): List<AiProviderProfile> = listOf(
         AiProviderProfile(
-            id = "gemini_firebase",
-            displayName = "Gemini (Firebase AI Logic)",
-            type = AiProviderType.GEMINI_FIREBASE,
-            endpointUrl = AiProviderType.GEMINI_FIREBASE.defaultEndpoint,
-            modelName = AiProviderType.GEMINI_FIREBASE.defaultModel,
-            temperature = 0.2f,
-            maxTokens = 2048,
-            quotaLimitRequests = 500,
-            timeoutMs = 25_000L,
-            priority = 1,
-            enabled = true,
-            isDefault = true,
-            isCustom = false,
-            requiresApiKey = false,
-            fallbackProviderId = "gemini_direct",
-            capabilities = AiCapability.entries.toSet()
-        ),
-        AiProviderProfile(
-            id = "gemini_direct",
-            displayName = "Gemini Direct API (BYO Key)",
-            type = AiProviderType.GEMINI_DIRECT_API,
-            endpointUrl = AiProviderType.GEMINI_DIRECT_API.defaultEndpoint,
-            modelName = AiProviderType.GEMINI_DIRECT_API.defaultModel,
-            temperature = 0.2f,
-            maxTokens = 1536,
-            quotaLimitRequests = 200,
-            timeoutMs = 20_000L,
-            priority = 2,
-            enabled = false,
-            isDefault = false,
-            isCustom = false,
-            requiresApiKey = true,
-            fallbackProviderId = "openai",
-            capabilities = AiCapability.entries.toSet()
-        ),
-        AiProviderProfile(
             id = "openai",
             displayName = "OpenAI",
             type = AiProviderType.OPENAI,
@@ -158,11 +122,8 @@ object AIProviderManager {
                 }
             }
             val baseList = if (list.isEmpty()) defaultSeedProviders() else list
-            // Ensure newly added built-in seed (gemini_direct) is always visible without wiping user settings
-            val withSeeds = if (baseList.none { it.id == "gemini_direct" }) {
-                baseList + defaultSeedProviders().first { it.id == "gemini_direct" }
-            } else baseList
-            withSeeds.sortedBy { it.priority }
+            val cleaned = baseList.filterNot { it.id == "gemini_firebase" || it.id == "gemini_direct" }
+            (if (cleaned.isEmpty()) defaultSeedProviders() else cleaned).sortedBy { it.priority }
         } catch (_: Exception) {
             defaultSeedProviders()
         }
@@ -240,7 +201,7 @@ object AIProviderManager {
             isDefault = false,
             isCustom = true,
             requiresApiKey = requiresApiKey,
-            fallbackProviderId = "gemini_firebase"
+            fallbackProviderId = "local_server"
         )
         return saveProvider(context, profile, apiKey)
     }
@@ -367,7 +328,7 @@ object AIProviderManager {
         SecureKeyVault.readSecret(context, secretSlotId(provider.id))
 
     fun maskedApiKey(context: Context, provider: AiProviderProfile): String {
-        if (!provider.requiresApiKey) return if (provider.type == AiProviderType.GEMINI_FIREBASE) "Built-in App Check" else "Optional"
+        if (!provider.requiresApiKey) return "Optional"
         return SecureKeyVault.maskedPreview(context, secretSlotId(provider.id))
     }
 
@@ -419,7 +380,7 @@ object AIProviderManager {
         getConsentState(context).allowAudioOrFingerprintUpload
 
     fun isPaidProvider(profile: AiProviderProfile): Boolean {
-        if (profile.type == AiProviderType.GEMINI_FIREBASE || profile.type == AiProviderType.LOCAL_SERVER) return false
+        if (profile.type == AiProviderType.LOCAL_SERVER) return false
         if (AIRouter.isLocalEndpoint(profile.endpointUrl)) return false
         return profile.requiresApiKey
     }
@@ -430,7 +391,7 @@ object AIProviderManager {
         return try {
             val o = JSONObject(raw)
             AiRoutingChainConfig(
-                primaryId = o.optString("primaryId", "gemini_firebase").ifBlank { "gemini_firebase" },
+                primaryId = o.optString("primaryId", "local_server").ifBlank { "local_server" },
                 backup1Id = o.optString("backup1Id").ifBlank { null },
                 backup2Id = o.optString("backup2Id").ifBlank { null },
                 allowPaidFallback = o.optBoolean("allowPaidFallback", false)
@@ -509,7 +470,7 @@ object AIProviderManager {
                 setRoutingChain(
                     context,
                     AiRoutingChainConfig(
-                        primaryId = c.optString("primaryId", "gemini_firebase"),
+                        primaryId = c.optString("primaryId", "local_server").ifBlank { "local_server" },
                         backup1Id = c.optString("backup1Id").ifBlank { null },
                         backup2Id = c.optString("backup2Id").ifBlank { null },
                         allowPaidFallback = c.optBoolean("allowPaidFallback", false)
