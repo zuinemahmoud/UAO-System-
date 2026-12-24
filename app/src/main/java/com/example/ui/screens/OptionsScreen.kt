@@ -123,6 +123,32 @@ fun OptionsScreen(
                 )
             }
 
+            if (matches("theme themes couleur apparence sombre clair dark light palette wcag amber emerald neon nordic solar rose crimson ocean forest monochrome")) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth().testTag("options_theme_card")) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "Thèmes & Apparence (${UaoThemeId.entries.size} palettes WCAG AA)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            com.example.ui.components.ThemeSwatchPicker(
+                                selectedTheme = selectedTheme,
+                                onSelectTheme = { tid -> selectedTheme = tid }
+                            )
+                            Text(
+                                "Appuyez sur Enregistrer pour appliquer le thème de façon permanente, ou changez-le instantanément depuis le menu flottant intelligent.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             if (matches("intelligence native smart engine hors ligne modeles llm hardware ram seuils binaires modes")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_smart_intelligence_center")) {

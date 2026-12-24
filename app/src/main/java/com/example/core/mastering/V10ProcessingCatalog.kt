@@ -995,6 +995,181 @@ object V10ProcessingCatalog {
                 V10ChainNode("mf_6", "stereo_width", params = mapOf("width" to 1.12)),
                 V10ChainNode("mf_7", "limiter", params = mapOf("gainDb" to 0.5, "ceilingDb" to -1.0, "releaseMs" to 55.0))
             )
+        ),
+        V10ProcessingPreset(
+            id = "lofi_tape",
+            name = "Lo-Fi Tape Warmth",
+            description = "Vintage cassette saturation, softened highs & cozy mid warmth.",
+            targetLufs = -14.5,
+            targetTruePeakDbtp = -1.2,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("lf_1", "warmth", params = mapOf("gainDb" to 2.25)),
+                V10ChainNode("lf_2", "tape_saturation", params = mapOf("drive" to 0.48), dryWet = 0.72),
+                V10ChainNode("lf_3", "harshness_reduction", params = mapOf("freqHz" to 4800.0, "cutDb" to 2.5, "q" to 1.4)),
+                V10ChainNode("lf_4", "compressor", params = mapOf("thresholdDb" to -18.0, "ratio" to 2.2, "attackMs" to 25.0, "releaseMs" to 210.0, "kneeDb" to 8.0, "makeupDb" to 1.0)),
+                V10ChainNode("lf_5", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.2, "releaseMs" to 80.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "acoustic_intimate",
+            name = "Acoustic Intimate",
+            description = "Natural guitar/piano dynamics with open air and subtle body.",
+            targetLufs = -16.0,
+            targetTruePeakDbtp = -1.2,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("ac_1", "silence_management", params = mapOf("hpfHz" to 26.0)),
+                V10ChainNode("ac_2", "mud_reduction", params = mapOf("freqHz" to 230.0, "cutDb" to 1.25, "q" to 1.4)),
+                V10ChainNode("ac_3", "air", params = mapOf("gainDb" to 1.5)),
+                V10ChainNode("ac_4", "spatial_enhancement", params = mapOf("amount" to 0.2)),
+                V10ChainNode("ac_5", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.2, "releaseMs" to 85.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "podcast_broadcast",
+            name = "Podcast & Radio Pro",
+            description = "Speech intelligibility, plosive/sibilance control & EBU headroom.",
+            targetLufs = -16.0,
+            targetTruePeakDbtp = -1.5,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("pb_1", "silence_management", params = mapOf("hpfHz" to 42.0)),
+                V10ChainNode("pb_2", "vocal_restore", params = mapOf("dePlosiveHz" to 95.0, "deBreathDb" to 5.5, "deEssAmount" to 0.45, "clarityDb" to 1.5)),
+                V10ChainNode("pb_3", "presence", params = mapOf("gainDb" to 1.75, "q" to 1.3)),
+                V10ChainNode("pb_4", "compressor", params = mapOf("thresholdDb" to -20.0, "ratio" to 3.2, "attackMs" to 10.0, "releaseMs" to 110.0, "kneeDb" to 6.0, "makeupDb" to 2.0)),
+                V10ChainNode("pb_5", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.5, "releaseMs" to 60.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "hiphop_trap_sub",
+            name = "Hip-Hop / Trap Sub",
+            description = "Centered 808 punch, tight transient snap & crisp hi-hat air.",
+            targetLufs = -10.0,
+            targetTruePeakDbtp = -0.8,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("ht_1", "mono_compatibility", params = mapOf("crossoverHz" to 135.0)),
+                V10ChainNode("ht_2", "bass_enhancement", params = mapOf("amount" to 0.45)),
+                V10ChainNode("ht_3", "punch_enhancer", params = mapOf("amount" to 0.4)),
+                V10ChainNode("ht_4", "air", params = mapOf("gainDb" to 1.25)),
+                V10ChainNode("ht_5", "soft_clipper", params = mapOf("drive" to 0.35, "ceilingDb" to -0.5)),
+                V10ChainNode("ht_6", "limiter", params = mapOf("gainDb" to 1.25, "ceilingDb" to -0.8, "releaseMs" to 42.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "rock_metal_glue",
+            name = "Rock / Metal Glue",
+            description = "Controlled guitars, midrange clarity & energetic bus glue.",
+            targetLufs = -10.5,
+            targetTruePeakDbtp = -0.9,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("rm_1", "silence_management", params = mapOf("hpfHz" to 30.0)),
+                V10ChainNode("rm_2", "harshness_reduction", params = mapOf("freqHz" to 3600.0, "cutDb" to 1.75, "q" to 2.0)),
+                V10ChainNode("rm_3", "multiband_compressor", params = mapOf("lowThreshDb" to -17.0, "midThreshDb" to -15.0, "highThreshDb" to -17.0, "ratio" to 2.6)),
+                V10ChainNode("rm_4", "tube_coloration", params = mapOf("drive" to 0.25), dryWet = 0.55),
+                V10ChainNode("rm_5", "limiter", params = mapOf("gainDb" to 1.0, "ceilingDb" to -0.9, "releaseMs" to 45.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "afrobeat_groove",
+            name = "Afrobeat / Reggaeton",
+            description = "Warm rhythmic low-end, lively percussion & wide stereo chorus.",
+            targetLufs = -11.0,
+            targetTruePeakDbtp = -1.0,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("af_1", "mono_compatibility", params = mapOf("crossoverHz" to 120.0)),
+                V10ChainNode("af_2", "bass_enhancement", params = mapOf("amount" to 0.35)),
+                V10ChainNode("af_3", "transient_shaper", params = mapOf("attack" to 0.3, "sustain" to 0.05)),
+                V10ChainNode("af_4", "brightness", params = mapOf("gainDb" to 1.0)),
+                V10ChainNode("af_5", "stereo_width", params = mapOf("width" to 1.15)),
+                V10ChainNode("af_6", "limiter", params = mapOf("gainDb" to 0.75, "ceilingDb" to -1.0, "releaseMs" to 50.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "classical_pure",
+            name = "Classical Pure Dynamics",
+            description = "Preserve orchestral crests with gentle -20 LUFS transparent ceiling.",
+            targetLufs = -20.0,
+            targetTruePeakDbtp = -1.5,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("cl_1", "silence_management", params = mapOf("hpfHz" to 18.0)),
+                V10ChainNode("cl_2", "air", params = mapOf("gainDb" to 0.5)),
+                V10ChainNode("cl_3", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.5, "releaseMs" to 120.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "dereverb_room_fix",
+            name = "De-Reverb Room Fix",
+            description = "Tames boxy room echo & sharpens vocal/instrument focus.",
+            targetLufs = -15.0,
+            targetTruePeakDbtp = -1.0,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("dr_1", "de_reverb", params = mapOf("strength" to 0.55, "decayMs" to 420.0, "spectralFloor" to 0.14)),
+                V10ChainNode("dr_2", "mud_reduction", params = mapOf("freqHz" to 280.0, "cutDb" to 2.25, "q" to 1.7)),
+                V10ChainNode("dr_3", "presence", params = mapOf("gainDb" to 1.25, "q" to 1.2)),
+                V10ChainNode("dr_4", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.0, "releaseMs" to 65.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "clipping_rescue",
+            name = "Clipping & Distortion Rescue",
+            description = "Repairs peaks, softens harsh distortion fizz & restores headroom.",
+            targetLufs = -14.5,
+            targetTruePeakDbtp = -1.2,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("cr_1", "clipping_correction", params = mapOf("strength" to 0.85)),
+                V10ChainNode("cr_2", "distortion_reduction", params = mapOf("strength" to 0.55, "kneeThreshold" to 0.62, "fizzReduction" to 0.45)),
+                V10ChainNode("cr_3", "harshness_reduction", params = mapOf("freqHz" to 4100.0, "cutDb" to 2.0, "q" to 2.2)),
+                V10ChainNode("cr_4", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.2, "releaseMs" to 70.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "vinyl_master",
+            name = "Vinyl & Analog Archival",
+            description = "De-click/crackle, sub-sonic mono & warm mastering balance.",
+            targetLufs = -16.0,
+            targetTruePeakDbtp = -1.5,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("vn_1", "de_click", params = mapOf("sensitivity" to 0.62)),
+                V10ChainNode("vn_2", "de_crackle", params = mapOf("sensitivity" to 0.35)),
+                V10ChainNode("vn_3", "mono_compatibility", params = mapOf("crossoverHz" to 150.0)),
+                V10ChainNode("vn_4", "warmth", params = mapOf("gainDb" to 1.0)),
+                V10ChainNode("vn_5", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.5, "releaseMs" to 85.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "apple_music_ready",
+            name = "Apple Music (-16 LUFS)",
+            description = "Sound Check friendly dynamics with generous -1.0 dBTP ceiling.",
+            targetLufs = -16.0,
+            targetTruePeakDbtp = -1.0,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("am_1", "silence_management", params = mapOf("hpfHz" to 22.0)),
+                V10ChainNode("am_2", "spectral_balance", params = mapOf("lowDb" to 0.5, "midDb" to 0.0, "highDb" to 0.5)),
+                V10ChainNode("am_3", "loudness_optimization", params = mapOf("targetLufs" to -16.0, "truePeakDbtp" to -1.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "youtube_loudness",
+            name = "YouTube (-14 LUFS)",
+            description = "Balanced video soundtrack loudness with controlled vocal midrange.",
+            targetLufs = -14.0,
+            targetTruePeakDbtp = -1.0,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("yt_1", "silence_management", params = mapOf("hpfHz" to 26.0)),
+                V10ChainNode("yt_2", "clarity_enhancer", params = mapOf("amount" to 0.3)),
+                V10ChainNode("yt_3", "compressor", params = mapOf("thresholdDb" to -16.0, "ratio" to 2.2, "attackMs" to 18.0, "releaseMs" to 145.0, "kneeDb" to 6.0, "makeupDb" to 0.75)),
+                V10ChainNode("yt_4", "streaming_delivery", params = mapOf("targetLufs" to -14.0, "truePeakDbtp" to -1.0))
+            )
         )
     )
 }

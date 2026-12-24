@@ -89,6 +89,120 @@ object LivePresetManager {
                 compRatio = 3.0f,
                 outputGainDb = -3.0f
             )
+        ),
+        LivePreset(
+            id = "builtin_acoustic_live",
+            name = "Acoustic Live",
+            description = "Open shimmer, tight low-mid & transparent compression",
+            category = "Acoustic",
+            params = LiveDspParams(
+                lowEqDb = 0.5f,
+                midEqDb = -0.8f,
+                highEqDb = 2.0f,
+                compThresholdDb = -18f,
+                compRatio = 1.8f,
+                saturationDrive = 0.05f,
+                limiterCeilingDb = -1.0f
+            )
+        ),
+        LivePreset(
+            id = "builtin_trap_808",
+            name = "Trap / 808 Punch",
+            description = "Sub weight, crisp top & tight peak saturation",
+            category = "Urban",
+            params = LiveDspParams(
+                lowEqDb = 3.5f,
+                midEqDb = -1.2f,
+                highEqDb = 1.8f,
+                compThresholdDb = -14f,
+                compRatio = 3.2f,
+                saturationDrive = 0.34f,
+                limiterCeilingDb = -0.6f
+            )
+        ),
+        LivePreset(
+            id = "builtin_vocal_air",
+            name = "Vocal Air Studio",
+            description = "Bright presence lift with gentle rumble cut",
+            category = "Voice",
+            params = LiveDspParams(
+                lowEqDb = -2.5f,
+                midEqDb = 2.0f,
+                highEqDb = 3.0f,
+                compThresholdDb = -19f,
+                compRatio = 2.6f,
+                saturationDrive = 0.08f,
+                limiterCeilingDb = -1.0f
+            )
+        ),
+        LivePreset(
+            id = "builtin_lofi_chill",
+            name = "Lo-Fi Chill Tape",
+            description = "Rolled-off highs, warm mids & rich analog drive",
+            category = "Creative",
+            params = LiveDspParams(
+                lowEqDb = 1.8f,
+                midEqDb = 1.0f,
+                highEqDb = -3.2f,
+                compThresholdDb = -20f,
+                compRatio = 2.5f,
+                saturationDrive = 0.45f,
+                limiterCeilingDb = -1.2f
+            )
+        ),
+        LivePreset(
+            id = "builtin_monitor_bright",
+            name = "Studio Monitor Bright",
+            description = "Analytical upper-mid check for harshness & mix translation",
+            category = "Reference",
+            params = LiveDspParams(
+                lowEqDb = -0.5f,
+                midEqDb = 0.8f,
+                highEqDb = 2.4f,
+                compRatio = 1.0f,
+                limiterCeilingDb = -0.8f
+            )
+        ),
+        LivePreset(
+            id = "builtin_club_dj",
+            name = "Club DJ Energy",
+            description = "High-energy bass boost, bright highs & firm limiter",
+            category = "Club",
+            params = LiveDspParams(
+                lowEqDb = 3.0f,
+                midEqDb = -0.5f,
+                highEqDb = 2.5f,
+                compThresholdDb = -13f,
+                compRatio = 3.8f,
+                saturationDrive = 0.28f,
+                limiterCeilingDb = -0.5f
+            )
+        ),
+        LivePreset(
+            id = "builtin_classical_wide",
+            name = "Classical Dynamic",
+            description = "Uncompressed dynamic contour with subtle concert warmth",
+            category = "Listening",
+            params = LiveDspParams(
+                lowEqDb = 0.6f,
+                midEqDb = 0.0f,
+                highEqDb = 0.6f,
+                compRatio = 1.2f,
+                compThresholdDb = -12f,
+                limiterCeilingDb = -1.5f
+            )
+        ),
+        LivePreset(
+            id = "builtin_mono_check",
+            name = "Mono Phase Check",
+            description = "Instant mono fold-down to verify stereo phase compatibility",
+            category = "Reference",
+            params = LiveDspParams(
+                liveEnabled = true,
+                monoFoldDown = true,
+                compRatio = 1.0f,
+                limiterCeilingDb = -0.8f
+            )
         )
     )
 

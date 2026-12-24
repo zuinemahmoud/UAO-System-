@@ -72,7 +72,9 @@ fun AutopilotAndDinScreen(
     onSelectDinV7Mode: (DinControlMode) -> Unit = {},
     onUpdateDinV7Options: (String, Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onRunDinV7: (AudioTrackItem) -> Unit = {},
-    onApproveDinV7Assisted: () -> Unit = {}
+    onApproveDinV7Assisted: () -> Unit = {},
+    latestAnalysis: AnalysisResult? = null,
+    onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {}
 ) {
     val context = LocalContext.current
     var pendingBgTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
@@ -485,6 +487,25 @@ fun AutopilotAndDinScreen(
                                     }
                                 }
                             }
+                        }
+                        val leaPlans = remember(activeTrack?.id, latestAnalysis?.analyzedAt, companionInput) {
+                            LeaWorkflowEngine.proposeWorkflows(
+                                track = activeTrack,
+                                analysis = latestAnalysis,
+                                userQuery = companionInput
+                            ).take(2)
+                        }
+                        Text(
+                            "LÉA · CALCULS & WORKFLOWS APPLICABLES (1 CLIC)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        leaPlans.forEachIndexed { idx, plan ->
+                            com.example.ui.components.LeaWorkflowPlanCard(
+                                plan = plan,
+                                onApplyWorkflow = onApplyLeaWorkflow,
+                                initiallyExpanded = idx == 0
+                            )
                         }
                     }
                 }

@@ -14,14 +14,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * Centralized 4-theme catalog for UAO System with WCAG AA contrast design tokens.
+ * Centralized 14-theme catalog for UAO System with WCAG AA contrast design tokens.
  * Backwards-compatible with legacy boolean `darkTheme`.
  */
-enum class UaoThemeId(val label: String, val isDark: Boolean) {
-    DARK_STUDIO("Dark Studio", true),
-    LIGHT_STUDIO("Light Studio", false),
-    MIDNIGHT("Midnight", true),
-    PROFESSIONAL("Professional", true);
+enum class UaoThemeId(
+    val label: String,
+    val isDark: Boolean,
+    val subtitle: String = ""
+) {
+    DARK_STUDIO("Dark Studio", true, "Obsidienne & cyan studio"),
+    LIGHT_STUDIO("Light Studio", false, "Clair net & haute lisibilité"),
+    MIDNIGHT("Midnight", true, "Bleu nuit OLED profond"),
+    PROFESSIONAL("Professional", true, "Graphite broadcast & or"),
+    AMBER_ANALOG("Amber Analog", true, "Console chaude & VU ambre"),
+    EMERALD_BROADCAST("Emerald Broadcast", true, "Ardoise & phosphore émeraude"),
+    NEON_SYNTH("Neon Synth", true, "Indigo nocturne & magenta"),
+    NORDIC_FROST("Nordic Frost", false, "Givre boréal & bleu glacier"),
+    SOLAR_SAND("Solar Sand", false, "Sable doux & terre cuite"),
+    ROSE_QUARTZ("Rose Quartz", false, "Albâtre clair & rose baie"),
+    CRIMSON_MASTER("Crimson Master", true, "Charbon mat & rubis master"),
+    OCEAN_DEPTH("Ocean Depth", true, "Pétrole abyssal & écume"),
+    FOREST_TAPE("Forest Tape", true, "Pin sombre & sauge analogique"),
+    MONOCHROME_PRO("Monochrome Pro", true, "Noir studio & argent pur");
 
     companion object {
         fun fromId(raw: String?, fallbackDark: Boolean = true): UaoThemeId =
@@ -125,7 +139,6 @@ private val LightStudioColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF7F1D1D)
 )
 
-// Deep OLED-friendly blue-black Midnight Console palette (WCAG AA compliant contrast)
 private val MidnightColorScheme = darkColorScheme(
     primary = Color(0xFF7DD3FC),
     onPrimary = Color(0xFF042033),
@@ -158,7 +171,6 @@ private val MidnightColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFECACA)
 )
 
-// Neutral Broadcast Graphite Professional palette (low eye fatigue, neutral gray for mixing)
 private val ProfessionalColorScheme = darkColorScheme(
     primary = Color(0xFFE5A93C),
     onPrimary = Color(0xFF261900),
@@ -191,11 +203,351 @@ private val ProfessionalColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFECACA)
 )
 
+// 5. Warm espresso analog console with glowing VU amber
+private val AmberAnalogColorScheme = darkColorScheme(
+    primary = Color(0xFFF59E0B),
+    onPrimary = Color(0xFF271500),
+    primaryContainer = Color(0xFF422806),
+    onPrimaryContainer = Color(0xFFFDE68A),
+    secondary = Color(0xFFEA8A5E),
+    onSecondary = Color(0xFF2C1004),
+    secondaryContainer = Color(0xFF3E1F12),
+    onSecondaryContainer = Color(0xFFFFD8C4),
+    tertiary = Color(0xFF86EFAC),
+    onTertiary = Color(0xFF052E16),
+    tertiaryContainer = Color(0xFF103620),
+    onTertiaryContainer = Color(0xFFDCFCE7),
+    background = Color(0xFF120E0B),
+    onBackground = Color(0xFFF5ECE3),
+    surface = Color(0xFF1C1612),
+    onSurface = Color(0xFFF5ECE3),
+    surfaceVariant = Color(0xFF282019),
+    onSurfaceVariant = Color(0xFFC2B2A2),
+    surfaceContainerLowest = Color(0xFF120E0B),
+    surfaceContainerLow = Color(0xFF1C1612),
+    surfaceContainer = Color(0xFF282019),
+    surfaceContainerHigh = Color(0xFF342A21),
+    surfaceContainerHighest = Color(0xFF413429),
+    outline = Color(0xFF5A4839),
+    outlineVariant = Color(0xFF392D23),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF3B0909),
+    errorContainer = Color(0xFF451414),
+    onErrorContainer = Color(0xFFFECACA)
+)
+
+// 6. Slate broadcast rack with emerald phosphor meters
+private val EmeraldBroadcastColorScheme = darkColorScheme(
+    primary = Color(0xFF34D399),
+    onPrimary = Color(0xFF022C22),
+    primaryContainer = Color(0xFF093A2E),
+    onPrimaryContainer = Color(0xFFA7F3D0),
+    secondary = Color(0xFF60A5FA),
+    onSecondary = Color(0xFF082040),
+    secondaryContainer = Color(0xFF122C4D),
+    onSecondaryContainer = Color(0xFFDBEAFE),
+    tertiary = Color(0xFFFBBF24),
+    onTertiary = Color(0xFF2A1900),
+    tertiaryContainer = Color(0xFF3E2908),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    background = Color(0xFF07110F),
+    onBackground = Color(0xFFE7F5F0),
+    surface = Color(0xFF0F1D1A),
+    onSurface = Color(0xFFE7F5F0),
+    surfaceVariant = Color(0xFF182A26),
+    onSurfaceVariant = Color(0xFF9FBAB2),
+    surfaceContainerLowest = Color(0xFF07110F),
+    surfaceContainerLow = Color(0xFF0F1D1A),
+    surfaceContainer = Color(0xFF182A26),
+    surfaceContainerHigh = Color(0xFF223732),
+    surfaceContainerHighest = Color(0xFF2C453F),
+    outline = Color(0xFF35544C),
+    outlineVariant = Color(0xFF20342F),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF3F0712),
+    errorContainer = Color(0xFF46131D),
+    onErrorContainer = Color(0xFFFFE4E6)
+)
+
+// 7. Nocturnal indigo synthwave rack with electric magenta & cyan
+private val NeonSynthColorScheme = darkColorScheme(
+    primary = Color(0xFFF472B6),
+    onPrimary = Color(0xFF360622),
+    primaryContainer = Color(0xFF4A1233),
+    onPrimaryContainer = Color(0xFFFCE7F3),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF042235),
+    secondaryContainer = Color(0xFF0E2F4A),
+    onSecondaryContainer = Color(0xFFE0F2FE),
+    tertiary = Color(0xFFC084FC),
+    onTertiary = Color(0xFF260947),
+    tertiaryContainer = Color(0xFF351659),
+    onTertiaryContainer = Color(0xFFF3E8FF),
+    background = Color(0xFF0C0818),
+    onBackground = Color(0xFFF1ECFA),
+    surface = Color(0xFF151028),
+    onSurface = Color(0xFFF1ECFA),
+    surfaceVariant = Color(0xFF20183A),
+    onSurfaceVariant = Color(0xFFB7ACD4),
+    surfaceContainerLowest = Color(0xFF0C0818),
+    surfaceContainerLow = Color(0xFF151028),
+    surfaceContainer = Color(0xFF20183A),
+    surfaceContainerHigh = Color(0xFF2B214C),
+    surfaceContainerHighest = Color(0xFF372B5E),
+    outline = Color(0xFF4A3B7A),
+    outlineVariant = Color(0xFF2C224A),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF400612),
+    errorContainer = Color(0xFF4A1220),
+    onErrorContainer = Color(0xFFFFE4E6)
+)
+
+// 8. Crisp icy light palette — Nordic Frost
+private val NordicFrostColorScheme = lightColorScheme(
+    primary = Color(0xFF0369A1),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = Color(0xFF0F766E),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFCCFBF1),
+    onSecondaryContainer = Color(0xFF134E4A),
+    tertiary = Color(0xFF4338CA),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFE0E7FF),
+    onTertiaryContainer = Color(0xFF312E81),
+    background = Color(0xFFF2F7FB),
+    onBackground = Color(0xFF0F1E2E),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F1E2E),
+    surfaceVariant = Color(0xFFE4EEF6),
+    onSurfaceVariant = Color(0xFF475B6F),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7FAFD),
+    surfaceContainer = Color(0xFFEAF2F8),
+    surfaceContainerHigh = Color(0xFFDCE8F2),
+    surfaceContainerHighest = Color(0xFFCEDEEB),
+    outline = Color(0xFFAEC3D4),
+    outlineVariant = Color(0xFFD2E0EC),
+    error = Color(0xFFBE123C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337)
+)
+
+// 9. Warm parchment light palette — Solar Sand
+private val SolarSandColorScheme = lightColorScheme(
+    primary = Color(0xFFB45309),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFEF3C7),
+    onPrimaryContainer = Color(0xFF78350F),
+    secondary = Color(0xFF9A3412),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFFEDD5),
+    onSecondaryContainer = Color(0xFF7C2D12),
+    tertiary = Color(0xFF0F766E),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFCCFBF1),
+    onTertiaryContainer = Color(0xFF115E59),
+    background = Color(0xFFFAF5EC),
+    onBackground = Color(0xFF281F14),
+    surface = Color(0xFFFFFDF9),
+    onSurface = Color(0xFF281F14),
+    surfaceVariant = Color(0xFFF0E6D6),
+    onSurfaceVariant = Color(0xFF625442),
+    surfaceContainerLowest = Color(0xFFFFFDF9),
+    surfaceContainerLow = Color(0xFFFCF7EE),
+    surfaceContainer = Color(0xFFF3EADC),
+    surfaceContainerHigh = Color(0xFFEAE0CE),
+    surfaceContainerHighest = Color(0xFFDFD2BC),
+    outline = Color(0xFFC2B299),
+    outlineVariant = Color(0xFFE2D6C2),
+    error = Color(0xFFB91C1C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
+)
+
+// 10. Soft blush alabaster light palette — Rose Quartz
+private val RoseQuartzColorScheme = lightColorScheme(
+    primary = Color(0xFFBE185D),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFCE7F3),
+    onPrimaryContainer = Color(0xFF831843),
+    secondary = Color(0xFF6D28D9),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFEDE9FE),
+    onSecondaryContainer = Color(0xFF4C1D95),
+    tertiary = Color(0xFF0E7490),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFCFFAFE),
+    onTertiaryContainer = Color(0xFF164E63),
+    background = Color(0xFFFBF4F7),
+    onBackground = Color(0xFF291420),
+    surface = Color(0xFFFFFAFC),
+    onSurface = Color(0xFF291420),
+    surfaceVariant = Color(0xFFF2E4EB),
+    onSurfaceVariant = Color(0xFF644957),
+    surfaceContainerLowest = Color(0xFFFFFAFC),
+    surfaceContainerLow = Color(0xFFFDF5F9),
+    surfaceContainer = Color(0xFFF4E7EE),
+    surfaceContainerHigh = Color(0xFFEBDAE3),
+    surfaceContainerHighest = Color(0xFFE0CBD6),
+    outline = Color(0xFFC7AAB8),
+    outlineVariant = Color(0xFFE5D2DC),
+    error = Color(0xFFB91C1C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
+)
+
+// 11. Matte charcoal mastering desk with ruby crimson & brass
+private val CrimsonMasterColorScheme = darkColorScheme(
+    primary = Color(0xFFFB7185),
+    onPrimary = Color(0xFF3E0713),
+    primaryContainer = Color(0xFF4F1320),
+    onPrimaryContainer = Color(0xFFFFE4E6),
+    secondary = Color(0xFFFBBF24),
+    onSecondary = Color(0xFF2B1A00),
+    secondaryContainer = Color(0xFF3D2806),
+    onSecondaryContainer = Color(0xFFFEF3C7),
+    tertiary = Color(0xFF93C5FD),
+    onTertiary = Color(0xFF092140),
+    tertiaryContainer = Color(0xFF162F4E),
+    onTertiaryContainer = Color(0xFFDBEAFE),
+    background = Color(0xFF100C0D),
+    onBackground = Color(0xFFF6ECED),
+    surface = Color(0xFF1A1315),
+    onSurface = Color(0xFFF6ECED),
+    surfaceVariant = Color(0xFF261C1F),
+    onSurfaceVariant = Color(0xFFC2AFB4),
+    surfaceContainerLowest = Color(0xFF100C0D),
+    surfaceContainerLow = Color(0xFF1A1315),
+    surfaceContainer = Color(0xFF261C1F),
+    surfaceContainerHigh = Color(0xFF33262A),
+    surfaceContainerHighest = Color(0xFF403035),
+    outline = Color(0xFF564047),
+    outlineVariant = Color(0xFF38282D),
+    error = Color(0xFFFF6B6B),
+    onError = Color(0xFF3A0404),
+    errorContainer = Color(0xFF4A1010),
+    onErrorContainer = Color(0xFFFFD6D6)
+)
+
+// 12. Abyssal petrol blue-green — Ocean Depth
+private val OceanDepthColorScheme = darkColorScheme(
+    primary = Color(0xFF22D3EE),
+    onPrimary = Color(0xFF022830),
+    primaryContainer = Color(0xFF083944),
+    onPrimaryContainer = Color(0xFFCFFAFE),
+    secondary = Color(0xFF5EEAD4),
+    onSecondary = Color(0xFF032A26),
+    secondaryContainer = Color(0xFF0B3B35),
+    onSecondaryContainer = Color(0xFFCCFBF1),
+    tertiary = Color(0xFF818CF8),
+    onTertiary = Color(0xFF13164A),
+    tertiaryContainer = Color(0xFF1F235E),
+    onTertiaryContainer = Color(0xFFE0E7FF),
+    background = Color(0xFF041016),
+    onBackground = Color(0xFFE4F4F7),
+    surface = Color(0xFF0A1B24),
+    onSurface = Color(0xFFE4F4F7),
+    surfaceVariant = Color(0xFF122834),
+    onSurfaceVariant = Color(0xFF94B5C2),
+    surfaceContainerLowest = Color(0xFF041016),
+    surfaceContainerLow = Color(0xFF0A1B24),
+    surfaceContainer = Color(0xFF122834),
+    surfaceContainerHigh = Color(0xFF1B3645),
+    surfaceContainerHighest = Color(0xFF244456),
+    outline = Color(0xFF2D5368),
+    outlineVariant = Color(0xFF193240),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF3D0909),
+    errorContainer = Color(0xFF441414),
+    onErrorContainer = Color(0xFFFECACA)
+)
+
+// 13. Deep pine studio rack with sage green & ochre tape
+private val ForestTapeColorScheme = darkColorScheme(
+    primary = Color(0xFF86EFAC),
+    onPrimary = Color(0xFF052B14),
+    primaryContainer = Color(0xFF113C22),
+    onPrimaryContainer = Color(0xFFDCFCE7),
+    secondary = Color(0xFFEAB308),
+    onSecondary = Color(0xFF261C00),
+    secondaryContainer = Color(0xFF3A2B04),
+    onSecondaryContainer = Color(0xFFFEF9C3),
+    tertiary = Color(0xFF67E8F9),
+    onTertiary = Color(0xFF042A32),
+    tertiaryContainer = Color(0xFF0E3A44),
+    onTertiaryContainer = Color(0xFFCFFAFE),
+    background = Color(0xFF0A110C),
+    onBackground = Color(0xFFE9F3EC),
+    surface = Color(0xFF121C15),
+    onSurface = Color(0xFFE9F3EC),
+    surfaceVariant = Color(0xFF1C2920),
+    onSurfaceVariant = Color(0xFFA2B8A8),
+    surfaceContainerLowest = Color(0xFF0A110C),
+    surfaceContainerLow = Color(0xFF121C15),
+    surfaceContainer = Color(0xFF1C2920),
+    surfaceContainerHigh = Color(0xFF26362B),
+    surfaceContainerHighest = Color(0xFF314437),
+    outline = Color(0xFF3E5645),
+    outlineVariant = Color(0xFF25352A),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF3F0712),
+    errorContainer = Color(0xFF47121E),
+    onErrorContainer = Color(0xFFFFE4E6)
+)
+
+// 14. Pure high-contrast Monochrome Pro
+private val MonochromeProColorScheme = darkColorScheme(
+    primary = Color(0xFFF1F5F9),
+    onPrimary = Color(0xFF09090B),
+    primaryContainer = Color(0xFF27272A),
+    onPrimaryContainer = Color(0xFFF8FAFC),
+    secondary = Color(0xFFA1A1AA),
+    onSecondary = Color(0xFF09090B),
+    secondaryContainer = Color(0xFF222226),
+    onSecondaryContainer = Color(0xFFE4E4E7),
+    tertiary = Color(0xFFD4D4D8),
+    onTertiary = Color(0xFF09090B),
+    tertiaryContainer = Color(0xFF303036),
+    onTertiaryContainer = Color(0xFFF4F4F5),
+    background = Color(0xFF09090B),
+    onBackground = Color(0xFFFAFAFA),
+    surface = Color(0xFF121215),
+    onSurface = Color(0xFFFAFAFA),
+    surfaceVariant = Color(0xFF1E1E22),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    surfaceContainerLowest = Color(0xFF09090B),
+    surfaceContainerLow = Color(0xFF121215),
+    surfaceContainer = Color(0xFF1E1E22),
+    surfaceContainerHigh = Color(0xFF28282E),
+    surfaceContainerHighest = Color(0xFF34343B),
+    outline = Color(0xFF45454E),
+    outlineVariant = Color(0xFF2B2B32),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF3A0606),
+    errorContainer = Color(0xFF431313),
+    onErrorContainer = Color(0xFFFECACA)
+)
+
 fun colorSchemeForTheme(themeId: UaoThemeId): ColorScheme = when (themeId) {
     UaoThemeId.DARK_STUDIO -> DarkStudioColorScheme
     UaoThemeId.LIGHT_STUDIO -> LightStudioColorScheme
     UaoThemeId.MIDNIGHT -> MidnightColorScheme
     UaoThemeId.PROFESSIONAL -> ProfessionalColorScheme
+    UaoThemeId.AMBER_ANALOG -> AmberAnalogColorScheme
+    UaoThemeId.EMERALD_BROADCAST -> EmeraldBroadcastColorScheme
+    UaoThemeId.NEON_SYNTH -> NeonSynthColorScheme
+    UaoThemeId.NORDIC_FROST -> NordicFrostColorScheme
+    UaoThemeId.SOLAR_SAND -> SolarSandColorScheme
+    UaoThemeId.ROSE_QUARTZ -> RoseQuartzColorScheme
+    UaoThemeId.CRIMSON_MASTER -> CrimsonMasterColorScheme
+    UaoThemeId.OCEAN_DEPTH -> OceanDepthColorScheme
+    UaoThemeId.FOREST_TAPE -> ForestTapeColorScheme
+    UaoThemeId.MONOCHROME_PRO -> MonochromeProColorScheme
 }
 
 fun tokensForTheme(themeId: UaoThemeId): UaoDesignTokens {

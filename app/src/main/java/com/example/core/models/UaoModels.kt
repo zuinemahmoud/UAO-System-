@@ -33,7 +33,8 @@ enum class ModuleType(
     PROJECT_MANAGER("project_manager", "22", "Projects", "Projects", "Session manager with version snapshots, restore & JSON export"),
     LIVE_CONSOLE("live_console", "23", "LIVE Console", "LIVE", "Real-time PCM DSP chain (Gain/EQ/Comp/Sat/Limiter) & presets"),
     VISUALIZER_STUDIO("visualizer", "24", "Visualizer Studio", "Visuals", "Spectrum, Oscilloscope, Vectorscope, Peak/RMS & Corr meters"),
-    COVER_STUDIO("cover_studio", "25", "Cover Studio", "Covers", "Photo Picker crop/zoom, typography overlay & PNG export");
+    COVER_STUDIO("cover_studio", "25", "Cover Studio", "Covers", "Photo Picker crop/zoom, typography overlay & PNG export"),
+    QUICK_ACTIONS("quick_actions", "26", "Quick Actions", "Actions", "Lanceur intelligent, favoris, workflows Léa & presets rapides");
 }
 
 enum class LibrarySort(val label: String) {
@@ -205,7 +206,12 @@ enum class EnhanceProfile(
     VOICE("Voice / Podcast", -0.4f, 1.8f, 1.0f, 0.12f, 0.10f, 1.0f),
     ACOUSTIC("Acoustic", 0.6f, 0.8f, 1.5f, 0.16f, 0.20f, 1.08f),
     URBAN("Rap / Urban", 1.5f, 1.1f, 1.3f, 0.22f, 0.28f, 1.10f),
-    ELECTRONIC("Electronic", 1.0f, 0.9f, 1.8f, 0.28f, 0.30f, 1.15f)
+    ELECTRONIC("Electronic", 1.0f, 0.9f, 1.8f, 0.28f, 0.30f, 1.15f),
+    CINEMATIC("Cinematic", 0.5f, 0.6f, 1.4f, 0.14f, 0.12f, 1.18f),
+    LOFI_TAPE("Lo-Fi Tape", 1.6f, 0.4f, -0.8f, 0.26f, 0.08f, 0.98f),
+    AFROBEAT("Afrobeat", 1.3f, 1.0f, 1.5f, 0.22f, 0.26f, 1.12f),
+    CLASSICAL("Classical", 0.3f, 0.5f, 0.9f, 0.06f, 0.05f, 1.10f),
+    ROCK_PUNCH("Rock Punch", 0.9f, 1.4f, 1.3f, 0.24f, 0.25f, 1.08f)
 }
 
 data class EnhanceParams(

@@ -21,24 +21,142 @@ import kotlinx.coroutines.launch
 fun CreativeAiStudioScreen(
     storage: UaoStorageManager,
     onBack: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    activeTrack: com.example.core.models.AudioTrackItem? = null,
+    latestAnalysis: com.example.core.models.AnalysisResult? = null,
+    onApplyLeaWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit = {}
 ) {
-    var tab by remember { mutableIntStateOf(0) } // 0 = Scripts, 1 = Lyrics, 2 = Assistant
+    var tab by remember { mutableIntStateOf(3) } // 3 = Léa (default), 0 = Scripts, 1 = Lyrics, 2 = Assistant
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "17 · Studio AI & Scripts",
-            subtitle = "SCRIPTS, LYRICS & MULTI-TURN ASSISTANT (OPT-IN AI)",
+            title = "17 · Studio IA & Léa",
+            subtitle = "LÉA (CALCULS & WORKFLOWS), SCRIPTS, LYRICS & ASSISTANT",
             onBack = onBack
         )
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Scripts") }, modifier = Modifier.weight(1f).testTag("creative_tab_scripts"))
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Lyrics") }, modifier = Modifier.weight(1f).testTag("creative_tab_lyrics"))
-            FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("Assistant") }, modifier = Modifier.weight(1f).testTag("creative_tab_assistant"))
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                FilterChip(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
+                    label = { Text("Léa Workflows") },
+                    modifier = Modifier.testTag("creative_tab_lea")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    label = { Text("Scripts") },
+                    modifier = Modifier.testTag("creative_tab_scripts")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    label = { Text("Lyrics") },
+                    modifier = Modifier.testTag("creative_tab_lyrics")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    label = { Text("Assistant") },
+                    modifier = Modifier.testTag("creative_tab_assistant")
+                )
+            }
         }
         when (tab) {
+            3 -> LeaWorkflowsTab(
+                storage = storage,
+                activeTrack = activeTrack,
+                latestAnalysis = latestAnalysis,
+                onApplyWorkflow = onApplyLeaWorkflow
+            )
             0 -> ScriptGeneratorTab(storage, onMessage)
             1 -> LyricsGeneratorTab(storage, onMessage)
             else -> MultiTurnAssistantTab(storage, onMessage)
+        }
+    }
+}
+
+@Composable
+private fun LeaWorkflowsTab(
+    storage: UaoStorageManager,
+    activeTrack: com.example.core.models.AudioTrackItem?,
+    latestAnalysis: com.example.core.models.AnalysisResult?,
+    onApplyWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit
+) {
+    val hw = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(storage.appContext) }
+    var query by remember { mutableStateOf("") }
+    val plans = remember(activeTrack?.id, latestAnalysis?.analyzedAt, query, hw.availableRamMb) {
+        com.example.core.autopilot.LeaWorkflowEngine.proposeWorkflows(
+            track = activeTrack,
+            analysis = latestAnalysis,
+            userQuery = query,
+            availableRamMb = hw.availableRamMb,
+            totalRamMb = hw.totalRamMb
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Léa · Calculs DSP & Workflows (100 % hors ligne)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        if (activeTrack != null) {
+                            "Piste active : ${activeTrack.displayName} · RAM libre : ${hw.availableRamMb} Mo / ${hw.totalRamMb} Mo"
+                        } else {
+                            "Aucune piste sélectionnée — calculs basés sur des cibles standard. RAM libre : ${hw.availableRamMb} Mo."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Demande à Léa (ex: Spotify, podcast, trap, réverb, flac…)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("lea_query_input")
+            )
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("Spotify -14", "Podcast voix", "Club / Trap", "Clipping & Réverb", "Export FLAC")) { chip ->
+                    AssistChip(
+                        onClick = { query = chip },
+                        label = { Text(chip, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+        items(plans.size, key = { plans[it].id }) { idx ->
+            com.example.ui.components.LeaWorkflowPlanCard(
+                plan = plans[idx],
+                onApplyWorkflow = onApplyWorkflow,
+                initiallyExpanded = idx == 0
+            )
         }
     }
 }

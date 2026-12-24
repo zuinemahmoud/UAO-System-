@@ -22,10 +22,13 @@ import com.example.core.models.ModuleType
 import com.example.core.models.PlayerPresentationMode
 import com.example.ui.UaoViewModel
 import com.example.ui.components.ActiveJobOverlayBanner
+import com.example.ui.components.FloatingSmartMenu
+import com.example.ui.components.FloatingSmartPlayer
 import com.example.ui.components.ProcessingPlanDialog
 import com.example.ui.components.UaoUnifiedPlayer
 import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
+import com.example.ui.theme.UaoThemeId
 
 private enum class TopTab(val labelRes: Int, val icon: ImageVector) {
     DASHBOARD(R.string.nav_dashboard, Icons.Default.Dashboard),
@@ -77,6 +80,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
     var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
     var showAutopilot by remember { mutableStateOf(false) }
+    var floatingPlayerVisible by remember { mutableStateOf(false) }
+    val activeThemeId = UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
     val workspaceMode = when {
         showAutopilot || activeModule != null -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
         currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY -> com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY
@@ -256,7 +261,14 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 onSelectDinV7Mode = viewModel::setDinV7Mode,
                                 onUpdateDinV7Options = viewModel::updateDinV7Options,
                                 onRunDinV7 = { t -> viewModel.runDinV7Command(t) },
-                                onApproveDinV7Assisted = viewModel::approveAndResumeDinV7
+                                onApproveDinV7Assisted = viewModel::approveAndResumeDinV7,
+                                latestAnalysis = uiState.latestAnalysis,
+                                onApplyLeaWorkflow = { plan ->
+                                    viewModel.applyLeaWorkflow(plan) { target ->
+                                        showAutopilot = false
+                                        activeModule = target
+                                    }
+                                }
                             )
                         } else if (currentModule != null) {
                             when (currentModule) {
@@ -517,7 +529,14 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 ModuleType.AI_CREATIVE -> CreativeAiStudioScreen(
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
-                                    onMessage = viewModel::showMessage
+                                    onMessage = viewModel::showMessage,
+                                    activeTrack = activeTrack,
+                                    latestAnalysis = uiState.latestAnalysis,
+                                    onApplyLeaWorkflow = { plan ->
+                                        viewModel.applyLeaWorkflow(plan) { target ->
+                                            activeModule = target
+                                        }
+                                    }
                                 )
                                 ModuleType.MODEL_MANAGER -> ModelManagerScreen(
                                     storage = viewModel.repository.storage,
@@ -566,6 +585,24 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onBack = { activeModule = null },
                                     onMessage = viewModel::showMessage,
                                     defaultProfile = artistProfiles.firstOrNull { it.isDefault } ?: artistProfiles.firstOrNull()
+                                )
+                                ModuleType.QUICK_ACTIONS -> QuickActionModuleScreen(
+                                    activeTrack = activeTrack,
+                                    latestAnalysis = uiState.latestAnalysis,
+                                    activeJob = uiState.activeJob,
+                                    onOpenModule = openModule,
+                                    onApplyLeaWorkflow = { plan ->
+                                        viewModel.applyLeaWorkflow(plan) { target ->
+                                            activeModule = target
+                                        }
+                                    },
+                                    onOpenOptions = {
+                                        activeModule = null
+                                        currentTab = TopTab.SETTINGS
+                                        viewModel.refreshStorageUsage()
+                                    },
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onBack = { activeModule = null }
                                 )
                                 else -> {}
                             }
@@ -732,7 +769,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         currentTab == TopTab.LIBRARY &&
                         activeModule == null &&
                         !showAutopilot
-                    if (!isIntegratedInLibrary) {
+                    if (!isIntegratedInLibrary && !floatingPlayerVisible) {
                         UaoUnifiedPlayer(
                             playback = playback,
                             mode = currentPlayerMode,
@@ -761,6 +798,58 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                 }
             }
         }
+
+        // Global Floating Smart Player (backed by the single shared AbAudioPlayer)
+        if (floatingPlayerVisible) {
+            FloatingSmartPlayer(
+                playback = playback,
+                activeTrack = activeTrack,
+                latestAnalysis = uiState.latestAnalysis,
+                repeatMode = uiState.repeatMode,
+                shuffleEnabled = uiState.shuffleEnabled,
+                onTogglePause = viewModel::togglePause,
+                onSeek = viewModel::seekPlayback,
+                onPrev = viewModel::skipPreviousInQueue,
+                onNext = viewModel::skipNextInQueue,
+                onCycleSpeed = viewModel::cyclePlaybackSpeed,
+                onToggleShuffle = viewModel::toggleQueueShuffle,
+                onCycleRepeat = viewModel::cycleQueueRepeatMode,
+                onOpenModule = { mod ->
+                    showAutopilot = false
+                    activeModule = mod
+                },
+                onDismiss = { floatingPlayerVisible = false }
+            )
+        }
+
+        // Global Draggable Floating Smart Menu (active job jump, Léa, Quick Actions, Themes)
+        FloatingSmartMenu(
+            activeTrack = activeTrack,
+            latestAnalysis = uiState.latestAnalysis,
+            activeJob = uiState.activeJob,
+            playback = playback,
+            selectedTheme = activeThemeId,
+            floatingPlayerVisible = floatingPlayerVisible,
+            onToggleFloatingPlayer = { floatingPlayerVisible = !floatingPlayerVisible },
+            onOpenModule = { mod ->
+                showAutopilot = false
+                if (mod == ModuleType.REPORTS) {
+                    activeModule = null
+                    currentTab = TopTab.REPORTS
+                } else {
+                    activeModule = mod
+                }
+            },
+            onOpenAutopilot = { showAutopilot = true },
+            onApplyLeaWorkflow = { plan ->
+                viewModel.applyLeaWorkflow(plan) { target ->
+                    showAutopilot = false
+                    activeModule = target
+                }
+            },
+            onSelectTheme = { tid -> viewModel.setThemeId(tid) },
+            onCancelJob = viewModel::cancelActiveJob
+        )
     }
 
     uiState.pendingPlan?.let { plan ->

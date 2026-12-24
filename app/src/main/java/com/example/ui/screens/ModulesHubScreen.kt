@@ -48,7 +48,7 @@ fun ModulesHubScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "Studio & DSP Tools",
-            subtitle = "25 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
+            subtitle = "26 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
             actions = {
                 IconButton(
                     onClick = onOpenOptions,
@@ -254,4 +254,5 @@ private fun moduleIcon(module: ModuleType): ImageVector = when (module) {
     ModuleType.LIVE_CONSOLE -> Icons.Default.SettingsInputComponent
     ModuleType.VISUALIZER_STUDIO -> Icons.Default.ShowChart
     ModuleType.COVER_STUDIO -> Icons.Default.Image
+    ModuleType.QUICK_ACTIONS -> Icons.Default.Bolt
 }

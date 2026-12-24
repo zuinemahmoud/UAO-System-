@@ -55,8 +55,40 @@ data class ActiveJobState(
     val running: Boolean = false,
     val moduleTitle: String = "",
     val stage: String = "",
-    val progress: Float = 0f
-)
+    val progress: Float = 0f,
+    val moduleType: ModuleType? = null
+) {
+    /**
+     * Infers the owning module from explicit [moduleType] or [moduleTitle] so the
+     * floating smart menu can jump directly to the module running the active job.
+     */
+    fun resolvedModule(): ModuleType? {
+        moduleType?.let { return it }
+        val t = moduleTitle.lowercase()
+        return when {
+            t.isBlank() -> null
+            "analyz" in t || "analys" in t -> ModuleType.ANALYZE
+            "clean" in t || "restor" in t || "nettoy" in t -> ModuleType.CLEANING
+            "master" in t || "mfth" in t || "v9" in t || "v10" in t -> ModuleType.MASTER
+            "enhanc" in t -> ModuleType.ENHANCE
+            "compar" in t -> ModuleType.COMPARE
+            "meta" in t || "tag" in t -> ModuleType.METADATA
+            "finger" in t || "chroma" in t -> ModuleType.FINGERPRINT
+            "water" in t || "marq" in t -> ModuleType.WATERMARK
+            "export" in t || "convert" in t || "flac" in t || "mp3" in t || "opus" in t -> ModuleType.EXPORT
+            "batch" in t || "lot" in t || "album" in t -> ModuleType.BATCH
+            "vocal" in t || "stem" in t -> ModuleType.VOCAL_STUDIO
+            "sample" in t -> ModuleType.SAMPLE_STUDIO
+            "midi" in t -> ModuleType.MIDI_STUDIO
+            "fx" in t -> ModuleType.FX_RACK
+            "live" in t -> ModuleType.LIVE_CONSOLE
+            "model" in t || "llm" in t -> ModuleType.MODEL_MANAGER
+            "cover" in t || "pochette" in t -> ModuleType.COVER_STUDIO
+            "report" in t || "din" in t || "audit" in t -> ModuleType.REPORTS
+            else -> null
+        }
+    }
+}
 
 data class UaoUiState(
     val selectedTrackId: Long? = null,
@@ -1945,6 +1977,27 @@ class UaoViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Applies a workflow calculated by Léa (100% offline, non-destructive).
+     * Injects calculated DSP parameters into UI state and returns the target module to open.
+     */
+    fun applyLeaWorkflow(
+        plan: LeaWorkflowPlan,
+        onNavigateModule: (ModuleType) -> Unit = {}
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                masterParams = plan.recommendedMasterParams ?: state.masterParams,
+                cleanParams = plan.recommendedCleanParams ?: state.cleanParams,
+                enhanceParams = plan.recommendedEnhanceParams ?: state.enhanceParams,
+                exportParams = plan.recommendedExportParams ?: state.exportParams,
+                lastAppliedAiSummary = "Léa · ${plan.title} appliqué (${plan.summary})",
+                snackbarMessage = "Workflow Léa appliqué : ${plan.title} (original préservé)"
+            )
+        }
+        onNavigateModule(plan.targetModule)
     }
 
     fun clearContextualAutoBanner() = _uiState.update { it.copy(contextualAutoBanner = null) }

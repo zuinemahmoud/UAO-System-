@@ -202,7 +202,7 @@ class UaoV42DirectiveTest {
 
     @Test
     fun fourThemesAndExperienceModesResolveDeterministically() {
-        assertEquals(4, UaoThemeId.entries.size)
+        assertEquals(14, UaoThemeId.entries.size)
         UaoThemeId.entries.forEach { id ->
             assertEquals(id, UaoThemeId.fromId(id.name, fallbackDark = true))
             val cs = colorSchemeForTheme(id)
