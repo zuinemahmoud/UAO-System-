@@ -123,21 +123,50 @@ fun OptionsScreen(
                 )
             }
 
-            if (matches("intelligence native hors ligne modeles llm hardware ram")) {
+            if (matches("intelligence native smart engine hors ligne modeles llm hardware ram seuils binaires modes")) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(modifier = Modifier.fillMaxWidth().testTag("options_smart_intelligence_center")) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "Intelligence Native & Matériel",
+                                "Centre d'Intelligence UAO (Hors ligne)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "UAO fonctionne hors ligne sans cloud obligatoire. Appareil détecté : ${hwProfile.totalRamMb} Mo RAM (${hwProfile.ramTier.label}), ${hwProfile.cpuCores} cœurs, ${hwProfile.primaryAbi}.",
+                                "Mode par défaut : Natif autonome (0 cloud, 0 Firebase/Gemini, 0 clé requise). Appareil détecté : ${hwProfile.totalRamMb} Mo RAM (${hwProfile.ramTier.label}), ${hwProfile.availableRamMb} Mo libres, ${hwProfile.cpuCores} cœurs, ${hwProfile.primaryAbi}.",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        "Seuils de décision Smart Intelligence :",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text("• ≥ 0,80 : exécution automatique si réversible", style = MaterialTheme.typography.labelSmall)
+                                    Text("• 0,55 – 0,80 : demande de confirmation", style = MaterialTheme.typography.labelSmall)
+                                    Text("• < 0,55 : ne rien faire & expliquer la raison", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Text(
+                                "Moteurs actifs : Analyse BS.1770-4, Restauration complète (De-Clip, De-Noise STFT, De-Click, De-Hum/Hiss, De-Reverb STFT, Réduction de distorsion, Vocal Restore), Mastering V9 Pro, Chaîne MFTH protégée, Basic Pitch LiteRT embarqué (Apache-2.0). Aucun plafond fixe 900 Mio.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Binaires NDK externes (ffmpeg, ffprobe, fpcalc, audiowmark) : non embarqués dans l'APK actuel ; moteurs pure-Kotlin/JVM actifs hors ligne.",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(
@@ -172,7 +201,7 @@ fun OptionsScreen(
                             ) {
                                 Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Gérer les modèles locaux")
+                                Text("Gérer les modèles locaux (Model Manager)")
                             }
                         }
                     }

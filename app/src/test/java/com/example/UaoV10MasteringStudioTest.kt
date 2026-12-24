@@ -36,9 +36,15 @@ class UaoV10MasteringStudioTest {
 
     @Test
     fun validatorRejectsUnsupportedEnginesAndClampsInvalidAiParams() {
-        // Planned & unavailable must be rejected
-        assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p1", "de_reverb")))
-        assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p2", "distortion_reduction")))
+        // Implemented classical non-neural restoration engines validate & clamp; unknown engines must be rejected
+        val dr = V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p1", "de_reverb", params = mapOf("strength" to 9.0, "decayMs" to 50.0)))
+        assertNotNull(dr)
+        assertEquals(1.0, dr!!.params["strength"]!!, 1e-6)
+        assertEquals(120.0, dr.params["decayMs"]!!, 1e-6)
+        val ds = V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p2", "distortion_reduction", params = mapOf("strength" to -1.0, "kneeThreshold" to 2.0)))
+        assertNotNull(ds)
+        assertEquals(0.05, ds!!.params["strength"]!!, 1e-6)
+        assertEquals(0.95, ds.params["kneeThreshold"]!!, 1e-6)
         assertNull(V10ProcessingCatalog.validateAndClampNode(V10ChainNode("p3", "non_existent_fx")))
 
         // Out-of-bounds & NaN params must be clamped strictly

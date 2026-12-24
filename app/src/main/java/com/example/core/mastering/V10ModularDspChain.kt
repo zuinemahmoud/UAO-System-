@@ -156,7 +156,7 @@ object V10ModularDspChain {
             }
 
             // Stage 1: Real V11 Restoration & Repair engines (executed strictly before tonal/mastering!)
-            val preEffects = setOf("clipping_correction", "spectral_denoise", "denoise", "de_click", "de_crackle", "de_hum", "de_hiss", "vocal_restore")
+            val preEffects = setOf("clipping_correction", "spectral_denoise", "denoise", "de_click", "de_crackle", "de_hum", "de_hiss", "de_reverb", "distortion_reduction", "vocal_restore")
             val preNodes = validNodes.filter { it.effectId in preEffects }
             for (node in preNodes) {
                 if (isCancelled()) throw InterruptedException("Render cancelled")
@@ -247,6 +247,32 @@ object V10ModularDspChain {
                                 clarityLiftDb = node.params["clarityDb"] ?: 1.5
                             ),
                             tempDir = tempDir,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "de_reverb" -> {
+                        val out = File.createTempFile("v11_dereverb_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.deReverbWav(
+                            currentFile, out,
+                            strength = node.params["strength"] ?: 0.50,
+                            decayMs = node.params["decayMs"] ?: 450.0,
+                            spectralFloor = node.params["spectralFloor"] ?: 0.14,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "distortion_reduction" -> {
+                        val out = File.createTempFile("v11_distred_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.reduceDistortionWav(
+                            currentFile, out,
+                            strength = node.params["strength"] ?: 0.55,
+                            kneeThreshold = node.params["kneeThreshold"] ?: 0.62,
+                            fizzReduction = node.params["fizzReduction"] ?: 0.35,
                             isCancelled = isCancelled
                         )
                         currentFile = out

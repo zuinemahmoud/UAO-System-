@@ -278,11 +278,24 @@ class UaoV11RestorationAndStudioTest {
             // expected
         }
 
-        // Catalog honesty: spectral_repair is IMPLEMENTED, de_reverb is PLANNED, distortion_reduction is UNAVAILABLE
+        // Catalog honesty: spectral_repair, spectral_denoise, de_reverb, and distortion_reduction are IMPLEMENTED (classical non-neural DSP)
         assertEquals("IMPLEMENTED", V10ProcessingCatalog.specById("spectral_repair")?.status?.name)
-        assertEquals("PLANNED", V10ProcessingCatalog.specById("de_reverb")?.status?.name)
-        assertEquals("UNAVAILABLE", V10ProcessingCatalog.specById("distortion_reduction")?.status?.name)
+        assertEquals("IMPLEMENTED", V10ProcessingCatalog.specById("de_reverb")?.status?.name)
+        assertEquals("IMPLEMENTED", V10ProcessingCatalog.specById("distortion_reduction")?.status?.name)
         assertEquals("IMPLEMENTED", V10ProcessingCatalog.specById("spectral_denoise")?.status?.name)
+
+        // Verify real classical De-Reverb & Distortion Reduction produce non-empty outputs without touching source
+        val deReverbOut = File(workDir, "dereverb_out.wav")
+        val drStats = AudioRestorationEngine.deReverbWav(shortWav, deReverbOut, strength = 0.55, decayMs = 350.0)
+        assertTrue(deReverbOut.exists() && deReverbOut.length() > 44L)
+        assertTrue(drStats.framesProcessed > 0)
+        assertEquals(shortSha, PathSecurity.sha256(shortWav))
+
+        val distOut = File(workDir, "distred_out.wav")
+        val distStats = AudioRestorationEngine.reduceDistortionWav(shortWav, distOut, strength = 0.50, kneeThreshold = 0.60)
+        assertTrue(distOut.exists() && distOut.length() > 44L)
+        assertTrue(distStats.headroomScaleApplied in 0.5..1.0)
+        assertEquals(shortSha, PathSecurity.sha256(shortWav))
 
         // Cancellation throws InterruptedException cleanly
         val cancelOut = File(workDir, "cancelled.wav")

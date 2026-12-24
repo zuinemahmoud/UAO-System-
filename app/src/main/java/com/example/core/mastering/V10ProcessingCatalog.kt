@@ -736,27 +736,35 @@ object V10ProcessingCatalog {
         ),
         V10EffectSpec(
             id = "de_reverb",
-            name = "De-Reverb",
+            name = "De-Reverb (STFT Tail Suppression)",
             category = EffectCategory.RESTORATION,
-            status = EngineSupportStatus.PLANNED,
-            backingEngine = "None yet",
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.deReverbWav",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "Neural/WPE dereverberation for wet room recordings.",
-            params = emptyList(),
-            note = "PLANNED: Not exposed as fake sliders; requires dedicated WPE or lightweight neural runtime."
+            description = "Classical STFT late-reverb tail suppression preserving sharp onsets.",
+            params = listOf(
+                EffectParamSpec("strength", "Strength", 0.05, 1.0, 0.50, "", 0.05),
+                EffectParamSpec("decayMs", "Tail Decay", 120.0, 1500.0, 450.0, "ms", 10.0),
+                EffectParamSpec("spectralFloor", "Spectral Floor", 0.05, 0.60, 0.14, "", 0.02)
+            ),
+            note = "Classical non-neural STFT dereverberation (not WPE/neural separation)."
         ),
         V10EffectSpec(
             id = "distortion_reduction",
-            name = "Nonlinear Distortion Reduction",
+            name = "Distortion Reduction (Classical)",
             category = EffectCategory.RESTORATION,
-            status = EngineSupportStatus.UNAVAILABLE,
-            backingEngine = "None yet",
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.reduceDistortionWav",
             supportsLivePreview = false,
             supportsMidSide = false,
-            description = "General neural/blind distortion removal.",
-            params = emptyList(),
-            note = "UNAVAILABLE: Only flat-top clipping reconstruction (True De-Clip) is currently implemented."
+            description = "Mild soft-saturation knee expansion, waveform kink softening, and HF fizz damping.",
+            params = listOf(
+                EffectParamSpec("strength", "Strength", 0.05, 1.0, 0.55, "", 0.05),
+                EffectParamSpec("kneeThreshold", "Knee", 0.35, 0.95, 0.62, "", 0.02),
+                EffectParamSpec("fizzReduction", "Fizz Damper", 0.0, 1.0, 0.35, "", 0.05)
+            ),
+            note = "Classical mild distortion reducer; complements True De-Clip without claiming recovery of destroyed hard-fuzz."
         ),
 
         // --- MASTERING ---

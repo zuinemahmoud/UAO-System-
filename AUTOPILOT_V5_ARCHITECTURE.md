@@ -44,5 +44,5 @@
 ## 4. Known Boundaries & Deferred Capabilities
 
 - **Background OS Survival**: Foreground/ViewModel coroutine scope + atomic `autopilot_checkpoint.json` resume are implemented; `androidx.work.WorkManager` persistent background worker scheduling is **DEFERRED** (dependency not added to preserve lean APK size unless requested).
-- **Local LLM (`LiteRT-LM`)**: `UaoAiCompanionEngine` works 100% offline via deterministic FR/EN intent rules; opt-in remote Gemini (`Firebase.ai`) remains strictly metrics/text-only; `LiteRT-LM` local `.tflite/.litertlm` LLM inference remains **DEFERRED**.
-- **Optional External Codecs / Tools**: `FLAC`, `MP3`, `OGG`, `Opus`, `FFmpeg`, and `AcoustID` are transparently marked `available = false` in `AudioToolRegistry` and never claimed as active.
+- **Local LLM (`LiteRT-LM`)**: `UaoAiCompanionEngine` works 100% offline via deterministic FR/EN intent rules; Firebase/Gemini SDKs have been removed; optional OpenAI-compatible external endpoints remain disabled by default and strictly metrics/text-only; `LiteRT-LM` local `.tflite/.litertlm` LLM inference remains **DEFERRED**.
+- **Optional External Codecs / Tools**: `FLAC`, `MP3`, `OGG`, `Opus`, `FFmpeg`, and `AcoustID` native binaries are transparently marked unavailable in `AudioToolRegistry` (pure-Kotlin/JVM WAV, FLAC, Jump3r MP3, Concentus OGG/Opus engines run offline).

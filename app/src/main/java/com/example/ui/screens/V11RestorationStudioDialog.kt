@@ -109,6 +109,12 @@ fun V11RestorationStudioDialog(
     var vocalDeBreath by remember { mutableStateOf(true) }
     var vocalDeEssAmount by remember { mutableFloatStateOf(0.42f) }
     var vocalClarityDb by remember { mutableFloatStateOf(1.5f) }
+    var enableDeReverb by remember { mutableStateOf(false) }
+    var deReverbStrength by remember { mutableFloatStateOf(0.50f) }
+    var deReverbDecayMs by remember { mutableFloatStateOf(450f) }
+    var enableDistortionRed by remember { mutableStateOf(false) }
+    var distStrength by remember { mutableFloatStateOf(0.55f) }
+    var distKnee by remember { mutableFloatStateOf(0.62f) }
 
     var latestRun by remember { mutableStateOf<V11RestorationRunSummary?>(null) }
     var findings by remember { mutableStateOf<List<ArtifactFinding>>(emptyList()) }
@@ -137,7 +143,7 @@ fun V11RestorationStudioDialog(
     var lastReportFile by remember { mutableStateOf<File?>(null) }
 
     val anyStageSelected = enableDeClip || enableSpectralDeNoise || enableDeClick ||
-        enableDeHum || enableDeHiss || enableVocalRestore || repairRegions.isNotEmpty()
+        enableDeHum || enableDeHiss || enableDeReverb || enableDistortionRed || enableVocalRestore || repairRegions.isNotEmpty()
 
     fun pushRegions(next: List<SpectralRepairRegion>) {
         regionUndoStack.add(repairRegions)
@@ -184,6 +190,8 @@ fun V11RestorationStudioDialog(
                                 if (enableDeClick) add(V10ChainNode("v11_ck", "de_click", params = mapOf("sensitivity" to deClickSens.toDouble())))
                                 if (enableDeHum) add(V10ChainNode("v11_hm", "de_hum", params = mapOf("baseFreqHz" to humBaseHz, "harmonics" to 5.0)))
                                 if (enableDeHiss) add(V10ChainNode("v11_hs", "de_hiss", params = mapOf("cutDb" to hissCutDb.toDouble())))
+                                if (enableDeReverb) add(V10ChainNode("v11_dr", "de_reverb", params = mapOf("strength" to deReverbStrength.toDouble(), "decayMs" to deReverbDecayMs.toDouble())))
+                                if (enableDistortionRed) add(V10ChainNode("v11_ds", "distortion_reduction", params = mapOf("strength" to distStrength.toDouble(), "kneeThreshold" to distKnee.toDouble())))
                                 if (enableVocalRestore) add(V10ChainNode("v11_vr", "vocal_restore", params = mapOf("dePlosiveHz" to 95.0, "deBreathDb" to if (vocalDeBreath) 8.0 else 0.0, "deEssAmount" to vocalDeEssAmount.toDouble(), "clarityDb" to vocalClarityDb.toDouble())))
                             }
                             val outPrev = PathSecurity.uniqueNonOverwritingFile(
@@ -290,6 +298,28 @@ fun V11RestorationStudioDialog(
                                     clarityLiftDb = vocalClarityDb.toDouble()
                                 ),
                                 tempDir = context.cacheDir,
+                                isCancelled = { cancelFlag.get() }
+                            )
+                            cur = next
+                        }
+                        if (enableDeReverb) {
+                            val next = File.createTempFile("v11_dr_", ".wav", context.cacheDir)
+                            temps.add(next)
+                            AudioRestorationEngine.deReverbWav(
+                                cur, next,
+                                strength = deReverbStrength.toDouble(),
+                                decayMs = deReverbDecayMs.toDouble(),
+                                isCancelled = { cancelFlag.get() }
+                            )
+                            cur = next
+                        }
+                        if (enableDistortionRed) {
+                            val next = File.createTempFile("v11_ds_", ".wav", context.cacheDir)
+                            temps.add(next)
+                            AudioRestorationEngine.reduceDistortionWav(
+                                cur, next,
+                                strength = distStrength.toDouble(),
+                                kneeThreshold = distKnee.toDouble(),
                                 isCancelled = { cancelFlag.get() }
                             )
                             cur = next
@@ -629,6 +659,18 @@ fun V11RestorationStudioDialog(
                         onVocalDeEssAmount = { vocalDeEssAmount = it },
                         vocalClarityDb = vocalClarityDb,
                         onVocalClarityDb = { vocalClarityDb = it },
+                        enableDeReverb = enableDeReverb,
+                        onDeReverbChange = { enableDeReverb = it },
+                        deReverbStrength = deReverbStrength,
+                        onDeReverbStrength = { deReverbStrength = it },
+                        deReverbDecayMs = deReverbDecayMs,
+                        onDeReverbDecayMs = { deReverbDecayMs = it },
+                        enableDistortionRed = enableDistortionRed,
+                        onDistortionRedChange = { enableDistortionRed = it },
+                        distStrength = distStrength,
+                        onDistStrength = { distStrength = it },
+                        distKnee = distKnee,
+                        onDistKnee = { distKnee = it },
                         latestRun = latestRun,
                         onPlayFile = onPlayFile,
                         successColor = tokens.success
@@ -770,6 +812,12 @@ private fun RestoreTab(
     vocalDeBreath: Boolean, onVocalDeBreathChange: (Boolean) -> Unit,
     vocalDeEssAmount: Float, onVocalDeEssAmount: (Float) -> Unit,
     vocalClarityDb: Float, onVocalClarityDb: (Float) -> Unit,
+    enableDeReverb: Boolean, onDeReverbChange: (Boolean) -> Unit,
+    deReverbStrength: Float, onDeReverbStrength: (Float) -> Unit,
+    deReverbDecayMs: Float, onDeReverbDecayMs: (Float) -> Unit,
+    enableDistortionRed: Boolean, onDistortionRedChange: (Boolean) -> Unit,
+    distStrength: Float, onDistStrength: (Float) -> Unit,
+    distKnee: Float, onDistKnee: (Float) -> Unit,
     latestRun: V11RestorationRunSummary?,
     onPlayFile: (File, String) -> Unit,
     successColor: Color
@@ -838,17 +886,18 @@ private fun RestoreTab(
                 Slider(value = vocalClarityDb, onValueChange = onVocalClarityDb, valueRange = 0f..4f)
             }
         }
-        // Honest PLANNED modules — zero fake sliders!
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("De-Reverb [PLANNED] · Distortion Reduction [UNAVAILABLE]", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Not simulated locally — requires dedicated ML/dereverberation runtime.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            StageCard("De-Reverb (STFT Classical)", "Non-neural late-reverb tail suppression · protects onsets", enableDeReverb, onDeReverbChange, "v11_toggle_dereverb") {
+                Text("Strength: ${(deReverbStrength * 100).toInt()}% · Tail Decay: ${deReverbDecayMs.toInt()} ms", style = MaterialTheme.typography.labelSmall)
+                Slider(value = deReverbStrength, onValueChange = onDeReverbStrength, valueRange = 0.05f..1.0f)
+                Slider(value = deReverbDecayMs, onValueChange = onDeReverbDecayMs, valueRange = 120f..1500f)
+            }
+        }
+        item {
+            StageCard("Distortion Reduction (Classical)", "Soft-saturation knee expansion, kink softener & HF fizz damper", enableDistortionRed, onDistortionRedChange, "v11_toggle_distred") {
+                Text("Strength: ${(distStrength * 100).toInt()}% · Knee: ${"%.2f".format(distKnee)}", style = MaterialTheme.typography.labelSmall)
+                Slider(value = distStrength, onValueChange = onDistStrength, valueRange = 0.05f..1.0f)
+                Slider(value = distKnee, onValueChange = onDistKnee, valueRange = 0.35f..0.95f)
             }
         }
         // Latest real measurement telemetry

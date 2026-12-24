@@ -47,6 +47,24 @@ data class DeHumHissStats(
     val hissReductionApplied: Boolean
 )
 
+data class DeReverbStats(
+    val framesProcessed: Int,
+    val avgGainReductionDb: Double,
+    val decayMs: Double,
+    val strength: Double,
+    val honestLimitNote: String
+)
+
+data class DistortionReductionStats(
+    val kinksSoftened: Int,
+    val peakBeforeDbfs: Double,
+    val peakAfterDbfs: Double,
+    val thdBeforePercent: Double,
+    val thdAfterPercent: Double,
+    val headroomScaleApplied: Double,
+    val honestLimitNote: String
+)
+
 data class VocalRestoreParams(
     val dePlosiveEnabled: Boolean = true,
     val dePlosiveHz: Double = 95.0,
@@ -1308,6 +1326,271 @@ object AudioRestorationEngine {
             stereoCorrDelta = corrDelta,
             recommendedNodes = nodes,
             explanation = summary
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // I. CLASSICAL STFT DE-REVERB (Late-Reverb Tail Suppression, non-neural)
+    // -------------------------------------------------------------------------
+
+    fun deReverbWav(
+        inputWav: File,
+        outputWav: File,
+        strength: Double = 0.50,
+        decayMs: Double = 450.0,
+        spectralFloor: Double = 0.14,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
+    ): DeReverbStats {
+        require(inputWav.canonicalPath != outputWav.canonicalPath) { "Refusing in-place overwrite" }
+        val header = WavCodec.readHeader(inputWav)
+        val sr = header.sampleRate
+        val ch = header.channels.coerceIn(1, 2)
+        val totalFrames = header.totalFrames.coerceAtLeast(1L)
+        val half = STFT_SIZE / 2
+        val bins = half + 1
+        val window = periodicHann(STFT_SIZE)
+
+        val alpha = strength.coerceIn(0.05, 1.0)
+        val decaySec = (decayMs.coerceIn(120.0, 1500.0)) / 1000.0
+        val hopSec = STFT_HOP.toDouble() / sr.toDouble()
+        val tailDecayCoeff = exp(-hopSec / decaySec).coerceIn(0.55, 0.995)
+        val beta = spectralFloor.coerceIn(0.05, 0.60)
+
+        val real = DoubleArray(STFT_SIZE)
+        val imag = DoubleArray(STFT_SIZE)
+        val magBuf = DoubleArray(bins)
+        val gain = DoubleArray(bins)
+        val smoothGain = DoubleArray(bins)
+        val lateTailEst = Array(ch) { DoubleArray(bins) }
+        val prevMag = Array(ch) { DoubleArray(bins) }
+        val prevGain = Array(ch) { DoubleArray(bins) { 1.0 } }
+
+        val inRing = Array(ch) { DoubleArray(STFT_SIZE) }
+        val olaOut = Array(ch) { DoubleArray(STFT_SIZE) }
+        val inHop = Array(ch) { DoubleArray(STFT_HOP) }
+        val outChunk = DoubleArray(STFT_HOP * ch)
+        var hopFill = 0
+        var framesProcessed = 0
+        var gainSum = 0.0
+        var gainCount = 0L
+
+        WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+            WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, offset ->
+                if (isCancelled()) throw InterruptedException("De-Reverb cancelled")
+                for (f in 0 until frames) {
+                    for (c in 0 until ch) inHop[c][hopFill] = buf[f * ch + c]
+                    hopFill++
+                    if (hopFill == STFT_HOP) {
+                        for (c in 0 until ch) {
+                            System.arraycopy(inRing[c], STFT_HOP, inRing[c], 0, STFT_HOP)
+                            System.arraycopy(inHop[c], 0, inRing[c], STFT_HOP, STFT_HOP)
+                            for (i in 0 until STFT_SIZE) {
+                                real[i] = inRing[c][i] * window[i]
+                                imag[i] = 0.0
+                            }
+                            FftProcessor.fft(real, imag)
+
+                            // Dual-timescale per-bin decaying late-reverb tail model (protects rising onsets)
+                            for (k in 0 until bins) {
+                                val mag = hypot(real[k], imag[k])
+                                magBuf[k] = mag
+                                val pMag = prevMag[c][k]
+                                val isOnset = mag > pMag * 1.25
+                                val decayedPrev = lateTailEst[c][k] * tailDecayCoeff
+                                val tail = if (isOnset) decayedPrev else max(decayedPrev, pMag * tailDecayCoeff)
+                                lateTailEst[c][k] = tail
+                                prevMag[c][k] = mag
+
+                                val rawG = if (mag > 1e-10) {
+                                    ((mag - alpha * tail * 0.85) / mag).coerceIn(beta, 1.0)
+                                } else {
+                                    beta
+                                }
+                                // Keep sharp transients intact
+                                gain[k] = if (isOnset) max(rawG, 0.82) else rawG
+                            }
+
+                            // 3-bin frequency smoothing + temporal smoothing to prevent musical artifacts
+                            for (k in 0 until bins) {
+                                val gL = gain[(k - 1).coerceAtLeast(0)]
+                                val gC = gain[k]
+                                val gR = gain[(k + 1).coerceAtMost(bins - 1)]
+                                val fSmooth = 0.2 * gL + 0.6 * gC + 0.2 * gR
+                                val tSmooth = 0.50 * prevGain[c][k] + 0.50 * fSmooth
+                                prevGain[c][k] = tSmooth
+                                smoothGain[k] = tSmooth
+                                gainSum += tSmooth
+                                gainCount++
+                            }
+
+                            for (k in 0 until bins) {
+                                val g = smoothGain[k]
+                                real[k] *= g
+                                imag[k] *= g
+                                if (k in 1 until half) {
+                                    val m = STFT_SIZE - k
+                                    real[m] *= g
+                                    imag[m] *= g
+                                }
+                            }
+                            FftProcessor.ifft(real, imag)
+
+                            for (i in 0 until STFT_HOP) {
+                                outChunk[i * ch + c] = (olaOut[c][i] + real[i]).coerceIn(-1.0, 1.0)
+                            }
+                            System.arraycopy(olaOut[c], STFT_HOP, olaOut[c], 0, STFT_HOP)
+                            for (i in 0 until STFT_HOP) olaOut[c][i] = real[STFT_HOP + i]
+                        }
+                        if (framesProcessed > 0) {
+                            writer.writeInterleaved(outChunk, STFT_HOP)
+                        }
+                        framesProcessed++
+                        hopFill = 0
+                    }
+                }
+                onProgress(((offset + frames).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
+                true
+            }
+            if (hopFill > 0) {
+                for (c in 0 until ch) {
+                    for (i in 0 until hopFill) outChunk[i * ch + c] = (olaOut[c][i] + inHop[c][i] * 0.5).coerceIn(-1.0, 1.0)
+                }
+                writer.writeInterleaved(outChunk, hopFill)
+            } else if (framesProcessed > 0) {
+                for (c in 0 until ch) {
+                    for (i in 0 until STFT_HOP) outChunk[i * ch + c] = olaOut[c][i].coerceIn(-1.0, 1.0)
+                }
+                writer.writeInterleaved(outChunk, STFT_HOP)
+            }
+        }
+
+        val meanGain = if (gainCount > 0) (gainSum / gainCount).coerceIn(beta, 1.0) else 1.0
+        val avgGrDb = (-20.0 * log10(meanGain)).coerceIn(0.0, 24.0)
+        return DeReverbStats(
+            framesProcessed = framesProcessed,
+            avgGainReductionDb = avgGrDb,
+            decayMs = decayMs.coerceIn(120.0, 1500.0),
+            strength = alpha,
+            honestLimitNote = "Classical STFT late-reverb tail suppression (non-neural): reduces wet tail buildup while protecting transients; does not replace multi-channel WPE or neural dereverberation."
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // J. CLASSICAL NONLINEAR DISTORTION REDUCTION (Non-neural mild recovery)
+    // -------------------------------------------------------------------------
+
+    fun reduceDistortionWav(
+        inputWav: File,
+        outputWav: File,
+        strength: Double = 0.55,
+        kneeThreshold: Double = 0.62,
+        fizzReduction: Double = 0.35,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
+    ): DistortionReductionStats {
+        require(inputWav.canonicalPath != outputWav.canonicalPath) { "Refusing in-place overwrite" }
+        val header = WavCodec.readHeader(inputWav)
+        val sr = header.sampleRate
+        val ch = header.channels.coerceIn(1, 2)
+        val totalFrames = header.totalFrames.coerceAtLeast(1L)
+
+        val alpha = strength.coerceIn(0.05, 1.0)
+        val knee = kneeThreshold.coerceIn(0.35, 0.95)
+        val fizzAmt = fizzReduction.coerceIn(0.0, 1.0)
+
+        var peakBefore = 0.0
+        val diagBefore = DoubleArray(minOf(2048, totalFrames.toInt().coerceAtLeast(64)))
+        var diagBeforeFill = 0
+        WavCodec.streamFrames(inputWav, chunkFrames = 4096) { _, buf, frames, _ ->
+            if (isCancelled()) throw InterruptedException("Distortion Reduction cancelled")
+            for (f in 0 until frames) {
+                if (diagBeforeFill < diagBefore.size) diagBefore[diagBeforeFill++] = buf[f * ch]
+                for (c in 0 until ch) {
+                    val a = abs(buf[f * ch + c])
+                    if (a > peakBefore) peakBefore = a
+                }
+            }
+            true
+        }
+
+        val fundHz = estimateDominantFreq(diagBefore, sr)
+        val thdBefore = if (fundHz > 20.0 && diagBefore.size >= 1024) {
+            FftProcessor.computeThdPercent(diagBefore.copyOf(1024), sr, fundHz)
+        } else 0.0
+
+        // Conservative headroom scaling avoids re-clipping when gently expanding compressed crests
+        val headroomScale = (0.94 / max(0.94, 1.0 + alpha * 0.22 * (1.0 - knee))).coerceIn(0.76, 0.96)
+        val fizzLp = Array(ch) { BiquadFilter.highPass(sr, 4500.0, 0.707) }
+        val slewThreshold = (0.48 - alpha * 0.22).coerceIn(0.18, 0.50)
+
+        var kinksSoftened = 0
+        var peakAfter = 0.0
+        val diagAfter = DoubleArray(diagBefore.size)
+        var diagAfterFill = 0
+        val prevSample = DoubleArray(ch)
+        val prev2Sample = DoubleArray(ch)
+
+        WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+            val outBuf = DoubleArray(4096 * ch)
+            WavCodec.streamFrames(inputWav, chunkFrames = 4096) { _, buf, frames, offset ->
+                if (isCancelled()) throw InterruptedException("Distortion Reduction cancelled")
+                for (f in 0 until frames) {
+                    for (c in 0 until ch) {
+                        var s = buf[f * ch + c]
+                        val a = abs(s)
+
+                        // 1) Gentle inverse soft-saturation expansion above knee
+                        if (a > knee) {
+                            val sign = if (s >= 0.0) 1.0 else -1.0
+                            val excess = (a - knee) / (1.0 - knee).coerceAtLeast(0.05)
+                            val expanded = knee + (1.0 - knee) * (excess + alpha * 0.34 * excess * excess).coerceAtMost(1.32)
+                            s = sign * expanded
+                        }
+
+                        // 2) Adaptive second-difference kink softener (reduces sharp odd-harmonic buzz)
+                        val d2 = s - 2.0 * prevSample[c] + prev2Sample[c]
+                        if (abs(d2) > slewThreshold) {
+                            val smoothTarget = 0.5 * (prevSample[c] + s)
+                            val blend = (alpha * 0.38).coerceIn(0.05, 0.40)
+                            s = s * (1.0 - blend) + smoothTarget * blend
+                            kinksSoftened++
+                        }
+
+                        // 3) Dynamic high-frequency harmonic fizz damper
+                        if (fizzAmt > 0.02) {
+                            val hi = fizzLp[c].process(s)
+                            val kinkFactor = (abs(d2) / 0.35).coerceIn(0.0, 1.0)
+                            s -= hi * fizzAmt * (0.18 + 0.52 * kinkFactor)
+                        }
+
+                        prev2Sample[c] = prevSample[c]
+                        prevSample[c] = s
+                        val outV = (s * headroomScale).coerceIn(-0.999, 0.999)
+                        outBuf[f * ch + c] = outV
+                        val oa = abs(outV)
+                        if (oa > peakAfter) peakAfter = oa
+                        if (c == 0 && diagAfterFill < diagAfter.size) diagAfter[diagAfterFill++] = outV
+                    }
+                }
+                writer.writeInterleaved(outBuf, frames)
+                onProgress(((offset + frames).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
+                true
+            }
+        }
+
+        val thdAfter = if (fundHz > 20.0 && diagAfter.size >= 1024) {
+            FftProcessor.computeThdPercent(diagAfter.copyOf(1024), sr, fundHz)
+        } else 0.0
+
+        return DistortionReductionStats(
+            kinksSoftened = kinksSoftened,
+            peakBeforeDbfs = FftProcessor.linearToDb(peakBefore),
+            peakAfterDbfs = FftProcessor.linearToDb(peakAfter),
+            thdBeforePercent = thdBefore,
+            thdAfterPercent = thdAfter,
+            headroomScaleApplied = headroomScale,
+            honestLimitNote = "Classical non-neural mild distortion reducer: softens soft-saturation knees, sharp waveform kinks, and upper harmonic fizz; cannot fully restore heavily destroyed hard-fuzz recordings."
         )
     }
 

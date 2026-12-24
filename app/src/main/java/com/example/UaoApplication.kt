@@ -23,6 +23,8 @@ class UaoApplication : Application() {
         private set
     lateinit var audioPlayer: AbAudioPlayer
         private set
+    lateinit var audioProcessingService: com.example.core.architecture.LocalAudioProcessingService
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -33,6 +35,7 @@ class UaoApplication : Application() {
         repository = UaoRepository(database, storageManager)
         settingsStore = SettingsStore(this)
         audioPlayer = AbAudioPlayer(this)
+        audioProcessingService = com.example.core.service.DefaultLocalAudioProcessingService(storageManager)
         com.example.core.live.LiveAudioPlayer.onPlaybackStarting = {
             audioPlayer.stop()
         }

@@ -49,7 +49,7 @@ Station audio numérique universelle, modulaire, locale et hors ligne, adaptée 
 - **Tests UI Compose (`createComposeRule`) et tests fichiers vides/corrompus/volumineux**.
 
 ### 2.4 Dépendances
-- **Actives** : Compose BOM `2026.06.01`, Material 3 + Icons Extended, Navigation Compose `2.8.9`, Lifecycle `2.8.7`, Room `2.7.0` (KSP `2.3.14`), DataStore `1.1.7`, Coroutines `1.10.2`, Moshi `1.15.2`, Firebase BOM `35.1.0` (`firebase-ai`, `appcheck-*`), JUnit `4.13.2`, Robolectric `4.16.1`.
+- **Actives** : Compose BOM `2026.06.01`, Material 3 + Icons Extended, Navigation Compose `2.8.9`, Lifecycle `2.8.7`, Room `2.7.0` (KSP `2.3.14`), DataStore `1.1.7`, Coroutines `1.10.2`, Moshi `1.15.2`, LiteRT `2.4.2` (runtime local hors ligne Basic Pitch), JUnit `4.13.2`, Robolectric `4.16.1`. **Firebase / Gemini / App Check supprimés.**
 - **Présentes mais commentées dans `app/build.gradle.kts`** : `coil-compose` (`2.7.0`), `okhttp` (`4.10.0`), `retrofit` (`2.12.0`).
 - **À évaluer plus tard (non ajoutées en Phase 1)** : `work-runtime-ktx`, `paging-compose`, binaires natifs optionnels (`ffmpeg`, `fpcalc`, `audiowmark`).
 
