@@ -779,4 +779,20 @@ object MediaDecoder {
             if (strictMagic) throw e else null
         }
     }
+
+    /**
+     * Ensures a readable 16-bit PCM WAV file for DSP processing.
+     * Returns [sourceFile] directly if it is already a WAV container; otherwise decodes to [tempDir].
+     */
+    fun ensureWavInput(
+        sourceFile: File,
+        tempDir: File,
+        isCancelled: () -> Boolean = { false }
+    ): File {
+        if (WavCodec.isWavFile(sourceFile)) return sourceFile
+        tempDir.mkdirs()
+        val tempWav = File(tempDir, "decoded_${sourceFile.nameWithoutExtension}_${sourceFile.length()}.wav")
+        decodeToTempWav(sourceFile, tempWav, isCancelled)
+        return tempWav
+    }
 }
