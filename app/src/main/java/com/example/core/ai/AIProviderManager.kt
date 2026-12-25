@@ -16,11 +16,14 @@ object AIProviderManager {
     private const val PREFS_PROVIDERS = "uao_v7_ai_providers"
     private const val KEY_PROVIDERS_JSON = "providers_json"
     private const val KEY_ROUTING_CHAIN_JSON = "routing_chain_json"
+    private const val KEY_GLOBAL_CONFIG_JSON = "global_ai_config_json"
     private const val PREFS_CONSENT = "uao_v7_cloud_consent"
     private const val KEY_CONSENT_AI_METRICS = "allow_ai_metrics"
     private const val KEY_CONSENT_AUDIO_UPLOAD = "allow_audio_fp_upload"
     private const val KEY_CONSENT_ACOUSTID = "allow_acoustid"
     private const val KEY_CONSENT_MUSICBRAINZ = "allow_musicbrainz"
+
+    const val PRIVATELM_PROVIDER_ID = "privatelms_local"
 
     const val ACOUSTID_SECRET_SLOT = "acoustid"
     const val WATERMARK_SECRET_SLOT = "watermark_master_secret"
@@ -185,25 +188,110 @@ object AIProviderManager {
         type: AiProviderType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
         priority: Int = 6,
         timeoutMs: Long = 20_000L,
-        quotaLimitRequests: Int = 100
+        quotaLimitRequests: Int = 100,
+        temperature: Float = 0.25f,
+        maxTokens: Int = 1024,
+        hostLocation: ProviderHostLocation? = null,
+        setAsDefault: Boolean = false
     ): AiProviderProfile {
         val id = "custom_${UUID.randomUUID().toString().take(8)}"
+        val resolvedLocation = hostLocation ?: when {
+            AIRouter.isLocalEndpoint(endpointUrl) -> ProviderHostLocation.LOCAL_DEVICE
+            type == AiProviderType.LOCAL_SERVER -> ProviderHostLocation.LAN_SERVER
+            else -> ProviderHostLocation.CLOUD_API
+        }
         val profile = AiProviderProfile(
             id = id,
             displayName = displayName.trim().ifBlank { "Custom AI Endpoint" },
             type = type,
             endpointUrl = endpointUrl.trim(),
             modelName = modelName.trim().ifBlank { "gpt-4o-mini" },
+            temperature = temperature,
+            maxTokens = maxTokens,
             timeoutMs = timeoutMs,
             quotaLimitRequests = quotaLimitRequests,
             priority = priority,
             enabled = true,
-            isDefault = false,
+            isDefault = setAsDefault,
             isCustom = true,
             requiresApiKey = requiresApiKey,
-            fallbackProviderId = "local_server"
+            fallbackProviderId = "local_server",
+            hostLocation = resolvedLocation
         )
         return saveProvider(context, profile, apiKey)
+    }
+
+    @Synchronized
+    fun upsertPrivateLmProvider(
+        context: Context,
+        port: Int = LanServerPreset.PRIVATELM.defaultPort,
+        modelName: String = LanServerPreset.PRIVATELM.defaultModel,
+        setAsDefault: Boolean = true
+    ): AiProviderProfile {
+        val endpoint = LanServerPreset.buildEndpoint("127.0.0.1", port, LanServerPreset.PRIVATELM.path)
+        val existing = getProvider(context, PRIVATELM_PROVIDER_ID)
+        val profile = (existing ?: AiProviderProfile(
+            id = PRIVATELM_PROVIDER_ID,
+            displayName = "PrivateLM (Android Local)",
+            type = AiProviderType.LOCAL_SERVER,
+            endpointUrl = endpoint,
+            modelName = modelName,
+            temperature = 0.25f,
+            maxTokens = 1024,
+            quotaLimitRequests = 0,
+            timeoutMs = 15_000L,
+            priority = 1,
+            enabled = true,
+            isDefault = setAsDefault,
+            isCustom = false,
+            requiresApiKey = false,
+            fallbackProviderId = "local_server",
+            hostLocation = ProviderHostLocation.LOCAL_DEVICE
+        )).copy(
+            endpointUrl = endpoint,
+            modelName = modelName.trim().ifBlank { existing?.modelName ?: LanServerPreset.PRIVATELM.defaultModel },
+            enabled = true,
+            isDefault = setAsDefault
+        )
+        val saved = saveProvider(context, profile, null)
+        val global = getGlobalConfig(context)
+        setGlobalConfig(context, global.copy(privateLmPreferredPort = port))
+        return saved
+    }
+
+    @Synchronized
+    fun getGlobalConfig(context: Context): AiGlobalConfig {
+        val raw = context.getSharedPreferences(PREFS_PROVIDERS, Context.MODE_PRIVATE)
+            .getString(KEY_GLOBAL_CONFIG_JSON, null) ?: return AiGlobalConfig()
+        return try {
+            val o = JSONObject(raw)
+            AiGlobalConfig(
+                strictOfflineMode = o.optBoolean("strictOfflineMode", false),
+                useLoadedLocalGgufFirst = o.optBoolean("useLoadedLocalGgufFirst", true),
+                globalSystemPrompt = o.optString("globalSystemPrompt").ifBlank { AiGlobalConfig().globalSystemPrompt },
+                defaultTemperature = o.optDouble("defaultTemperature", 0.25).toFloat().coerceIn(0f, 1.5f),
+                defaultMaxTokens = o.optInt("defaultMaxTokens", 1024).coerceIn(128, 8192),
+                defaultTimeoutMs = o.optLong("defaultTimeoutMs", 20_000L).coerceIn(2_000L, 60_000L),
+                privateLmPreferredPort = o.optInt("privateLmPreferredPort", 8080).coerceIn(1, 65535)
+            )
+        } catch (_: Exception) {
+            AiGlobalConfig()
+        }
+    }
+
+    @Synchronized
+    fun setGlobalConfig(context: Context, config: AiGlobalConfig) {
+        val o = JSONObject().apply {
+            put("strictOfflineMode", config.strictOfflineMode)
+            put("useLoadedLocalGgufFirst", config.useLoadedLocalGgufFirst)
+            put("globalSystemPrompt", config.globalSystemPrompt.trim().ifBlank { AiGlobalConfig().globalSystemPrompt })
+            put("defaultTemperature", config.defaultTemperature.coerceIn(0f, 1.5f).toDouble())
+            put("defaultMaxTokens", config.defaultMaxTokens.coerceIn(128, 8192))
+            put("defaultTimeoutMs", config.defaultTimeoutMs.coerceIn(2_000L, 60_000L))
+            put("privateLmPreferredPort", config.privateLmPreferredPort.coerceIn(1, 65535))
+        }
+        context.getSharedPreferences(PREFS_PROVIDERS, Context.MODE_PRIVATE)
+            .edit { putString(KEY_GLOBAL_CONFIG_JSON, o.toString()) }
     }
 
     @Synchronized

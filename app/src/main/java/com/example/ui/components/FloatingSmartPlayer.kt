@@ -1,6 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,7 +39,8 @@ import kotlin.math.roundToInt
 /**
  * Draggable Floating Smart Audio Player overlay backed directly by the single
  * shared [PlaybackState] / [com.example.core.playback.AbAudioPlayer] instance.
- * Zero duplicate MediaPlayer instances. Respects navigationBarsPadding and 48.dp touch targets.
+ * Features live animated meter bars, Slot A/B/C badge, enriched audio telemetry,
+ * direct volume slider & mute toggle, next-track queue preview, and module shortcuts.
  */
 @Composable
 fun BoxWithConstraintsScope.FloatingSmartPlayer(
@@ -52,14 +58,17 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
     onCycleRepeat: () -> Unit,
     onOpenModule: (ModuleType) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    volume: Float = playback.volume,
+    onVolumeChange: (Float) -> Unit = {},
+    nextTrackTitle: String? = null
 ) {
     val density = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    val maxDragUpPx = with(density) { (maxHeight - 210.dp).toPx().coerceAtLeast(0f) }
+    val maxDragUpPx = with(density) { (maxHeight - 230.dp).toPx().coerceAtLeast(0f) }
     val maxDragSidePx = with(density) { (maxWidth - 280.dp).toPx().coerceAtLeast(0f) }
 
     val durationMs = playback.durationMs.coerceAtLeast(1)
@@ -83,9 +92,9 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
             modifier = Modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .fillMaxWidth()
-                .widthIn(max = 360.dp)
+                .widthIn(max = 368.dp)
                 .shadow(10.dp, RoundedCornerShape(20.dp))
-                .border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+                .border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
                 .pointerInput(maxDragUpPx, maxDragSidePx) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
@@ -97,7 +106,7 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
         ) {
             AnimatedContent(targetState = expanded, label = "floating_player_mode") { isExpanded ->
                 if (!isExpanded) {
-                    // Compact floating pill
+                    // Compact floating pill with animated live bars + slot badge
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -105,32 +114,44 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                                 .clickable { expanded = true }
                                 .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (playback.isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                MiniEqualizerBars(isPlaying = playback.isPlaying)
                             }
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = playback.activeSlot.ifBlank { "A" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${formatTimeMs(playback.positionMs)} / ${formatTimeMs(playback.durationMs)} · ${"%.2fx".format(Locale.US, playback.playbackSpeed)}",
+                                    text = "${formatTimeMs(playback.positionMs)} / ${formatTimeMs(playback.durationMs)} · ${"%.2fx".format(Locale.US, playback.playbackSpeed)} · ${(volume * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
@@ -170,26 +191,43 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    Icons.Default.Album,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                                MiniEqualizerBars(isPlaying = playback.isPlaying)
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val fmtInfo = activeTrack?.let { "${it.format.uppercase(Locale.ROOT)} · ${it.sampleRate / 1000} kHz" } ?: "Slot ${playback.activeSlot}"
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = "Slot ${playback.activeSlot.ifBlank { "A" }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val fmtInfo = activeTrack?.let {
+                                    val sr = "%.1f".format(Locale.US, it.sampleRate / 1000.0)
+                                    val bd = if (it.bitDepth > 0) "${it.bitDepth}b" else "Lossy"
+                                    "${it.format.uppercase(Locale.ROOT)} · $sr kHz · $bd"
+                                } ?: "Audio Studio"
                                 val metricInfo = if (lufs != null || tp != null) {
                                     " · ${lufs?.let { "%.1f LUFS".format(Locale.US, it) } ?: ""} ${tp?.let { "/ %.1f dB".format(Locale.US, it) } ?: ""}"
                                 } else ""
@@ -215,6 +253,36 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                             }
                         }
 
+                        // Next in queue pill if available
+                        if (!nextTrackTitle.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.QueueMusic,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "À suivre : $nextTrackTitle",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
                         // Seek slider
                         Column {
                             Slider(
@@ -237,6 +305,40 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+
+                        // Volume Slider + quick Mute
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { onVolumeChange(if (volume > 0.01f) 0f else 1.0f) },
+                                modifier = Modifier.size(48.dp).testTag("floating_player_mute")
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        volume <= 0.01f -> Icons.Default.VolumeOff
+                                        volume < 0.5f -> Icons.Default.VolumeDown
+                                        else -> Icons.Default.VolumeUp
+                                    },
+                                    contentDescription = if (volume <= 0.01f) "Rétablir le son" else "Couper le son",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = volume.coerceIn(0f, 1f),
+                                onValueChange = onVolumeChange,
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).testTag("floating_player_volume_slider")
+                            )
+                            Text(
+                                text = "${(volume * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.widthIn(min = 34.dp)
+                            )
                         }
 
                         // Transport controls
@@ -274,10 +376,10 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                             }
                         }
 
-                        // Smart chips: Speed, Shuffle, Repeat, Module shortcuts
+                        // Smart chips: Speed, Shuffle, Repeat, Module shortcuts (Analyze, LIVE EQ, Visualizer, Quick Actions)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AssistChip(
@@ -305,6 +407,18 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                             )
                             Spacer(Modifier.weight(1f))
                             FilledTonalIconButton(
+                                onClick = { onOpenModule(ModuleType.ANALYZE) },
+                                modifier = Modifier.size(48.dp).testTag("floating_player_analyze")
+                            ) {
+                                Icon(Icons.Default.Analytics, contentDescription = "Analyser cette piste")
+                            }
+                            FilledTonalIconButton(
+                                onClick = { onOpenModule(ModuleType.LIVE_CONSOLE) },
+                                modifier = Modifier.size(48.dp).testTag("floating_player_live_console")
+                            ) {
+                                Icon(Icons.Default.Equalizer, contentDescription = "Ouvrir LIVE Console")
+                            }
+                            FilledTonalIconButton(
                                 onClick = { onOpenModule(ModuleType.VISUALIZER_STUDIO) },
                                 modifier = Modifier.size(48.dp).testTag("floating_player_visualizer")
                             ) {
@@ -320,6 +434,44 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MiniEqualizerBars(isPlaying: Boolean) {
+    val transition = rememberInfiniteTransition(label = "mini_eq")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = if (isPlaying) 1.0f else 0.35f,
+        animationSpec = infiniteRepeatable(tween(420), AnimRepeatMode.Reverse),
+        label = "b1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = if (isPlaying) 0.25f else 0.5f,
+        animationSpec = infiniteRepeatable(tween(340), AnimRepeatMode.Reverse),
+        label = "b2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = if (isPlaying) 0.95f else 0.4f,
+        animationSpec = infiniteRepeatable(tween(510), AnimRepeatMode.Reverse),
+        label = "b3"
+    )
+    Row(
+        modifier = Modifier.height(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        listOf(bar1, bar2, bar3).forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight(frac.coerceIn(0.2f, 1f))
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.onPrimaryContainer)
+            )
         }
     }
 }

@@ -154,6 +154,7 @@ data class UaoUiState(
     val lastAppliedAiSummary: String? = null,
     // --- Mission 3 Unified Library / Player / Queue State ---
     val libraryViewMode: LibraryViewMode = LibraryViewMode.LIST,
+    val libraryDisplayStyle: LibraryDisplayStyle = LibraryDisplayStyle.DETAILS,
     val activePlaylistOrderedIds: List<Long> = emptyList(),
     val queueTrackIds: List<Long> = emptyList(),
     val queueCurrentIndex: Int = -1,
@@ -227,6 +228,7 @@ class UaoViewModel(
             val savedPrefs = runCatching { settingsStore.preferencesFlow.first() }.getOrNull()
             if (savedPrefs != null) {
                 audioPlayer.setVolume(savedPrefs.playerVolume)
+                audioPlayer.setPlaybackSpeed(savedPrefs.defaultPlaybackSpeed)
                 val restoredQueue = runCatching {
                     val arr = org.json.JSONArray(savedPrefs.playerQueueJson)
                     buildList { for (i in 0 until arr.length()) add(arr.getLong(i)) }
@@ -234,8 +236,25 @@ class UaoViewModel(
                 val restoredRepeat = RepeatMode.entries.firstOrNull {
                     it.name.equals(savedPrefs.playerRepeatMode, ignoreCase = true)
                 } ?: RepeatMode.OFF
+                val restoredStyle = LibraryDisplayStyle.fromId(savedPrefs.defaultLibraryDisplayStyle)
+                val restoredExportFormat = ExportFormat.entries.firstOrNull {
+                    it.name.equals(savedPrefs.defaultExportFormat, ignoreCase = true)
+                } ?: ExportFormat.WAV_24
                 _uiState.update {
                     it.copy(
+                        libraryDisplayStyle = restoredStyle,
+                        loudnessMatchAb = savedPrefs.defaultLoudnessMatchAb,
+                        masterParams = it.masterParams.copy(
+                            targetLufs = savedPrefs.defaultTargetLufs,
+                            ceilingDbtp = savedPrefs.defaultCeilingDbtp,
+                            monoMakerHz = savedPrefs.defaultMonoMakerHz,
+                            outputBitDepth = savedPrefs.defaultExportBitDepth
+                        ),
+                        exportParams = it.exportParams.copy(
+                            format = restoredExportFormat,
+                            sampleRate = savedPrefs.defaultExportSampleRate,
+                            dither = savedPrefs.defaultDitherEnabled
+                        ),
                         queueTrackIds = restoredQueue,
                         queueCurrentIndex = savedPrefs.playerQueueIndex.coerceIn(-1, (restoredQueue.size - 1).coerceAtLeast(-1)),
                         repeatMode = restoredRepeat,
@@ -325,7 +344,27 @@ class UaoViewModel(
     fun updateFormatFilter(fmt: String) = _uiState.update { it.copy(formatFilter = fmt) }
     fun updateFolderFilter(folder: String) = _uiState.update { it.copy(folderFilter = folder) }
     fun updateSort(sort: LibrarySort) = _uiState.update { it.copy(sortMode = sort) }
-    fun setLibraryViewMode(mode: LibraryViewMode) = _uiState.update { it.copy(libraryViewMode = mode) }
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        val syncedStyle = when (mode) {
+            LibraryViewMode.GRID -> LibraryDisplayStyle.COVER
+            LibraryViewMode.LIST -> LibraryDisplayStyle.LIST
+            else -> _uiState.value.libraryDisplayStyle
+        }
+        _uiState.update { it.copy(libraryViewMode = mode, libraryDisplayStyle = syncedStyle) }
+    }
+
+    fun setLibraryDisplayStyle(style: LibraryDisplayStyle) {
+        _uiState.update { state ->
+            val updatedMode = when (state.libraryViewMode) {
+                LibraryViewMode.GRID, LibraryViewMode.PLAYLISTS -> if (style == LibraryDisplayStyle.COVER) LibraryViewMode.GRID else LibraryViewMode.LIST
+                else -> state.libraryViewMode
+            }
+            state.copy(libraryDisplayStyle = style, libraryViewMode = updatedMode)
+        }
+        viewModelScope.launch {
+            settingsStore.setDefaultLibraryDisplayStyle(style.name)
+        }
+    }
 
     fun toggleTrackFavorite(track: AudioTrackItem) = viewModelScope.launch {
         val next = !track.isFavorite
@@ -1544,6 +1583,46 @@ class UaoViewModel(
         settingsStore.setUiExperienceMode(mode)
     }
 
+    fun setAppExperienceTier(tier: com.example.data.prefs.AppExperienceTier) = viewModelScope.launch {
+        settingsStore.setAppExperienceTier(tier)
+    }
+
+    fun executeSimpleModeWorkflow(
+        track: AudioTrackItem,
+        proposal: SimpleModeProposal,
+        onFinished: (ProcessOutcome) -> Unit = {}
+    ) {
+        runManagedJob("Mode Simple · IA Studio") {
+            val outcome = repository.runPipeline(
+                track = track,
+                config = proposal.pipelineConfig,
+                cleanParams = proposal.cleanParams,
+                enhanceParams = proposal.enhanceParams,
+                masterParams = proposal.masterParams,
+                watermarkStrength = proposal.watermarkStrength,
+                exportParams = proposal.exportParams,
+                lowRamMode = preferences.value.lowRamMode,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { p, stage -> setProgress(p, stage) }
+            )
+            refreshStorageUsage()
+            _uiState.update {
+                it.copy(
+                    cleanParams = proposal.cleanParams,
+                    enhanceParams = proposal.enhanceParams,
+                    masterParams = proposal.masterParams,
+                    exportParams = proposal.exportParams,
+                    pipelineConfig = proposal.pipelineConfig,
+                    latestOutcome = outcome,
+                    latestAnalysis = outcome.afterAnalysis,
+                    compareTrackAId = track.id,
+                    snackbarMessage = outcome.summary
+                )
+            }
+            onFinished(outcome)
+        }
+    }
+
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch {
         settingsStore.setLowRamMode(enabled)
     }
@@ -1592,10 +1671,65 @@ class UaoViewModel(
         _uiState.update { it.copy(snackbarMessage = "Options enregistrées et appliquées.") }
     }
 
+    fun saveExtendedOptions(
+        defaultLibraryDisplayStyle: LibraryDisplayStyle,
+        floatingMenuEnabled: Boolean,
+        floatingPlayerDefaultVisible: Boolean,
+        compactUiDensity: Boolean,
+        showTelemetryBadges: Boolean,
+        defaultExportFormat: ExportFormat,
+        defaultExportBitDepth: Int,
+        defaultExportSampleRate: Int,
+        defaultDitherEnabled: Boolean,
+        defaultMonoMakerHz: Float,
+        defaultLoudnessMatchAb: Boolean,
+        defaultPlaybackSpeed: Float,
+        playerAutoPlayNext: Boolean
+    ) = viewModelScope.launch {
+        settingsStore.setExtendedOptions(
+            defaultLibraryDisplayStyle = defaultLibraryDisplayStyle.name,
+            floatingMenuEnabled = floatingMenuEnabled,
+            floatingPlayerDefaultVisible = floatingPlayerDefaultVisible,
+            compactUiDensity = compactUiDensity,
+            showTelemetryBadges = showTelemetryBadges,
+            defaultExportFormat = defaultExportFormat.name,
+            defaultExportBitDepth = defaultExportBitDepth,
+            defaultExportSampleRate = defaultExportSampleRate,
+            defaultDitherEnabled = defaultDitherEnabled,
+            defaultMonoMakerHz = defaultMonoMakerHz,
+            defaultLoudnessMatchAb = defaultLoudnessMatchAb,
+            defaultPlaybackSpeed = defaultPlaybackSpeed,
+            playerAutoPlayNext = playerAutoPlayNext
+        )
+        audioPlayer.setPlaybackSpeed(defaultPlaybackSpeed)
+        _uiState.update {
+            it.copy(
+                libraryDisplayStyle = defaultLibraryDisplayStyle,
+                loudnessMatchAb = defaultLoudnessMatchAb,
+                masterParams = it.masterParams.copy(
+                    monoMakerHz = defaultMonoMakerHz,
+                    outputBitDepth = defaultExportBitDepth
+                ),
+                exportParams = it.exportParams.copy(
+                    format = defaultExportFormat,
+                    sampleRate = defaultExportSampleRate,
+                    dither = defaultDitherEnabled
+                )
+            )
+        }
+    }
+
     fun resetUnifiedOptionsToDefaults() = viewModelScope.launch {
         settingsStore.resetUnifiedDefaults()
         audioPlayer.setVolume(1.0f)
-        _uiState.update { it.copy(snackbarMessage = "Options réinitialisées aux valeurs par défaut.") }
+        audioPlayer.setPlaybackSpeed(1.0f)
+        _uiState.update {
+            it.copy(
+                libraryDisplayStyle = LibraryDisplayStyle.DETAILS,
+                loudnessMatchAb = true,
+                snackbarMessage = "Options réinitialisées aux valeurs par défaut."
+            )
+        }
     }
 
     fun refreshStorageUsage() {
@@ -1731,7 +1865,7 @@ class UaoViewModel(
             if (activeIdx >= 0) playQueueIndex(activeIdx)
             return
         }
-        if (s.queueTrackIds.isNotEmpty()) {
+        if (preferences.value.playerAutoPlayNext && s.queueTrackIds.isNotEmpty()) {
             skipNextInQueue()
         }
     }

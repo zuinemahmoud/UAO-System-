@@ -56,11 +56,26 @@ data class ActiveLoadedModel(
     val contextLimit: Int
 )
 
+data class LlmInferenceConfig(
+    val contextLength: Int = 2048,
+    val threads: Int = 4,
+    val temperature: Float = 0.35f,
+    val topP: Float = 0.90f,
+    val topK: Int = 40,
+    val repeatPenalty: Float = 1.12f,
+    val maxOutputTokens: Int = 256,
+    val batchSize: Int = 256,
+    val useMmap: Boolean = true,
+    val autoUnloadOnLowRam: Boolean = true,
+    val systemPrompt: String = "You are UAO Audio Studio. Use only the supplied technical context."
+)
+
 /**
- * GGUF metadata parser and safe model-file utilities backed by llama.cpp inference.
+ * GGUF metadata parser, extensive LLM Center configuration, and safe model-file utilities backed by llama.cpp inference.
  */
 object LocalLlmRuntimeEngine {
 
+    private const val PREFS_LLM_CONFIG = "uao_llm_center_config"
     private const val GGUF_MAGIC_LE = 0x46554747 // "GGUF" in little-endian ASCII ('G', 'G', 'U', 'F')
     private const val GGUF_MAGIC_BE = 0x47554646 // Big-endian fallback
     private val runtimeMutex = Mutex()
@@ -71,6 +86,56 @@ object LocalLlmRuntimeEngine {
     fun isModelLoaded(): Boolean = _activeModel.value != null
 
     fun getLoadedModelId(): String? = _activeModel.value?.spec?.id
+
+    fun getInferenceConfig(context: Context): LlmInferenceConfig {
+        val prefs = context.getSharedPreferences(PREFS_LLM_CONFIG, Context.MODE_PRIVATE)
+        val defaults = LlmInferenceConfig()
+        return LlmInferenceConfig(
+            contextLength = prefs.getInt("contextLength", defaults.contextLength).coerceIn(512, 8192),
+            threads = prefs.getInt("threads", defaults.threads).coerceIn(1, 16),
+            temperature = prefs.getFloat("temperature", defaults.temperature).coerceIn(0f, 2.0f),
+            topP = prefs.getFloat("topP", defaults.topP).coerceIn(0.05f, 1.0f),
+            topK = prefs.getInt("topK", defaults.topK).coerceIn(1, 200),
+            repeatPenalty = prefs.getFloat("repeatPenalty", defaults.repeatPenalty).coerceIn(1.0f, 2.0f),
+            maxOutputTokens = prefs.getInt("maxOutputTokens", defaults.maxOutputTokens).coerceIn(32, 2048),
+            batchSize = prefs.getInt("batchSize", defaults.batchSize).coerceIn(32, 1024),
+            useMmap = prefs.getBoolean("useMmap", defaults.useMmap),
+            autoUnloadOnLowRam = prefs.getBoolean("autoUnloadOnLowRam", defaults.autoUnloadOnLowRam),
+            systemPrompt = prefs.getString("systemPrompt", defaults.systemPrompt)?.ifBlank { defaults.systemPrompt }
+                ?: defaults.systemPrompt
+        )
+    }
+
+    fun saveInferenceConfig(context: Context, config: LlmInferenceConfig): LlmInferenceConfig {
+        val clamped = config.copy(
+            contextLength = config.contextLength.coerceIn(512, 8192),
+            threads = config.threads.coerceIn(1, 16),
+            temperature = config.temperature.coerceIn(0f, 2.0f),
+            topP = config.topP.coerceIn(0.05f, 1.0f),
+            topK = config.topK.coerceIn(1, 200),
+            repeatPenalty = config.repeatPenalty.coerceIn(1.0f, 2.0f),
+            maxOutputTokens = config.maxOutputTokens.coerceIn(32, 2048),
+            batchSize = config.batchSize.coerceIn(32, 1024),
+            systemPrompt = config.systemPrompt.trim().ifBlank { LlmInferenceConfig().systemPrompt }
+        )
+        context.getSharedPreferences(PREFS_LLM_CONFIG, Context.MODE_PRIVATE).edit().apply {
+            putInt("contextLength", clamped.contextLength)
+            putInt("threads", clamped.threads)
+            putFloat("temperature", clamped.temperature)
+            putFloat("topP", clamped.topP)
+            putInt("topK", clamped.topK)
+            putFloat("repeatPenalty", clamped.repeatPenalty)
+            putInt("maxOutputTokens", clamped.maxOutputTokens)
+            putInt("batchSize", clamped.batchSize)
+            putBoolean("useMmap", clamped.useMmap)
+            putBoolean("autoUnloadOnLowRam", clamped.autoUnloadOnLowRam)
+            putString("systemPrompt", clamped.systemPrompt)
+        }.apply()
+        return clamped
+    }
+
+    fun resetInferenceConfig(context: Context): LlmInferenceConfig =
+        saveInferenceConfig(context, LlmInferenceConfig())
 
     // -------------------------------------------------------------------------
     // 1. GGUF Binary File Header Parser
@@ -278,7 +343,8 @@ object LocalLlmRuntimeEngine {
                     throw initState.exception
                 }
 
-                val targetCtx = if (contextLimit == 1024) adaptiveCfg.defaultLlmContextTokens else contextLimit
+                val cfg = getInferenceConfig(context)
+                val targetCtx = if (contextLimit == 1024) maxOf(adaptiveCfg.defaultLlmContextTokens, cfg.contextLength) else contextLimit
                 val effectiveContextLimit = minOf(
                     targetCtx.coerceIn(512, 8192),
                     metadata.contextLength
@@ -407,6 +473,7 @@ object LocalLlmRuntimeEngine {
     suspend fun generateText(
         prompt: String,
         maxTokens: Int = 128,
+        systemPromptOverride: String? = null,
         onToken: (String) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
         val engine = llamaEngine ?: throw IllegalStateException("No local llama.cpp model loaded")
@@ -414,9 +481,11 @@ object LocalLlmRuntimeEngine {
         if (engine.state.value !is InferenceEngine.State.ModelReady) {
             throw IllegalStateException("Loaded model is not ready")
         }
-        engine.setSystemPrompt("You are UAO Audio Studio. Use only the supplied technical context.")
+        val sys = systemPromptOverride?.takeIf { it.isNotBlank() }
+            ?: "You are UAO Audio Studio. Use only the supplied technical context."
+        engine.setSystemPrompt(sys)
         val response = StringBuilder()
-        engine.sendUserPrompt(prompt, predictLength = minOf(maxTokens, 512)).collect { token ->
+        engine.sendUserPrompt(prompt, predictLength = maxTokens.coerceIn(16, 2048)).collect { token ->
             if (token.isNotEmpty()) {
                 response.append(token)
                 onToken(token)
@@ -426,7 +495,7 @@ object LocalLlmRuntimeEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Safe Model Import from Android SAF (Content Uri / InputStream)
+    // 4. Safe Model Import from Android SAF (GGUF / LiteRT / TFLite / ONNX / BIN)
     // -------------------------------------------------------------------------
 
     suspend fun importModelFromStream(
@@ -434,11 +503,16 @@ object LocalLlmRuntimeEngine {
         inputStream: InputStream,
         originalFileName: String,
         targetDir: File,
-        category: ModelCategory = ModelCategory.LLM
+        category: ModelCategory? = null
     ): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
         runCatching {
             targetDir.mkdirs()
             val sanitized = PathSecurity.sanitizeFileName(originalFileName, "imported_model.gguf")
+            val ext = sanitized.substringAfterLast('.', "").lowercase()
+            val allowedExts = setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin")
+            require(ext in allowedExts || ext.isEmpty()) {
+                "Format non supporté (.$ext). Utilisez .gguf, .litertlm, .tflite, .task, .onnx ou .bin."
+            }
             val targetFile = PathSecurity.uniqueNonOverwritingFile(targetDir, sanitized)
 
             // Copy safely into private storage without touching original
@@ -454,44 +528,81 @@ object LocalLlmRuntimeEngine {
                 }
 
                 val sizeBytes = tempFile.length()
-                require(sizeBytes > 32L) { "Imported model file is empty or corrupted" }
+                require(sizeBytes > 32L) { "Le fichier modèle importé est vide ou corrompu." }
 
                 val sha256 = PathSecurity.sha256(tempFile)
-                val meta = parseGgufHeader(tempFile)
-                require(meta.isValidGguf) { meta.error ?: "Only GGUF model files can be imported here." }
+                val ggufMeta = parseGgufHeader(tempFile)
+                val isTfLite = isTfLiteFile(tempFile) || ext in setOf("tflite", "litertlm", "task")
+
+                if (ext == "gguf") {
+                    require(ggufMeta.isValidGguf) { ggufMeta.error ?: "En-tête GGUF invalide." }
+                }
 
                 PathSecurity.atomicCreateNew(tempFile, targetFile, targetDir) { f ->
-                    require(f.length() == sizeBytes) { "Atomicity failure during model import" }
+                    require(f.length() == sizeBytes) { "Échec d'atomicité lors de l'import du modèle." }
                 }
 
                 val sizeMb = (sizeBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
-                val ramLoad = maxOf(sizeMb + 120, 200)
-                val ramInf = maxOf(sizeMb * 2, 450)
+                val resolvedCategory = category ?: when {
+                    ggufMeta.isValidGguf -> ModelCategory.LLM
+                    isTfLite -> ModelCategory.AUDIO_ANALYSIS
+                    else -> ModelCategory.LLM
+                }
+                val ramLoad = when {
+                    ggufMeta.isValidGguf -> maxOf(sizeMb + 120, 200)
+                    else -> maxOf(sizeMb + 64, 128)
+                }
+                val ramInf = when {
+                    ggufMeta.isValidGguf -> maxOf(sizeMb * 2, 450)
+                    else -> maxOf((sizeMb * 3) / 2, 220)
+                }
+                val runtimeLabel = when {
+                    ggufMeta.isValidGguf -> "llama.cpp (GGUF · Compatible PrivateLM)"
+                    isTfLite -> "LiteRT / TFLite"
+                    ext == "onnx" -> "ONNX (Fichier utilisateur)"
+                    else -> "Modèle binaire local ($ext)"
+                }
+                val formatLabel = when {
+                    ggufMeta.isValidGguf -> "GGUF v${ggufMeta.version}"
+                    isTfLite -> "TFLite / LiteRT"
+                    else -> ext.uppercase().ifBlank { "BIN" }
+                }
+                val displayModelName = if (ggufMeta.isValidGguf && ggufMeta.modelName.isNotBlank()) {
+                    ggufMeta.modelName
+                } else {
+                    targetFile.nameWithoutExtension
+                }
+                val archLabel = if (ggufMeta.isValidGguf) ggufMeta.architecture else formatLabel
+
                 val spec = LocalModelSpec(
                     id = "imported_${sha256.take(8)}",
-                    name = meta.modelName.ifBlank { targetFile.nameWithoutExtension },
-                    developer = "Imported (User SAF)",
-                    family = meta.architecture,
-                    category = category,
+                    name = displayModelName,
+                    developer = "Importé (Utilisateur SAF)",
+                    family = archLabel,
+                    category = resolvedCategory,
                     sizeMb = sizeMb,
                     ramLoadEstimateMb = ramLoad,
                     ramInferenceEstimateMb = ramInf,
                     tempStorageMb = sizeMb,
-                    quantization = meta.quantization,
+                    quantization = if (ggufMeta.isValidGguf) ggufMeta.quantization else formatLabel,
                     license = "User provided",
                     sourceUrl = "SAF Storage",
                     fileName = targetFile.name,
                     expectedSha256 = sha256,
                     compatibility = if (ramInf > 1200) RamCompatibility.CAUTION else RamCompatibility.RECOMMENDED,
-                    tasks = "Modèle ${meta.architecture} importé par l'utilisateur",
-                    runtimeStatus = "Importé hors ligne · SHA-256 vérifié · Prêt pour llama.cpp",
+                    tasks = if (ggufMeta.isValidGguf) {
+                        "Modèle GGUF ($archLabel · ctx ${ggufMeta.contextLength}) compatible UAO & PrivateLM"
+                    } else {
+                        "Modèle local $formatLabel importé via Android SAF"
+                    },
+                    runtimeStatus = "Importé hors ligne · SHA-256 vérifié · $runtimeLabel",
                     selectable = true,
                     version = "1.0",
-                    runtimeName = "llama.cpp (GGUF Android)",
-                    compatibleFormats = "GGUF v2/v3",
+                    runtimeName = runtimeLabel,
+                    compatibleFormats = formatLabel,
                     isCustom = true,
                     sourceType = "SAF_IMPORT",
-                    architecture = meta.architecture,
+                    architecture = archLabel,
                     recommendedRamMb = (ramInf * 14) / 10
                 )
 

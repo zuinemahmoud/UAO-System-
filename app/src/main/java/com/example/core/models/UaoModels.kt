@@ -57,6 +57,17 @@ enum class LibraryViewMode(val label: String) {
     UNSORTED("Non classés")
 }
 
+enum class LibraryDisplayStyle(val label: String) {
+    DETAILS("Détails"),
+    COVER("Cover"),
+    LIST("Liste");
+
+    companion object {
+        fun fromId(raw: String?): LibraryDisplayStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DETAILS
+    }
+}
+
 enum class PlayerPresentationMode(val label: String) {
     MINI_BAR("Mini barre"),
     EXPANDED_SHEET("Feuille étendue"),

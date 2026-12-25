@@ -126,7 +126,7 @@ object AIFallbackManager {
         systemPrompt: String,
         userPrompt: String,
         includesPrivateAudioOrFingerprint: Boolean = false,
-        maxProviderAttempts: Int = 3,
+        maxProviderAttempts: Int = 8,
         maxTransientRetries: Int = MAX_TRANSIENT_RETRIES,
         backoffBaseMs: Long = INITIAL_BACKOFF_MS,
         idempotencyKey: String? = null,
@@ -165,7 +165,7 @@ object AIFallbackManager {
             )
         }
 
-        val cap = maxProviderAttempts.coerceIn(1, 5)
+        val cap = maxProviderAttempts.coerceIn(1, 50)
         val attemptedIds = mutableSetOf<String>()
         val attempts = mutableListOf<AiFallbackAttempt>()
 

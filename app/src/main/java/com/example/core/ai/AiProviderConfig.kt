@@ -127,10 +127,20 @@ data class LanServerPreset(
     val notes: String
 ) {
     companion object {
+        val PRIVATELM = LanServerPreset(
+            "PrivateLM (Android Local)",
+            8080,
+            "/v1/chat/completions",
+            "local-model",
+            "Serveur HTTP local PrivateLM / llama.cpp sur Android (ports 8080, 11434, 8081, 1234, 5000)"
+        )
         val OLLAMA = LanServerPreset("Ollama", 11434, "/v1/chat/completions", "llama3.2", "Default Ollama REST port 11434")
         val LM_STUDIO = LanServerPreset("LM Studio", 1234, "/v1/chat/completions", "local-model", "Default LM Studio port 1234")
         val LOCAL_AI = LanServerPreset("LocalAI", 8080, "/v1/chat/completions", "gpt-4", "Default LocalAI port 8080")
         val CUSTOM = LanServerPreset("Custom OpenAI Server", 8000, "/v1/chat/completions", "model", "Custom host and port")
+
+        val allPresets: List<LanServerPreset> = listOf(PRIVATELM, OLLAMA, LM_STUDIO, LOCAL_AI, CUSTOM)
+        val privateLmCandidatePorts: List<Int> = listOf(8080, 11434, 8081, 1234, 5000)
 
         fun buildEndpoint(host: String, port: Int, path: String): String {
             val cleanHost = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
@@ -139,6 +149,224 @@ data class LanServerPreset(
         }
     }
 }
+
+enum class FreeQuotaCategory(val label: String) {
+    ALL("Tous"),
+    FREE_CLOUD("Cloud Quota Gratuit"),
+    LOCAL_UNLIMITED("Local 100 % Gratuit")
+}
+
+data class FreeQuotaAiPreset(
+    val id: String,
+    val name: String,
+    val providerType: AiProviderType,
+    val endpointUrl: String,
+    val suggestedModel: String,
+    val quotaSummary: String,
+    val requiresApiKey: Boolean,
+    val suggestedQuotaLimit: Int,
+    val category: FreeQuotaCategory,
+    val signupHint: String
+)
+
+/**
+ * Extensive directory of real OpenAI-compatible & local endpoints offering free quotas or 0-cost local inference.
+ * Strictly Gemini-free & Firebase-free. Users supply their own free API key via Keystore vault (or 0 key locally).
+ */
+object FreeQuotaAiCatalog {
+    val entries: List<FreeQuotaAiPreset> = listOf(
+        FreeQuotaAiPreset(
+            id = "groq_free",
+            name = "Groq Cloud",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.groq.com/openai/v1/chat/completions",
+            suggestedModel = "llama-3.1-8b-instant",
+            quotaSummary = "Quota gratuit rapide (~14 400 req/j selon modèle)",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 1000,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "console.groq.com"
+        ),
+        FreeQuotaAiPreset(
+            id = "openrouter_free",
+            name = "OpenRouter (:free)",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            suggestedModel = "meta-llama/llama-3.2-3b-instruct:free",
+            quotaSummary = "Pool multi-modèles :free sans facturation",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 200,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "openrouter.ai/models?max_price=0"
+        ),
+        FreeQuotaAiPreset(
+            id = "github_models_free",
+            name = "GitHub Models",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://models.inference.ai.azure.com/chat/completions",
+            suggestedModel = "gpt-4o-mini",
+            quotaSummary = "Quota gratuit développeur via GitHub PAT",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 150,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "github.com/marketplace/models"
+        ),
+        FreeQuotaAiPreset(
+            id = "cerebras_free",
+            name = "Cerebras Cloud",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.cerebras.ai/v1/chat/completions",
+            suggestedModel = "llama3.1-8b",
+            quotaSummary = "Palier gratuit ultra-rapide (tokens/sec élevés)",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 500,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "cloud.cerebras.ai"
+        ),
+        FreeQuotaAiPreset(
+            id = "sambanova_free",
+            name = "SambaNova Cloud",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.sambanova.ai/v1/chat/completions",
+            suggestedModel = "Meta-Llama-3.1-8B-Instruct",
+            quotaSummary = "Palier développeur gratuit (Llama / Qwen)",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 300,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "cloud.sambanova.ai"
+        ),
+        FreeQuotaAiPreset(
+            id = "mistral_experiment_free",
+            name = "Mistral AI (Experiment)",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.mistral.ai/v1/chat/completions",
+            suggestedModel = "mistral-small-latest",
+            quotaSummary = "Palier Experiment gratuit (RPM limité)",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 250,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "console.mistral.ai"
+        ),
+        FreeQuotaAiPreset(
+            id = "huggingface_router_free",
+            name = "Hugging Face Router",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://router.huggingface.co/v1/chat/completions",
+            suggestedModel = "Qwen/Qwen2.5-7B-Instruct",
+            quotaSummary = "Crédits mensuels gratuits avec HF Token",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 300,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "huggingface.co/settings/tokens"
+        ),
+        FreeQuotaAiPreset(
+            id = "nvidia_nim_free",
+            name = "NVIDIA NIM API",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://integrate.api.nvidia.com/v1/chat/completions",
+            suggestedModel = "meta/llama-3.1-8b-instruct",
+            quotaSummary = "Crédits gratuits NVIDIA Developer NIM",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 300,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "build.nvidia.com"
+        ),
+        FreeQuotaAiPreset(
+            id = "cohere_trial_free",
+            name = "Cohere (Compat OpenAI)",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.cohere.com/compatibility/v1/chat/completions",
+            suggestedModel = "command-r7b-12-2024",
+            quotaSummary = "Clé Trial gratuite à débit modéré",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 200,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "dashboard.cohere.com"
+        ),
+        FreeQuotaAiPreset(
+            id = "cloudflare_workers_free",
+            name = "Cloudflare Workers AI",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1/chat/completions",
+            suggestedModel = "@cf/meta/llama-3.1-8b-instruct",
+            quotaSummary = "10 000 Neurons gratuits/jour (remplacer ACCOUNT_ID)",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 300,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "dash.cloudflare.com"
+        ),
+        FreeQuotaAiPreset(
+            id = "together_ai_free",
+            name = "Together AI",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.together.xyz/v1/chat/completions",
+            suggestedModel = "meta-llama/Llama-3.2-3B-Instruct-Turbo",
+            quotaSummary = "Crédits d'essai offerts à l'inscription",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 200,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "api.together.xyz"
+        ),
+        FreeQuotaAiPreset(
+            id = "fireworks_ai_free",
+            name = "Fireworks AI",
+            providerType = AiProviderType.CUSTOM_OPENAI_COMPATIBLE,
+            endpointUrl = "https://api.fireworks.ai/inference/v1/chat/completions",
+            suggestedModel = "accounts/fireworks/models/llama-v3p1-8b-instruct",
+            quotaSummary = "Crédits gratuits de démarrage API",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 200,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "fireworks.ai"
+        ),
+        FreeQuotaAiPreset(
+            id = "deepseek_starter",
+            name = "DeepSeek API",
+            providerType = AiProviderType.DEEPSEEK,
+            endpointUrl = AiProviderType.DEEPSEEK.defaultEndpoint,
+            suggestedModel = AiProviderType.DEEPSEEK.defaultModel,
+            quotaSummary = "Bonus de démarrage gratuit selon compte",
+            requiresApiKey = true,
+            suggestedQuotaLimit = 200,
+            category = FreeQuotaCategory.FREE_CLOUD,
+            signupHint = "platform.deepseek.com"
+        ),
+        FreeQuotaAiPreset(
+            id = "privatelms_local_preset",
+            name = "PrivateLM (Android Local)",
+            providerType = AiProviderType.LOCAL_SERVER,
+            endpointUrl = "http://127.0.0.1:8080/v1/chat/completions",
+            suggestedModel = "local-model",
+            quotaSummary = "100 % gratuit & illimité hors ligne (0 clé API)",
+            requiresApiKey = false,
+            suggestedQuotaLimit = 0,
+            category = FreeQuotaCategory.LOCAL_UNLIMITED,
+            signupHint = "127.0.0.1:8080"
+        ),
+        FreeQuotaAiPreset(
+            id = "ollama_local_preset",
+            name = "Ollama / LM Studio Local",
+            providerType = AiProviderType.LOCAL_SERVER,
+            endpointUrl = "http://127.0.0.1:11434/v1/chat/completions",
+            suggestedModel = "llama3.2",
+            quotaSummary = "100 % gratuit & illimité sur appareil ou LAN (0 clé)",
+            requiresApiKey = false,
+            suggestedQuotaLimit = 0,
+            category = FreeQuotaCategory.LOCAL_UNLIMITED,
+            signupHint = "127.0.0.1:11434"
+        )
+    )
+}
+
+data class AiGlobalConfig(
+    val strictOfflineMode: Boolean = false,
+    val useLoadedLocalGgufFirst: Boolean = true,
+    val globalSystemPrompt: String = "You are UAO Studio Engineer, a concise senior mastering & DSP assistant inside UAO System. Respond in the user's language strictly grounded in measured audio values.",
+    val defaultTemperature: Float = 0.25f,
+    val defaultMaxTokens: Int = 1024,
+    val defaultTimeoutMs: Long = 20_000L,
+    val privateLmPreferredPort: Int = 8080
+)
 
 data class AiRoutingChainConfig(
     val primaryId: String = "local_server",

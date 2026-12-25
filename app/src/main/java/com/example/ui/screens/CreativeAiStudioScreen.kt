@@ -24,13 +24,15 @@ fun CreativeAiStudioScreen(
     onMessage: (String) -> Unit,
     activeTrack: com.example.core.models.AudioTrackItem? = null,
     latestAnalysis: com.example.core.models.AnalysisResult? = null,
-    onApplyLeaWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit = {}
+    onApplyLeaWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit = {},
+    initialTab: Int = 3,
+    onOpenLlmCenter: () -> Unit = {}
 ) {
-    var tab by remember { mutableIntStateOf(3) } // 3 = Léa (default), 0 = Scripts, 1 = Lyrics, 2 = Assistant
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab) } // 3 = Léa, 4 = Centre IA, 0 = Scripts, 1 = Lyrics, 2 = Assistant
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "17 · Studio IA & Léa",
-            subtitle = "LÉA (CALCULS & WORKFLOWS), SCRIPTS, LYRICS & ASSISTANT",
+            title = "17 · Centre IA, Studio & Léa",
+            subtitle = "LÉA WORKFLOWS · CENTRE IA (API PERSO / PRIVATELM) · SCRIPTS & LYRICS",
             onBack = onBack
         )
         LazyRow(
@@ -43,6 +45,14 @@ fun CreativeAiStudioScreen(
                     onClick = { tab = 3 },
                     label = { Text("Léa Workflows") },
                     modifier = Modifier.testTag("creative_tab_lea")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
+                    label = { Text("Centre IA & API") },
+                    modifier = Modifier.testTag("creative_tab_ai_center")
                 )
             }
             item {
@@ -76,6 +86,10 @@ fun CreativeAiStudioScreen(
                 activeTrack = activeTrack,
                 latestAnalysis = latestAnalysis,
                 onApplyWorkflow = onApplyLeaWorkflow
+            )
+            4 -> AiCenterPanel(
+                onMessage = onMessage,
+                onOpenLlmCenter = onOpenLlmCenter
             )
             0 -> ScriptGeneratorTab(storage, onMessage)
             1 -> LyricsGeneratorTab(storage, onMessage)

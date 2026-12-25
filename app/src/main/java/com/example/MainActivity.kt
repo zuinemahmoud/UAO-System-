@@ -79,9 +79,15 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
 
     var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
+    var creativeInitialTab by remember { mutableIntStateOf(3) }
+    var modelManagerInitialTab by remember { mutableIntStateOf(0) }
     var showAutopilot by remember { mutableStateOf(false) }
     var floatingPlayerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(prefs.floatingPlayerDefaultVisible) {
+        floatingPlayerVisible = prefs.floatingPlayerDefaultVisible
+    }
     val activeThemeId = UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
+    val experienceTier = com.example.data.prefs.AppExperienceTier.fromId(prefs.appExperienceTier)
     val workspaceMode = when {
         showAutopilot || activeModule != null -> com.example.core.models.AppWorkspaceMode.STUDIO_EDITING
         currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY -> com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY
@@ -113,7 +119,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT || activeModule != null || showAutopilot)) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         windowInsets = WindowInsets.navigationBars
@@ -143,7 +149,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
+                if (useRail && (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT || activeModule != null || showAutopilot)) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         TopTab.entries.forEach { tab ->
                             val selected = !showAutopilot && activeModule == null && currentTab == tab
@@ -164,10 +170,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Two Main Modes switcher (preserves active track, playback & project state)
+                    // Top Experience Tier Switcher: Mode Simple (guidé IA) vs Mode Expert (studio complet)
                     Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 2.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -177,29 +183,76 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FilterChip(
-                                selected = workspaceMode == com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY,
+                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE,
                                 onClick = {
                                     showAutopilot = false
                                     activeModule = null
-                                    if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
-                                        currentTab = TopTab.LIBRARY
-                                    }
+                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
                                 },
-                                label = { Text(stringResource(R.string.mode_listen_library), maxLines = 1) },
-                                modifier = Modifier.weight(1f).testTag("workspace_mode_a")
+                                leadingIcon = {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Mode Simple · IA", maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("experience_tier_simple")
                             )
                             FilterChip(
-                                selected = workspaceMode == com.example.core.models.AppWorkspaceMode.STUDIO_EDITING,
+                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT,
                                 onClick = {
-                                    showAutopilot = false
-                                    activeModule = null
-                                    if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
-                                        currentTab = TopTab.MODULES
-                                    }
+                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
                                 },
-                                label = { Text(stringResource(R.string.mode_studio_editing), maxLines = 1) },
-                                modifier = Modifier.weight(1f).testTag("workspace_mode_b")
+                                leadingIcon = {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Mode Expert · Studio", maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("experience_tier_expert")
                             )
+                        }
+                    }
+
+                    // Two Main Modes switcher in Mode Expert (preserves active track, playback & project state)
+                    if (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = workspaceMode == com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY,
+                                    onClick = {
+                                        showAutopilot = false
+                                        activeModule = null
+                                        if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
+                                            currentTab = TopTab.LIBRARY
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.mode_listen_library), maxLines = 1) },
+                                    modifier = Modifier.weight(1f).testTag("workspace_mode_a")
+                                )
+                                FilterChip(
+                                    selected = workspaceMode == com.example.core.models.AppWorkspaceMode.STUDIO_EDITING,
+                                    onClick = {
+                                        showAutopilot = false
+                                        activeModule = null
+                                        if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
+                                            currentTab = TopTab.MODULES
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.mode_studio_editing), maxLines = 1) },
+                                    modifier = Modifier.weight(1f).testTag("workspace_mode_b")
+                                )
+                            }
                         }
                     }
 
@@ -212,8 +265,26 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         val openModule: (ModuleType) -> Unit = { mod ->
                             when (mod) {
                                 ModuleType.REPORTS -> { activeModule = null; currentTab = TopTab.REPORTS }
+                                ModuleType.AI_CREATIVE -> { creativeInitialTab = 3; activeModule = mod }
+                                ModuleType.MODEL_MANAGER -> { modelManagerInitialTab = 0; activeModule = mod }
                                 else -> activeModule = mod
                             }
+                        }
+                        val openAiCenter: () -> Unit = {
+                            showAutopilot = false
+                            creativeInitialTab = 4
+                            activeModule = ModuleType.AI_CREATIVE
+                        }
+                        val openLlmCenter: () -> Unit = {
+                            showAutopilot = false
+                            modelManagerInitialTab = 1
+                            activeModule = ModuleType.MODEL_MANAGER
+                        }
+                        val openOptionsScreen: () -> Unit = {
+                            showAutopilot = false
+                            activeModule = null
+                            currentTab = TopTab.SETTINGS
+                            viewModel.refreshStorageUsage()
                         }
 
                         val currentModule = activeModule
@@ -536,12 +607,16 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                         viewModel.applyLeaWorkflow(plan) { target ->
                                             activeModule = target
                                         }
-                                    }
+                                    },
+                                    initialTab = creativeInitialTab,
+                                    onOpenLlmCenter = openLlmCenter
                                 )
                                 ModuleType.MODEL_MANAGER -> ModelManagerScreen(
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
-                                    onMessage = viewModel::showMessage
+                                    onMessage = viewModel::showMessage,
+                                    initialTab = modelManagerInitialTab,
+                                    onOpenAiCenter = openAiCenter
                                 )
                                 ModuleType.SOUNDCLOUD -> SoundCloudScreen(
                                     storage = viewModel.repository.storage,
@@ -606,6 +681,28 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 )
                                 else -> {}
                             }
+                        } else if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE) {
+                            SimpleModeScreen(
+                                tracks = tracks,
+                                activeTrack = activeTrack,
+                                latestAnalysis = uiState.latestAnalysis,
+                                latestOutcome = uiState.latestOutcome,
+                                isJobRunning = uiState.activeJob.running,
+                                onSelectTrack = viewModel::selectTrack,
+                                onImportUris = viewModel::importUris,
+                                onGenerateSynthetic = viewModel::generateSyntheticSignal,
+                                onAnalyzeTrack = { t -> viewModel.analyzeSelected(t) },
+                                onExecuteProposal = { track, proposal, onDone ->
+                                    viewModel.executeSimpleModeWorkflow(track, proposal, onDone)
+                                },
+                                onPlayFile = viewModel::playFile,
+                                onSwitchToExpert = {
+                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
+                                    currentTab = TopTab.LIBRARY
+                                },
+                                onOpenAiCenter = openAiCenter,
+                                onOpenLlmCenter = openLlmCenter
+                            )
                         } else {
                             when (currentTab) {
                                 TopTab.DASHBOARD -> DashboardScreen(
@@ -622,13 +719,23 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenLibrary = { currentTab = TopTab.LIBRARY },
                                     onOpenModule = openModule,
                                     onOpenReports = { currentTab = TopTab.REPORTS },
-                                    onOpenAutopilot = { showAutopilot = true }
+                                    onOpenAutopilot = { showAutopilot = true },
+                                    latestAnalysis = uiState.latestAnalysis,
+                                    onOpenAiCenter = openAiCenter,
+                                    onOpenLlmCenter = openLlmCenter,
+                                    onOpenOptions = openOptionsScreen,
+                                    onApplyLeaWorkflow = { plan ->
+                                        viewModel.applyLeaWorkflow(plan) { target ->
+                                            activeModule = target
+                                        }
+                                    }
                                 )
                                 TopTab.LIBRARY -> {
                                     val playerMode = PlayerPresentationMode.fromId(prefs.playerMode)
                                     val integrated = playerMode == PlayerPresentationMode.LIBRARY_INTEGRATED
                                     LibraryScreen(
                                         tracks = tracks,
+                                        reports = reports,
                                         uiState = uiState,
                                         onImportUris = viewModel::importUris,
                                         onGenerateSynthetic = viewModel::generateSyntheticSignal,
@@ -672,6 +779,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                         onApplyQuickTag = viewModel::applyQuickTag,
                                         onSaveSetupConfig = viewModel::saveSetupConfig,
                                         onSetViewMode = viewModel::setLibraryViewMode,
+                                        onSetDisplayStyle = viewModel::setLibraryDisplayStyle,
                                         onToggleFavorite = viewModel::toggleTrackFavorite,
                                         onRenamePlaylist = viewModel::renamePlaylist,
                                         onDuplicatePlaylist = viewModel::duplicatePlaylist,
@@ -746,6 +854,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     watchedFolders = watchedFolders,
                                     artistProfiles = artistProfiles,
                                     onSaveUnifiedOptions = viewModel::saveUnifiedOptions,
+                                    onSaveExtendedOptions = viewModel::saveExtendedOptions,
                                     onResetUnifiedDefaults = viewModel::resetUnifiedOptionsToDefaults,
                                     onClearTemp = viewModel::clearTempStorage,
                                     onAddWatchedFolder = { uri -> viewModel.addWatchedFolderAndScan(context, uri) },
@@ -757,7 +866,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onSetDefaultArtistProfile = viewModel::setDefaultArtistProfile,
                                     onDeleteArtistProfile = viewModel::deleteArtistProfile,
                                     onSaveSetupConfig = viewModel::saveSetupConfig,
-                                    onOpenModelManager = { activeModule = ModuleType.MODEL_MANAGER },
+                                    onOpenModelManager = { modelManagerInitialTab = 0; activeModule = ModuleType.MODEL_MANAGER },
+                                    onOpenAiCenter = { creativeInitialTab = 4; activeModule = ModuleType.AI_CREATIVE },
+                                    onOpenLlmCenter = { modelManagerInitialTab = 1; activeModule = ModuleType.MODEL_MANAGER },
+                                    onSelectExperienceTier = viewModel::setAppExperienceTier,
                                     onMessage = viewModel::showMessage
                                 )
                             }
@@ -801,6 +913,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
 
         // Global Floating Smart Player (backed by the single shared AbAudioPlayer)
         if (floatingPlayerVisible) {
+            val nextId = uiState.queueTrackIds.getOrNull(uiState.queueCurrentIndex + 1)
+            val nextTrackTitle = tracks.firstOrNull { it.id == nextId }?.displayName
             FloatingSmartPlayer(
                 playback = playback,
                 activeTrack = activeTrack,
@@ -818,38 +932,61 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     showAutopilot = false
                     activeModule = mod
                 },
-                onDismiss = { floatingPlayerVisible = false }
+                onDismiss = { floatingPlayerVisible = false },
+                volume = prefs.playerVolume,
+                onVolumeChange = viewModel::setPlayerVolume,
+                nextTrackTitle = nextTrackTitle
             )
         }
 
-        // Global Draggable Floating Smart Menu (active job jump, Léa, Quick Actions, Themes)
-        FloatingSmartMenu(
-            activeTrack = activeTrack,
-            latestAnalysis = uiState.latestAnalysis,
-            activeJob = uiState.activeJob,
-            playback = playback,
-            selectedTheme = activeThemeId,
-            floatingPlayerVisible = floatingPlayerVisible,
-            onToggleFloatingPlayer = { floatingPlayerVisible = !floatingPlayerVisible },
-            onOpenModule = { mod ->
-                showAutopilot = false
-                if (mod == ModuleType.REPORTS) {
-                    activeModule = null
-                    currentTab = TopTab.REPORTS
-                } else {
-                    activeModule = mod
-                }
-            },
-            onOpenAutopilot = { showAutopilot = true },
-            onApplyLeaWorkflow = { plan ->
-                viewModel.applyLeaWorkflow(plan) { target ->
+        // Global Draggable Floating Smart Menu (active job jump, all 26 modules, Léa, Quick Actions, Themes)
+        if (prefs.floatingMenuEnabled) {
+            FloatingSmartMenu(
+                activeTrack = activeTrack,
+                latestAnalysis = uiState.latestAnalysis,
+                activeJob = uiState.activeJob,
+                playback = playback,
+                selectedTheme = activeThemeId,
+                floatingPlayerVisible = floatingPlayerVisible,
+                onToggleFloatingPlayer = { floatingPlayerVisible = !floatingPlayerVisible },
+                onOpenModule = { mod ->
                     showAutopilot = false
-                    activeModule = target
+                    if (mod == ModuleType.REPORTS) {
+                        activeModule = null
+                        currentTab = TopTab.REPORTS
+                    } else {
+                        if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                        if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                        activeModule = mod
+                    }
+                },
+                onOpenAutopilot = { showAutopilot = true },
+                onApplyLeaWorkflow = { plan ->
+                    viewModel.applyLeaWorkflow(plan) { target ->
+                        showAutopilot = false
+                        activeModule = target
+                    }
+                },
+                onSelectTheme = { tid -> viewModel.setThemeId(tid) },
+                onCancelJob = viewModel::cancelActiveJob,
+                onOpenAiCenter = {
+                    showAutopilot = false
+                    creativeInitialTab = 4
+                    activeModule = ModuleType.AI_CREATIVE
+                },
+                onOpenLlmCenter = {
+                    showAutopilot = false
+                    modelManagerInitialTab = 1
+                    activeModule = ModuleType.MODEL_MANAGER
+                },
+                onOpenOptions = {
+                    showAutopilot = false
+                    activeModule = null
+                    currentTab = TopTab.SETTINGS
+                    viewModel.refreshStorageUsage()
                 }
-            },
-            onSelectTheme = { tid -> viewModel.setThemeId(tid) },
-            onCancelJob = viewModel::cancelActiveJob
-        )
+            )
+        }
     }
 
     uiState.pendingPlan?.let { plan ->

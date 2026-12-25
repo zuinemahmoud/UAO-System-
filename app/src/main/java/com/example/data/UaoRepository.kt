@@ -409,7 +409,12 @@ class UaoRepository(
                 )
                 QuadCleanResult(beforeRes, afterRes, cleanStats, qaReport)
             }
-            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            val newTrack = indexLocalFile(
+                targetFile, targetFile.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val paramsJson = JSONObject().apply {
@@ -502,7 +507,12 @@ class UaoRepository(
                 )
                 Triple(beforeRes, afterRes, qaReport)
             }
-            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            val newTrack = indexLocalFile(
+                targetFile, targetFile.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val paramsJson = JSONObject().apply {
@@ -594,7 +604,12 @@ class UaoRepository(
                 )
                 Triple(beforeRes, afterRes, qaReport)
             }
-            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            val newTrack = indexLocalFile(
+                targetFile, targetFile.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val paramsJson = JSONObject().apply {
@@ -702,7 +717,12 @@ class UaoRepository(
                 AudioWatermarker.embedWav(wav, temp, payload, strengthDb, isCancelled, onProgress)
             }
             PathSecurity.atomicCommit(temp, target, storage.dataRoot)
-            val indexed = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+            val indexed = indexLocalFile(
+                target, target.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             persistReport(
                 ModuleType.WATERMARK, track.displayName, track.filePath, indexed.displayName, indexed.filePath,
                 "SUCCESS", "Watermark embedded (gain ${"%.1f".format(strengthDb)} dB).",
@@ -771,7 +791,12 @@ class UaoRepository(
                 "$convertMsg | ${verifyReport.formatSummary()}"
             } else convertMsg
 
-            val newItem = indexLocalFile(target, target.name, "", "OUTPUT", true, track.id)
+            val newItem = indexLocalFile(
+                target, target.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             persistReport(
                 ModuleType.EXPORT, track.displayName, track.filePath, target.name, target.absolutePath,
                 if (verifyReport == null || verifyReport.passed) "SUCCESS" else "FAILED",
@@ -913,7 +938,12 @@ class UaoRepository(
                 PipelineRunResult(beforeRes, afterRes, executedStages, qaOk)
             }
 
-            val newTrack = indexLocalFile(targetFile, targetFile.name, "", "OUTPUT", true, track.id)
+            val newTrack = indexLocalFile(
+                targetFile, targetFile.name, "", "OUTPUT", true, track.id,
+                artistOverride = track.artist.takeIf { it.isNotBlank() },
+                albumOverride = track.album.takeIf { it.isNotBlank() },
+                genreOverride = track.genre.takeIf { it.isNotBlank() }
+            )
             db.audioTrackDao().updateAnalysisSummary(newTrack.id, after.lufsIntegrated, after.truePeakDbtp, after.clippingSamples)
 
             val summary = "Pipeline (${stageLog.joinToString(" → ")}): LUFS ${"%.1f".format(before.lufsIntegrated)}→${"%.1f".format(after.lufsIntegrated)} · TP ${"%.1f".format(after.truePeakDbtp)} dBTP · QA=${if (qaPassed) "OK" else "WARN"}"

@@ -21,8 +21,6 @@ data class AiRouteDecision(
  */
 object AIRouter {
 
-    private const val MAX_CHAIN_LENGTH = 5
-
     fun isLocalEndpoint(endpointUrl: String): Boolean {
         val lower = endpointUrl.trim().lowercase()
         return lower.startsWith("http://127.0.0.1") ||
@@ -58,8 +56,27 @@ object AIRouter {
         }
 
         val consent = AIProviderManager.getConsentState(context)
+        val globalCfg = AIProviderManager.getGlobalConfig(context)
         val allProviders = AIProviderManager.listProviders(context)
         val chain = buildCandidateChain(context, allProviders, capability, includesPrivateAudioOrFingerprint, consent)
+
+        if (globalCfg.strictOfflineMode) {
+            val offlineLocalOnly = chain.filter { it.type == AiProviderType.LOCAL_SERVER || isLocalEndpoint(it.endpointUrl) }
+            if (offlineLocalOnly.isEmpty()) {
+                return AiRouteDecision(
+                    kind = RoutingTargetKind.BLOCKED_MISSING_CONSENT,
+                    capability = capability,
+                    candidateProviders = emptyList(),
+                    reason = "Mode strict hors-ligne activé : appels cloud bloqués (serveur local / PrivateLM / GGUF uniquement)."
+                )
+            }
+            return AiRouteDecision(
+                kind = RoutingTargetKind.MULTI_AI_CLOUD_OR_LOCAL_TEXT,
+                capability = capability,
+                candidateProviders = offlineLocalOnly,
+                reason = "Mode strict hors-ligne : routage vers serveur local / PrivateLM (${offlineLocalOnly.first().displayName})."
+            )
+        }
 
         if (includesPrivateAudioOrFingerprint && !consent.allowAudioOrFingerprintUpload && chain.isEmpty()) {
             return AiRouteDecision(
@@ -124,7 +141,7 @@ object AIRouter {
         val visited = mutableSetOf<String>()
 
         fun addIfEligible(p: AiProviderProfile?, isFallback: Boolean) {
-            if (p == null || p.id !in eligibleIds || ordered.size >= MAX_CHAIN_LENGTH) return
+            if (p == null || p.id !in eligibleIds) return
             if (isFallback && !routingChain.allowPaidFallback && AIProviderManager.isPaidProvider(p)) return
             if (visited.add(p.id)) ordered.add(p)
         }
@@ -137,13 +154,14 @@ object AIRouter {
         routingChain.backup1Id?.let { addIfEligible(byId[it], isFallback = ordered.isNotEmpty()) }
         routingChain.backup2Id?.let { addIfEligible(byId[it], isFallback = ordered.isNotEmpty()) }
 
-        // 2) Follow per-provider explicit fallback link chain (cycle-guarded)
+        // 2) Follow per-provider explicit fallback link chain (cycle-guarded, unbounded)
         var cursor = primary
-        while (cursor != null && ordered.size < MAX_CHAIN_LENGTH) {
+        val walked = mutableSetOf<String>()
+        if (cursor != null) walked.add(cursor.id)
+        while (cursor != null) {
             val nextId = cursor.fallbackProviderId
-            if (nextId.isNullOrBlank() || nextId in visited) break
-            val next = byId[nextId]
-            if (next == null) break
+            if (nextId.isNullOrBlank() || !walked.add(nextId)) break
+            val next = byId[nextId] ?: break
             addIfEligible(next, isFallback = true)
             cursor = next
         }

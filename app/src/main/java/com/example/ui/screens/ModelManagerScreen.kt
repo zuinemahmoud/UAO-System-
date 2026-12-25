@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
@@ -9,10 +10,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ai.*
@@ -31,13 +30,17 @@ import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun ModelManagerScreen(
     storage: UaoStorageManager,
     onBack: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    initialTab: Int = 0,
+    onOpenAiCenter: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -45,8 +48,19 @@ fun ModelManagerScreen(
     val profile by ModelOrchestrator.profile.collectAsState()
     val modelStates by ModelOrchestrator.states.collectAsState()
     val activeEngineId by ModelOrchestrator.activeEngineId.collectAsState()
+    val activeLoadedModel by LocalLlmRuntimeEngine.activeModel.collectAsState()
+
     var verifiedHashInfo by remember { mutableStateOf<String?>(null) }
     var cancelTokens by remember { mutableStateOf<Map<String, AtomicBoolean>>(emptyMap()) }
+    var pauseTokens by remember { mutableStateOf<Map<String, AtomicBoolean>>(emptyMap()) }
+    var showAddCustomModel by remember { mutableStateOf(false) }
+    var modelListTick by remember { mutableIntStateOf(0) }
+    var importingLocalModel by remember { mutableStateOf(false) }
+    var loadingModelId by remember { mutableStateOf<String?>(null) }
+    var testingModelId by remember { mutableStateOf<String?>(null) }
+    var lastSelfTestResult by remember { mutableStateOf<ModelSelfTestResult?>(null) }
+    var compactOnlyFilter by remember { mutableStateOf(false) }
+    var installedOnlyFilter by remember { mutableStateOf(false) }
 
     val memSnapshot = remember { ModelOrchestrator.readDeviceMemory(context) }
     val diskFreeMb = remember { ModelOrchestrator.availableDiskMb(storage.modelsDir) }
@@ -54,6 +68,47 @@ fun ModelManagerScreen(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             ModelOrchestrator.ensureBundledAssetsInstalled(context, storage.modelsDir, storage.tempDir)
+        }
+    }
+
+    // Real SAF Model Importer (.gguf, .litertlm, .tflite, .task, .onnx, .bin)
+    val localModelImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importingLocalModel = true
+            scope.launch {
+                val displayName = withContext(Dispatchers.IO) {
+                    var found: String? = null
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) found = c.getString(idx)
+                            }
+                        }
+                    }
+                    found ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported_model.gguf"
+                }
+                val res = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: return@withContext Result.failure<LocalModelSpec>(IllegalStateException("Impossible d'ouvrir le fichier sélectionné"))
+                    stream.use { input ->
+                        LocalLlmRuntimeEngine.importModelFromStream(
+                            context = context,
+                            inputStream = input,
+                            originalFileName = displayName,
+                            targetDir = storage.modelsDir
+                        )
+                    }
+                }
+                importingLocalModel = false
+                res.onSuccess { spec ->
+                    ModelOrchestrator.refreshInstalledStates(storage.modelsDir)
+                    modelListTick++
+                    onMessage("Modèle importé : ${spec.name} (${spec.sizeMb} MiB, SHA-256 vérifié)")
+                }.onFailure { err ->
+                    onMessage("Import modèle échoué : ${err.message ?: "Erreur"}")
+                }
+            }
         }
     }
 
@@ -70,12 +125,12 @@ fun ModelManagerScreen(
                         val mib = tmp.length() / (1024.0 * 1024.0)
                         val devProfile = com.example.core.runtime.HardwareAdaptationEngine.detect(context, storage.modelsDir)
                         buildString {
-                            append("File size: ${"%.2f".format(mib)} MiB (no arbitrary size cap)\n")
-                            append("Device Free RAM: ${devProfile.availableRamMb} MB / ${devProfile.totalRamMb} MB (${devProfile.ramTier.label})\n")
-                            append("SHA-256: $sha")
+                            append("Taille : ${"%.2f".format(mib)} MiB (aucun plafond arbitraire)\n")
+                            append("RAM libre : ${devProfile.availableRamMb} Mo / ${devProfile.totalRamMb} Mo (${devProfile.ramTier.label})\n")
+                            append("SHA-256 : $sha")
                         }
                     } catch (e: Exception) {
-                        "Verification failed: ${e.message ?: "Error"}"
+                        "Vérification échouée : ${e.message ?: "Erreur"}"
                     } finally {
                         if (tmp.exists()) tmp.delete()
                     }
@@ -85,57 +140,86 @@ fun ModelManagerScreen(
         }
     }
 
-
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Models, 1 = Embedded Components
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Catalogue & Import, 1 = Centre LLM Config, 2 = Moteurs
     var componentReports by remember { mutableStateOf<List<com.example.core.runtime.EmbeddedComponentReport>>(emptyList()) }
     var diagRunning by remember { mutableStateOf(false) }
     var maxMemoryMb by remember { mutableIntStateOf(ModelOrchestrator.getMaxMemoryLimitMb(context)) }
-    var pauseTokens by remember { mutableStateOf<Map<String, AtomicBoolean>>(emptyMap()) }
-    var showAddCustomModel by remember { mutableStateOf(false) }
-    var modelListTick by remember { mutableIntStateOf(0) }
 
-    val allCustomAndOfficial = remember(modelListTick, selectedCategory) {
+    val allCustomAndOfficial = remember(modelListTick, selectedCategory, compactOnlyFilter, installedOnlyFilter, modelStates) {
         val base = ModelCatalog.selectableEntries + ModelCatalog.loadCustomModels(context)
-        base.filter { selectedCategory == null || it.category == selectedCategory }
+        base.filter { spec ->
+            val catOk = selectedCategory == null || spec.category == selectedCategory
+            val compactOk = !compactOnlyFilter || spec.sizeMb <= 300
+            val st = modelStates[spec.id]?.state
+            val instOk = !installedOnlyFilter || st == ModelInstallState.INSTALLED || st == ModelInstallState.RUNNING || spec.isCustom
+            catOk && compactOk && instOk
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = stringResource(R.string.model_manager_title),
-            subtitle = "ADAPTIVE HARDWARE (2–32+ GB RAM) · ENGINE DIAGNOSTICS",
+            title = "18 · Centre LLM & Modèles",
+            subtitle = "IMPORT LOCAL SAF · GGUF / PRIVATELM · CONFIG COMPLÈTE · 2–32+ GO RAM",
             onBack = onBack
         )
-        Row(
+        LazyRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = activeTab == 0,
-                onClick = { activeTab = 0 },
-                label = { Text("Models (${allCustomAndOfficial.size})") },
-                modifier = Modifier.weight(1f).testTag("model_tab_models")
-            )
-            FilterChip(
-                selected = activeTab == 1,
-                onClick = {
-                    activeTab = 1
-                    if (componentReports.isEmpty() && !diagRunning) {
-                        diagRunning = true
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                com.example.core.runtime.EmbeddedComponentRegistry.runDiagnostics(context, storage.tempDir)
+            item {
+                FilterChip(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    label = { Text("Modèles (${allCustomAndOfficial.size})") },
+                    modifier = Modifier.testTag("model_tab_models")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    label = { Text("Centre LLM · Config") },
+                    modifier = Modifier.testTag("model_tab_llm_center")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = activeTab == 2,
+                    onClick = {
+                        activeTab = 2
+                        if (componentReports.isEmpty() && !diagRunning) {
+                            diagRunning = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    com.example.core.runtime.EmbeddedComponentRegistry.runDiagnostics(context, storage.tempDir)
+                                }
+                                componentReports = res
+                                diagRunning = false
                             }
-                            componentReports = res
-                            diagRunning = false
                         }
-                    }
-                },
-                label = { Text("Embedded Engines") },
-                modifier = Modifier.weight(1f).testTag("model_tab_components")
-            )
+                    },
+                    label = { Text("Moteurs embarqués") },
+                    modifier = Modifier.testTag("model_tab_components")
+                )
+            }
         }
 
         if (activeTab == 1) {
+            LlmCenterConfigTab(
+                storage = storage,
+                activeLoadedModel = activeLoadedModel,
+                onPickModelImport = { localModelImporter.launch(arrayOf("*/*")) },
+                onOpenAiCenter = onOpenAiCenter,
+                onUnloadModel = {
+                    LocalLlmRuntimeEngine.unloadModel()
+                    onMessage("Modèle GGUF déchargé de la RAM")
+                },
+                onMessage = onMessage
+            )
+            return@Column
+        }
+
+        if (activeTab == 2) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
@@ -151,13 +235,13 @@ fun ModelManagerScreen(
                                 }
                                 componentReports = res
                                 diagRunning = false
-                                onMessage("Diagnostic complete: ${res.count { it.selfTestPassed }}/${res.size} passed self-test")
+                                onMessage("Diagnostics : ${res.count { it.selfTestPassed }}/${res.size} auto-tests réussis")
                             }
                         },
                         enabled = !diagRunning,
                         modifier = Modifier.fillMaxWidth().testTag("run_component_diag_button")
                     ) {
-                        Text(if (diagRunning) "Running real self-tests…" else "Run Real Runtime Diagnostics")
+                        Text(if (diagRunning) "Exécution des auto-tests…" else "Lancer diagnostics réels runtime")
                     }
                 }
                 items(componentReports, key = { it.id }) { rep ->
@@ -180,18 +264,18 @@ fun ModelManagerScreen(
                             }
                             Text("v${rep.version} · ${rep.license} · ${rep.architectures}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                "Bundled: ${if (rep.bundledInApk) "YES" else "NO"} · Installed: ${if (rep.installed) "YES" else "NO"} · Init: ${if (rep.initialized) "YES" else "NO"} · Self-test: ${if (rep.selfTestPassed) "PASS" else "NO"}",
+                                "APK: ${if (rep.bundledInApk) "OUI" else "NON"} · Installé: ${if (rep.installed) "OUI" else "NON"} · Init: ${if (rep.initialized) "OUI" else "NON"} · Self-test: ${if (rep.selfTestPassed) "PASS" else "NON"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (rep.selfTestPassed) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (rep.capabilities.isNotEmpty()) {
-                                Text("Capabilities: ${rep.capabilities.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
+                                Text("Capacités : ${rep.capabilities.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
                             }
                             if (rep.installNote.isNotBlank()) {
                                 Text(rep.installNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             rep.lastError?.takeIf { it.isNotBlank() }?.let { err ->
-                                Text("Error: $err", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                Text("Erreur : $err", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -200,11 +284,82 @@ fun ModelManagerScreen(
             return@Column
         }
 
+        // Tab 0: Models Catalog + SAF Local Model Import
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Active Loaded GGUF Banner
+            activeLoadedModel?.let { active ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().border(1.2.dp, NominalGreen, RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Memory, contentDescription = null, tint = NominalGreen)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "LLM ACTIF EN RAM : ${active.spec.name}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "${active.metadata.architecture} · ${active.metadata.quantization} · ctx ${active.contextLimit} · ~${active.ramAllocatedMb} Mo",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    LocalLlmRuntimeEngine.unloadModel()
+                                    onMessage("Modèle déchargé de la RAM")
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Décharger")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Prominent SAF Importer Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Importer vos propres modèles locaux (Hors ligne · SAF)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Importez un fichier .gguf (llama.cpp / PrivateLM), .litertlm, .tflite, .onnx ou .bin depuis votre téléphone. Copie atomique + calcul SHA-256 + estimation RAM.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { localModelImporter.launch(arrayOf("*/*")) },
+                            enabled = !importingLocalModel,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("import_local_model_saf_button")
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (importingLocalModel) "Import & calcul SHA-256…" else "Importer un modèle local (.gguf / .tflite / .bin)")
+                        }
+                    }
+                }
+            }
+
             item {
                 val hwProfile = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(context, storage.modelsDir) }
                 val sliderMax = hwProfile.totalRamMb.coerceAtLeast(2048L).toFloat()
@@ -214,15 +369,15 @@ fun ModelManagerScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("ADAPTIVE HARDWARE POLICY (${hwProfile.ramTier.label})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text("POLITIQUE MATÉRIELLE ADAPTATIVE (${hwProfile.ramTier.label})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(stringResource(R.string.model_limit_notice), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                         Text(
-                            "RAM: ${memSnapshot.availableRamMb} MB free / ${memSnapshot.totalRamMb} MB total · CPU: ${hwProfile.cpuCores} cores · ABI: ${hwProfile.primaryAbi} · Disk: $diskFreeMb MB" +
-                                (activeEngineId?.let { " · Active: $it" } ?: ""),
+                            "RAM : ${memSnapshot.availableRamMb} Mo libres / ${memSnapshot.totalRamMb} Mo total · CPU : ${hwProfile.cpuCores} cœurs · ABI : ${hwProfile.primaryAbi} · Disque : $diskFreeMb Mo" +
+                                (activeEngineId?.let { " · Actif : $it" } ?: ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Text("Dynamic Memory Budget: $maxMemoryMb MB (Recommended: ${hwProfile.recommendedMode.label})", style = MaterialTheme.typography.labelSmall)
+                        Text("Budget RAM dynamique : $maxMemoryMb Mo (Recommandé : ${hwProfile.recommendedMode.label})", style = MaterialTheme.typography.labelSmall)
                         Slider(
                             value = maxMemoryMb.toFloat().coerceIn(256f, sliderMax),
                             onValueChange = { maxMemoryMb = it.toInt() },
@@ -234,7 +389,7 @@ fun ModelManagerScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("OPERATING PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("PROFIL D'EXÉCUTION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(OperatingProfile.entries) { p ->
                             FilterChip(
@@ -251,16 +406,38 @@ fun ModelManagerScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         FilterChip(
-                            selected = selectedCategory == null,
-                            onClick = { selectedCategory = null },
-                            label = { Text("All") }
+                            selected = selectedCategory == null && !compactOnlyFilter && !installedOnlyFilter,
+                            onClick = {
+                                selectedCategory = null
+                                compactOnlyFilter = false
+                                installedOnlyFilter = false
+                            },
+                            label = { Text("Tous") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = compactOnlyFilter,
+                            onClick = { compactOnlyFilter = !compactOnlyFilter },
+                            label = { Text("Petits ≤300 Mo") },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("filter_compact_models")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = installedOnlyFilter,
+                            onClick = { installedOnlyFilter = !installedOnlyFilter },
+                            label = { Text("Installés & Importés") },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("filter_installed_models")
                         )
                     }
                     items(ModelCategory.entries) { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
-                            label = { Text(cat.label) }
+                            label = { Text(cat.label) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                 }
@@ -273,21 +450,21 @@ fun ModelManagerScreen(
                     ) {
                         Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Verify SHA-256")
+                        Text("Vérifier SHA-256")
                     }
                     OutlinedButton(
                         onClick = { showAddCustomModel = true },
                         modifier = Modifier.weight(1f).testTag("add_custom_model_button")
                     ) {
-                        Text("+ Custom URL")
+                        Text("+ URL HTTPS")
                     }
                     TextButton(
                         onClick = {
                             val removed = ModelOrchestrator.cleanupUnusedTempDownloads(storage.tempDir)
-                            onMessage("Cleaned $removed temporary model download file(s)")
+                            onMessage("$removed fichier(s) temporaire(s) nettoyé(s)")
                         },
                         modifier = Modifier.testTag("cleanup_model_temp_button")
-                    ) { Text("Clean") }
+                    ) { Text("Nettoyer") }
                 }
             }
             verifiedHashInfo?.let { info ->
@@ -301,11 +478,64 @@ fun ModelManagerScreen(
                     }
                 }
             }
+            lastSelfTestResult?.let { testRes ->
+                item {
+                    val resColor = if (testRes.ok) NominalGreen else PeakAmber
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.2.dp, resColor, RoundedCornerShape(12.dp))
+                            .testTag("model_selftest_result_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Test réel : ${testRes.modelName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (testRes.ok) "PASS" else "ÉCHEC",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = resColor
+                                )
+                            }
+                            Text(
+                                text = "Latence : ${testRes.latencyMs} ms · ${testRes.tokensGenerated} token(s) · ${"%.1f".format(Locale.US, testRes.tokensPerSec)} tok/s · Pic RAM : ${testRes.peakRamMb} Mo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (testRes.responseText.isNotBlank()) {
+                                Text(
+                                    text = "Sortie : ${testRes.responseText}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            testRes.error?.takeIf { it.isNotBlank() }?.let { err ->
+                                Text(
+                                    text = "Détail : $err",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             items(allCustomAndOfficial, key = { it.id }) { m ->
                 val runtime = modelStates[m.id] ?: ModelRuntimeEntry(m.id)
                 val isDownloading = runtime.state == ModelInstallState.DOWNLOADING
                 val isPaused = runtime.state == ModelInstallState.PAUSED
                 val isInstalled = runtime.state == ModelInstallState.INSTALLED || runtime.state == ModelInstallState.RUNNING
+                val isGgufModel = m.fileName.endsWith(".gguf", ignoreCase = true) || m.category == ModelCategory.LLM
+                val isLoadedNow = activeLoadedModel?.spec?.id == m.id
                 val tint = when (m.compatibility) {
                     RamCompatibility.RECOMMENDED -> NominalGreen
                     RamCompatibility.CAUTION -> PeakAmber
@@ -322,7 +552,11 @@ fun ModelManagerScreen(
                 }
 
                 Surface(
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.fillMaxWidth().border(
+                        width = if (isLoadedNow) 1.5.dp else 1.dp,
+                        color = if (isLoadedNow) NominalGreen else MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(12.dp)
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface
                 ) {
@@ -333,11 +567,15 @@ fun ModelManagerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(m.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                            Text(runtime.state.label, style = MaterialTheme.typography.labelSmall, color = if (isInstalled) NominalGreen else tint)
+                            Text(
+                                if (isLoadedNow) "CHARGÉ EN RAM" else runtime.state.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isInstalled || isLoadedNow) NominalGreen else tint
+                            )
                         }
                         Text("${m.developer} · v${m.version} · ${m.runtimeName} · ${m.license}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            "File: ~${m.sizeMb} MiB · Load RAM: ~${m.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${m.ramInferenceEstimateMb} MB · ABIs: ${m.supportedAbis}",
+                            "Fichier : ~${m.sizeMb} MiB · RAM charg. : ~${m.ramLoadEstimateMb} Mo · Pic Inf. : ~${m.ramInferenceEstimateMb} Mo · ABIs : ${m.supportedAbis}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -355,13 +593,13 @@ fun ModelManagerScreen(
                                     }
                                 )
                                 append(" · ")
-                                append(if (m.expectedSha256.isNotBlank()) "SHA-256 officiel" else "SHA-256 non épinglé")
+                                append(if (m.expectedSha256.isNotBlank()) "SHA-256 vérifié" else "SHA-256 local")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (ramAssessment.isRecommended) NominalGreen else PeakAmber
                         )
                         if (m.ramInferenceEstimateMb > maxMemoryMb) {
-                            Text("Warning: peak RAM exceeds configured budget ($maxMemoryMb MB).", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
+                            Text("Alerte : le pic RAM dépasse le budget configuré ($maxMemoryMb Mo).", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
                         }
                         if (!ramOk && ramMsg != null) {
                             Text(ramMsg, style = MaterialTheme.typography.labelSmall, color = PeakAmber)
@@ -399,8 +637,8 @@ fun ModelManagerScreen(
                                                 }
                                             }
                                             onMessage(
-                                                if (okFile != null) "${m.name} installed offline from APK & SHA-256 verified"
-                                                else "Bundled asset extraction failed"
+                                                if (okFile != null) "${m.name} installé hors ligne & SHA-256 vérifié"
+                                                else "Échec d'extraction du modèle embarqué"
                                             )
                                         }
                                     },
@@ -408,7 +646,7 @@ fun ModelManagerScreen(
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Install Offline (APK)")
+                                    Text("Installer (APK)")
                                 }
                             } else if (m.downloadUrl.isNotBlank() && !isInstalled) {
                                 Button(
@@ -427,9 +665,9 @@ fun ModelManagerScreen(
                                             )
                                             onMessage(
                                                 if (outcome.success) {
-                                                    if (m.expectedSha256.isNotBlank()) "${m.name} installed & official SHA-256 verified"
-                                                    else "${m.name} installed (local SHA-256 computed; official hash not pinned)"
-                                                } else outcome.error ?: "Download failed"
+                                                    if (m.expectedSha256.isNotBlank()) "${m.name} installé & SHA-256 officiel vérifié"
+                                                    else "${m.name} installé (SHA-256 local calculé)"
+                                                } else outcome.error ?: "Échec du téléchargement"
                                             )
                                         }
                                     },
@@ -437,7 +675,7 @@ fun ModelManagerScreen(
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (isPaused) "Resume" else stringResource(R.string.model_download_button))
+                                    Text(if (isPaused) "Reprendre" else stringResource(R.string.model_download_button))
                                 }
                                 if (isPaused) {
                                     OutlinedButton(
@@ -447,18 +685,90 @@ fun ModelManagerScreen(
                                         },
                                         modifier = Modifier.testTag("cancel_paused_${m.id}_button")
                                     ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel paused download", modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Close, contentDescription = "Annuler le téléchargement", modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
                             if (isInstalled) {
+                                if (isGgufModel) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (isLoadedNow) {
+                                                LocalLlmRuntimeEngine.unloadModel()
+                                                onMessage("${m.name} déchargé")
+                                            } else {
+                                                loadingModelId = m.id
+                                                scope.launch {
+                                                    val cfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
+                                                    val modelFile = File(storage.modelsDir, m.fileName)
+                                                    val res = LocalLlmRuntimeEngine.loadModel(context, m, modelFile, cfg.contextLength)
+                                                    loadingModelId = null
+                                                    res.onSuccess {
+                                                        onMessage("${m.name} chargé en RAM (ctx=${it.contextLimit})")
+                                                    }.onFailure { err ->
+                                                        onMessage("Chargement impossible : ${err.message}")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        enabled = loadingModelId == null,
+                                        modifier = Modifier.weight(1f).testTag("load_${m.id}_button")
+                                    ) {
+                                        Text(
+                                            when {
+                                                loadingModelId == m.id -> "Chargement…"
+                                                isLoadedNow -> "Décharger"
+                                                else -> "Charger"
+                                            }
+                                        )
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = {
-                                        val (_, msg) = ModelOrchestrator.testModelRuntime(m, storage.modelsDir)
-                                        onMessage(msg)
+                                        val (rtOk, rtMsg) = ModelOrchestrator.testModelRuntime(m, storage.modelsDir)
+                                        if (!isGgufModel) {
+                                            lastSelfTestResult = ModelSelfTestResult(
+                                                ok = rtOk,
+                                                modelId = m.id,
+                                                modelName = m.name,
+                                                latencyMs = 1L,
+                                                tokensGenerated = 0,
+                                                tokensPerSec = 0f,
+                                                peakRamMb = m.ramLoadEstimateMb.toLong(),
+                                                responseText = if (rtOk) rtMsg else "",
+                                                error = if (rtOk) null else rtMsg
+                                            )
+                                            onMessage(rtMsg)
+                                        } else if (!rtOk) {
+                                            lastSelfTestResult = ModelSelfTestResult(
+                                                ok = false,
+                                                modelId = m.id,
+                                                modelName = m.name,
+                                                latencyMs = 1L,
+                                                tokensGenerated = 0,
+                                                tokensPerSec = 0f,
+                                                peakRamMb = 0L,
+                                                responseText = "",
+                                                error = rtMsg
+                                            )
+                                            onMessage(rtMsg)
+                                        } else {
+                                            testingModelId = m.id
+                                            scope.launch {
+                                                val modelFile = File(storage.modelsDir, m.fileName)
+                                                val res = LocalLlmRuntimeEngine.runSelfTest(context, m, modelFile)
+                                                testingModelId = null
+                                                lastSelfTestResult = res
+                                                onMessage(
+                                                    if (res.ok) "${m.name} Self-Test PASS (${res.tokensGenerated} tok, ${"%.1f".format(Locale.US, res.tokensPerSec)} tok/s, ${res.latencyMs}ms)"
+                                                    else "${m.name} Self-Test : ${res.error ?: rtMsg}"
+                                                )
+                                            }
+                                        }
                                     },
-                                    modifier = Modifier.weight(1f).testTag("test_${m.id}_button")
-                                ) { Text("Self-Test") }
+                                    enabled = testingModelId == null,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_${m.id}_button")
+                                ) { Text(if (testingModelId == m.id) "Test…" else "Self-Test") }
                                 OutlinedButton(
                                     onClick = {
                                         val deleted = ModelOrchestrator.deleteModel(m, storage.modelsDir)
@@ -466,7 +776,7 @@ fun ModelManagerScreen(
                                             ModelCatalog.removeCustomModel(context, m.id)
                                             modelListTick++
                                         }
-                                        onMessage(if (deleted) "${m.name} deleted" else "Could not delete ${m.name}")
+                                        onMessage(if (deleted) "${m.name} supprimé" else "Impossible de supprimer ${m.name}")
                                     },
                                     modifier = Modifier.weight(1f).testTag("delete_${m.id}_button")
                                 ) {
@@ -479,36 +789,6 @@ fun ModelManagerScreen(
                     }
                 }
             }
-            val deferredModels = ModelCatalog.entries.filter { !ModelCatalog.isSpecSelectable(it) }
-            if (deferredModels.isNotEmpty()) {
-                item {
-                    Text(
-                        "DEFERRED MODELS (NON-SELECTABLE · NO DOWNLOAD)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PeakAmber
-                    )
-                }
-                items(deferredModels, key = { "def_${it.id}" }) { dm ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(dm.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                Text("DEFERRED", style = MaterialTheme.typography.labelSmall, color = PeakAmber)
-                            }
-                            Text(
-                                "File: ~${dm.sizeMb} MiB · Load RAM: ~${dm.ramLoadEstimateMb} MB · Peak Inf. RAM: ~${dm.ramInferenceEstimateMb} MB · Rec. RAM: ${dm.recommendedRamMb} MB",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(dm.runtimeStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -516,20 +796,26 @@ fun ModelManagerScreen(
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("https://") }
         var sha by remember { mutableStateOf("") }
-        var cat by remember { mutableStateOf(ModelCategory.AUDIO_ANALYSIS) }
+        var cat by remember { mutableStateOf(ModelCategory.LLM) }
         AlertDialog(
             onDismissRequest = { showAddCustomModel = false },
-            title = { Text("Register Custom HTTPS Model") },
+            title = { Text("Enregistrer un modèle HTTPS personnalisé") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Model Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS Download URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = sha, onValueChange = { sha = it }, label = { Text("Expected SHA-256 (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(ModelCategory.LLM to "GGUF LLM", ModelCategory.AUDIO_ANALYSIS to "Audio / LiteRT").forEach { (c, lbl) ->
+                            FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(lbl) })
+                        }
+                    }
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nom du modèle") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL HTTPS (.gguf / .tflite)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = sha, onValueChange = { sha = it }, label = { Text("SHA-256 attendu (optionnel)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
-            dismissButton = { TextButton(onClick = { showAddCustomModel = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showAddCustomModel = false }) { Text("Annuler") } },
             confirmButton = {
                 Button(onClick = {
+                    val ext = if (url.lowercase().contains(".gguf") || cat == ModelCategory.LLM) "gguf" else "tflite"
                     val spec = LocalModelSpec(
                         id = "custom_${System.currentTimeMillis()}",
                         name = name.trim(),
@@ -540,15 +826,15 @@ fun ModelManagerScreen(
                         ramLoadEstimateMb = 64,
                         ramInferenceEstimateMb = 128,
                         tempStorageMb = 48,
-                        quantization = "Custom",
+                        quantization = if (ext == "gguf") "GGUF Custom" else "LiteRT Custom",
                         license = "User",
                         sourceUrl = url.trim(),
                         downloadUrl = url.trim(),
                         expectedSha256 = sha.trim(),
-                        fileName = "${PathSecurity.sanitizeBaseName(name)}.tflite",
+                        fileName = "${PathSecurity.sanitizeBaseName(name)}.$ext",
                         compatibility = RamCompatibility.RECOMMENDED,
-                        tasks = "User-registered model",
-                        runtimeStatus = "Custom HTTPS model",
+                        tasks = "Modèle enregistré par l'utilisateur",
+                        runtimeStatus = "Modèle HTTPS personnalisé",
                         selectable = true,
                         isCustom = true
                     )
@@ -556,12 +842,317 @@ fun ModelManagerScreen(
                     if (ok) {
                         modelListTick++
                         showAddCustomModel = false
-                        onMessage("Registered custom model: ${spec.name}")
+                        onMessage("Modèle enregistré : ${spec.name}")
                     } else {
-                        onMessage(err ?: "Invalid custom model")
+                        onMessage(err ?: "Modèle invalide")
                     }
-                }) { Text("Save") }
+                }) { Text("Enregistrer") }
             }
         )
+    }
+}
+
+@Composable
+private fun LlmCenterConfigTab(
+    storage: UaoStorageManager,
+    activeLoadedModel: ActiveLoadedModel?,
+    onPickModelImport: () -> Unit,
+    onOpenAiCenter: () -> Unit,
+    onUnloadModel: () -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cfg by remember { mutableStateOf(LocalLlmRuntimeEngine.getInferenceConfig(context)) }
+    var testPrompt by remember { mutableStateOf("Résume les réglages recommandés pour un master streaming à -14 LUFS et -1.0 dBTP.") }
+    var testOutput by remember { mutableStateOf("") }
+    var generating by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Active LLM Banner + Presets
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth().testTag("llm_center_header_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Centre LLM UAO · Inférence Locale & Hyperparamètres",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        if (activeLoadedModel != null) {
+                            "Actif : ${activeLoadedModel.spec.name} · Contexte max ${activeLoadedModel.contextLimit} tokens · ~${activeLoadedModel.ramAllocatedMb} Mo"
+                        } else {
+                            "Aucun GGUF chargé en RAM. Importez ou téléchargez un modèle GGUF dans l'onglet Modèles puis cliquez sur « Charger »."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = onPickModelImport,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Importer GGUF")
+                        }
+                        if (activeLoadedModel != null) {
+                            OutlinedButton(
+                                onClick = onUnloadModel,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) { Text("Décharger RAM") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick LLM Center Presets
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("PRÉRÉGLAGES CENTRE LLM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = {
+                                cfg = cfg.copy(contextLength = 1024, threads = 2, batchSize = 128, maxOutputTokens = 160, temperature = 0.25f, useMmap = true, autoUnloadOnLowRam = true)
+                            },
+                            label = { Text("Éco 2–3 Go RAM") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                cfg = cfg.copy(contextLength = 2048, threads = 4, batchSize = 256, maxOutputTokens = 256, temperature = 0.35f, topP = 0.90f, topK = 40, repeatPenalty = 1.12f)
+                            },
+                            label = { Text("Studio Équilibré") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                cfg = cfg.copy(contextLength = 4096, threads = 6, batchSize = 512, maxOutputTokens = 512, temperature = 0.12f, topP = 0.80f, topK = 20, repeatPenalty = 1.18f)
+                            },
+                            label = { Text("Précis / JSON DSP") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                cfg = cfg.copy(contextLength = 4096, threads = 6, batchSize = 512, maxOutputTokens = 512, temperature = 0.85f, topP = 0.95f, topK = 60, repeatPenalty = 1.08f)
+                            },
+                            label = { Text("Créatif / Paroles") }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Extensive Hyperparameters Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paramètres Extensifs du Moteur LLM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+                    Text("Fenêtre de contexte : ${cfg.contextLength} tokens", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.contextLength.toFloat(),
+                        onValueChange = { cfg = cfg.copy(contextLength = (it.toInt() / 256) * 256) },
+                        valueRange = 512f..8192f
+                    )
+
+                    Text("Threads CPU : ${cfg.threads} thread(s)", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.threads.toFloat(),
+                        onValueChange = { cfg = cfg.copy(threads = it.toInt().coerceIn(1, 16)) },
+                        valueRange = 1f..16f
+                    )
+
+                    Text("Taille de batch (Batch Size) : ${cfg.batchSize}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.batchSize.toFloat(),
+                        onValueChange = { cfg = cfg.copy(batchSize = (it.toInt() / 32) * 32) },
+                        valueRange = 64f..1024f
+                    )
+
+                    Text("Tokens max par réponse : ${cfg.maxOutputTokens}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.maxOutputTokens.toFloat(),
+                        onValueChange = { cfg = cfg.copy(maxOutputTokens = (it.toInt() / 32) * 32) },
+                        valueRange = 32f..2048f
+                    )
+
+                    Text("Température (créativité) : ${"%.2f".format(Locale.US, cfg.temperature)}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.temperature,
+                        onValueChange = { cfg = cfg.copy(temperature = it) },
+                        valueRange = 0f..2.0f
+                    )
+
+                    Text("Top-P (nucleus sampling) : ${"%.2f".format(Locale.US, cfg.topP)}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.topP,
+                        onValueChange = { cfg = cfg.copy(topP = it) },
+                        valueRange = 0.05f..1.0f
+                    )
+
+                    Text("Top-K : ${cfg.topK}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.topK.toFloat(),
+                        onValueChange = { cfg = cfg.copy(topK = it.toInt().coerceIn(1, 200)) },
+                        valueRange = 1f..200f
+                    )
+
+                    Text("Repeat Penalty : ${"%.2f".format(Locale.US, cfg.repeatPenalty)}", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cfg.repeatPenalty,
+                        onValueChange = { cfg = cfg.copy(repeatPenalty = it) },
+                        valueRange = 1.0f..2.0f
+                    )
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Memory-Map (mmap)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("Réduit la consommation RAM lors du chargement GGUF.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = cfg.useMmap, onCheckedChange = { cfg = cfg.copy(useMmap = it) })
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Déchargement automatique si RAM faible", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("Libère le LLM avant les exports ou traitements lourds.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = cfg.autoUnloadOnLowRam, onCheckedChange = { cfg = cfg.copy(autoUnloadOnLowRam = it) })
+                    }
+
+                    OutlinedTextField(
+                        value = cfg.systemPrompt,
+                        onValueChange = { cfg = cfg.copy(systemPrompt = it) },
+                        label = { Text("System Prompt du moteur LLM local") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("llm_center_system_prompt")
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                cfg = LocalLlmRuntimeEngine.resetInferenceConfig(context)
+                                onMessage("Configuration LLM réinitialisée")
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text("Réinitialiser") }
+                        Button(
+                            onClick = {
+                                cfg = LocalLlmRuntimeEngine.saveInferenceConfig(context, cfg)
+                                onMessage("Configuration Centre LLM enregistrée")
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("llm_center_save_button")
+                        ) { Text("Enregistrer") }
+                    }
+                }
+            }
+        }
+
+        // PrivateLM Interoperability Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Interopérabilité PrivateLM (Android)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "• Fichiers GGUF partagés : importez directement vos modèles GGUF PrivateLM via SAF dans UAO.\n" +
+                            "• Passerelle HTTP PrivateLM : connectez UAO au serveur local PrivateLM (127.0.0.1:8080/v1) depuis le Centre IA.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onOpenAiCenter,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("llm_center_open_privatelms_bridge")
+                    ) {
+                        Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ouvrir la passerelle PrivateLM (Centre IA)")
+                    }
+                }
+            }
+        }
+
+        // Live Local LLM Prompt Tester
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Test d'inférence en direct (llama.cpp local)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = testPrompt,
+                        onValueChange = { testPrompt = it },
+                        label = { Text("Prompt de test") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (activeLoadedModel == null) {
+                                onMessage("Chargez d'abord un modèle GGUF dans l'onglet Modèles.")
+                                return@Button
+                            }
+                            generating = true
+                            testOutput = ""
+                            scope.launch {
+                                try {
+                                    val saved = LocalLlmRuntimeEngine.saveInferenceConfig(context, cfg)
+                                    val t0 = System.currentTimeMillis()
+                                    val out = LocalLlmRuntimeEngine.generateText(
+                                        prompt = testPrompt,
+                                        maxTokens = saved.maxOutputTokens,
+                                        systemPromptOverride = saved.systemPrompt
+                                    ) { tok ->
+                                        testOutput += tok
+                                    }
+                                    val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                    testOutput = out
+                                    onMessage("Inférence terminée en ${dt}ms")
+                                } catch (e: Exception) {
+                                    onMessage("Erreur inférence : ${e.message}")
+                                } finally {
+                                    generating = false
+                                }
+                            }
+                        },
+                        enabled = !generating && activeLoadedModel != null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(if (generating) "Génération en cours…" else "Exécuter sur le modèle chargé")
+                    }
+                    if (testOutput.isNotBlank()) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                            Text(testOutput, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -497,32 +497,37 @@ private fun AddCustomProviderDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, type: AiProviderType, url: String, model: String, apiKey: String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(AiProviderType.CUSTOM_OPENAI_COMPATIBLE) }
     var endpointUrl by remember { mutableStateOf(AiProviderType.CUSTOM_OPENAI_COMPATIBLE.defaultEndpoint) }
     var modelName by remember { mutableStateOf(AiProviderType.CUSTOM_OPENAI_COMPATIBLE.defaultModel) }
     var apiKey by remember { mutableStateOf("") }
+    var discovering by remember { mutableStateOf(false) }
+    var discovered by remember { mutableStateOf<List<String>>(emptyList()) }
+    var discoveryNote by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Custom AI Provider") },
+        title = { Text("API Personnalisée / PrivateLM") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        AiProviderType.CUSTOM_OPENAI_COMPATIBLE to "OpenAI API",
-                        AiProviderType.DEEPSEEK to "DeepSeek",
-                        AiProviderType.LOCAL_SERVER to "Local LLM",
-                        AiProviderType.ANTHROPIC to "Claude"
-                    ).forEach { (type, shortLabel) ->
+                        Triple("OpenAI API", AiProviderType.CUSTOM_OPENAI_COMPATIBLE, AiProviderType.CUSTOM_OPENAI_COMPATIBLE.defaultEndpoint),
+                        Triple("PrivateLM", AiProviderType.LOCAL_SERVER, "http://127.0.0.1:8080/v1/chat/completions"),
+                        Triple("Ollama", AiProviderType.LOCAL_SERVER, "http://127.0.0.1:11434/v1/chat/completions"),
+                        Triple("Claude", AiProviderType.ANTHROPIC, AiProviderType.ANTHROPIC.defaultEndpoint)
+                    ).forEach { (shortLabel, type, ep) ->
                         FilterChip(
-                            selected = selectedType == type,
+                            selected = endpointUrl.equals(ep, ignoreCase = true),
                             onClick = {
                                 selectedType = type
-                                endpointUrl = type.defaultEndpoint
-                                modelName = type.defaultModel
+                                endpointUrl = ep
+                                modelName = if (shortLabel == "PrivateLM") com.example.core.ai.LanServerPreset.PRIVATELM.defaultModel else type.defaultModel
+                                if (name.isBlank()) name = shortLabel
                             },
-                            label = { Text(shortLabel, maxLines = 1) },
+                            label = { Text(shortLabel, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -530,49 +535,81 @@ private fun AddCustomProviderDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Provider Name") },
+                    label = { Text("Nom du fournisseur") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = endpointUrl,
                     onValueChange = { endpointUrl = it },
-                    label = { Text("HTTP Endpoint URL") },
+                    label = { Text("URL Endpoint HTTP") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = modelName,
-                    onValueChange = { modelName = it },
-                    label = { Text("Model Name") },
-                    singleLine = true,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    OutlinedTextField(
+                        value = modelName,
+                        onValueChange = { modelName = it },
+                        label = { Text("Modèle") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            discovering = true
+                            scope.launch {
+                                val res = MultiAiHttpClient.discoverModels(endpointUrl, apiKey)
+                                discovering = false
+                                discovered = res.models
+                                discoveryNote = res.diagnosticMessage
+                                if (res.ok && res.models.isNotEmpty()) modelName = res.models.first()
+                            }
+                        },
+                        enabled = !discovering && (endpointUrl.startsWith("http://") || endpointUrl.startsWith("https://"))
+                    ) {
+                        Text(if (discovering) "…" else "Découvrir")
+                    }
+                }
+                discoveryNote?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = if (discovered.isNotEmpty()) NominalGreen else PeakAmber)
+                }
+                if (discovered.isNotEmpty()) {
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(discovered) { m ->
+                            AssistChip(onClick = { modelName = m }, label = { Text(m, style = MaterialTheme.typography.labelSmall) })
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (Keystore encrypted, optional)") },
+                    label = { Text("Clé API (Keystore, optionnelle)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
         confirmButton = {
             Button(
                 onClick = {
+                    val normalized = MultiAiHttpClient.normalizeChatCompletionsEndpoint(endpointUrl, selectedType)
                     onSave(
                         name.ifBlank { selectedType.label },
                         selectedType,
-                        endpointUrl,
+                        normalized,
                         modelName,
                         apiKey
                     )
                 },
                 enabled = endpointUrl.startsWith("http://") || endpointUrl.startsWith("https://")
             ) {
-                Text("Save Provider")
+                Text("Enregistrer")
             }
         }
     )

@@ -80,12 +80,33 @@ object UaoAiService {
         idempotencyKey: String? = null,
         onChunk: (String) -> Unit
     ): Pair<String, String> {
+        val globalCfg = AIProviderManager.getGlobalConfig(context)
+        if (globalCfg.useLoadedLocalGgufFirst && LocalLlmRuntimeEngine.isModelLoaded()) {
+            val loadedId = LocalLlmRuntimeEngine.getLoadedModelId() ?: "local_gguf"
+            val llmReply = runCatching {
+                val llmCfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
+                val acc = StringBuilder()
+                val text = LocalLlmRuntimeEngine.generateText(
+                    prompt = prompt,
+                    maxTokens = llmCfg.maxOutputTokens,
+                    systemPromptOverride = llmCfg.systemPrompt
+                ) { tok ->
+                    acc.append(tok)
+                    onChunk(acc.toString())
+                }
+                text
+            }.getOrNull()
+            if (!llmReply.isNullOrBlank()) {
+                AiUsageTracker.record(context, loadedId, prompt.length, llmReply.length)
+                return llmReply to "gguf:$loadedId"
+            }
+        }
+
         val enabledExternal = AIProviderManager.listProviders(context)
             .firstOrNull { it.enabled && AIProviderManager.isProviderReady(context, it) }
 
         if (enabledExternal != null) {
-            val sys = "You are UAO Studio Engineer, a concise senior mastering & DSP assistant inside UAO System. " +
-                "Respond in the user's language (French by default) strictly grounded in measured audio values."
+            val sys = globalCfg.globalSystemPrompt
             val fb = AIFallbackManager.executeWithFallback(
                 context = context,
                 taskKind = "studio_advice",

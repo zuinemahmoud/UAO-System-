@@ -18,10 +18,21 @@ enum class UiExperienceMode(val label: String) {
     }
 }
 
+enum class AppExperienceTier(val label: String, val shortLabel: String) {
+    SIMPLE("Mode Simple (IA Guidée)", "Mode Simple"),
+    EXPERT("Mode Expert (Studio)", "Mode Expert");
+
+    companion object {
+        fun fromId(raw: String?): AppExperienceTier =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SIMPLE
+    }
+}
+
 data class UaoPreferences(
     val darkTheme: Boolean = true,
     val themeId: String = "DARK_STUDIO",
     val uiExperienceMode: String = "NORMAL",
+    val appExperienceTier: String = "SIMPLE",
     val lowRamMode: Boolean = true,
     val performanceMode: String = "AUTO",
     val manualChunkFrames: Int = 0,
@@ -44,7 +55,21 @@ data class UaoPreferences(
     val setupCopyright: String = "",
     val setupCountry: String = "",
     val setupYear: String = "",
-    val setupLanguage: String = "fr"
+    val setupLanguage: String = "fr",
+    // Extended Studio / Library / Floating / Export / Playback preferences
+    val defaultLibraryDisplayStyle: String = "DETAILS",
+    val floatingMenuEnabled: Boolean = true,
+    val floatingPlayerDefaultVisible: Boolean = false,
+    val compactUiDensity: Boolean = false,
+    val showTelemetryBadges: Boolean = true,
+    val defaultExportFormat: String = "WAV_24",
+    val defaultExportBitDepth: Int = 24,
+    val defaultExportSampleRate: Int = 48000,
+    val defaultDitherEnabled: Boolean = true,
+    val defaultMonoMakerHz: Float = 110f,
+    val defaultLoudnessMatchAb: Boolean = true,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val playerAutoPlayNext: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -53,6 +78,7 @@ class SettingsStore(private val context: Context) {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val THEME_ID = stringPreferencesKey("theme_id")
         val UI_EXPERIENCE_MODE = stringPreferencesKey("ui_experience_mode")
+        val APP_EXPERIENCE_TIER = stringPreferencesKey("app_experience_tier")
         val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode")
         val PERFORMANCE_MODE = stringPreferencesKey("performance_mode")
         val MANUAL_CHUNK_FRAMES = intPreferencesKey("manual_chunk_frames")
@@ -76,6 +102,20 @@ class SettingsStore(private val context: Context) {
         val SETUP_COUNTRY = stringPreferencesKey("setup_country")
         val SETUP_YEAR = stringPreferencesKey("setup_year")
         val SETUP_LANGUAGE = stringPreferencesKey("setup_language")
+
+        val DEFAULT_LIBRARY_DISPLAY_STYLE = stringPreferencesKey("default_library_display_style")
+        val FLOATING_MENU_ENABLED = booleanPreferencesKey("floating_menu_enabled")
+        val FLOATING_PLAYER_DEFAULT_VISIBLE = booleanPreferencesKey("floating_player_default_visible")
+        val COMPACT_UI_DENSITY = booleanPreferencesKey("compact_ui_density")
+        val SHOW_TELEMETRY_BADGES = booleanPreferencesKey("show_telemetry_badges")
+        val DEFAULT_EXPORT_FORMAT = stringPreferencesKey("default_export_format")
+        val DEFAULT_EXPORT_BIT_DEPTH = intPreferencesKey("default_export_bit_depth")
+        val DEFAULT_EXPORT_SAMPLE_RATE = intPreferencesKey("default_export_sample_rate")
+        val DEFAULT_DITHER_ENABLED = booleanPreferencesKey("default_dither_enabled")
+        val DEFAULT_MONO_MAKER_HZ = floatPreferencesKey("default_mono_maker_hz")
+        val DEFAULT_LOUDNESS_MATCH_AB = booleanPreferencesKey("default_loudness_match_ab")
+        val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
+        val PLAYER_AUTO_PLAY_NEXT = booleanPreferencesKey("player_auto_play_next")
     }
 
     val preferencesFlow: Flow<UaoPreferences> = context.uaoDataStore.data.map { prefs ->
@@ -85,6 +125,7 @@ class SettingsStore(private val context: Context) {
             darkTheme = legacyDark,
             themeId = resolvedTheme,
             uiExperienceMode = prefs[Keys.UI_EXPERIENCE_MODE] ?: "NORMAL",
+            appExperienceTier = prefs[Keys.APP_EXPERIENCE_TIER] ?: "SIMPLE",
             lowRamMode = prefs[Keys.LOW_RAM_MODE] ?: false,
             performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: "AUTO",
             manualChunkFrames = prefs[Keys.MANUAL_CHUNK_FRAMES] ?: 0,
@@ -107,7 +148,20 @@ class SettingsStore(private val context: Context) {
             setupCopyright = prefs[Keys.SETUP_COPYRIGHT] ?: "",
             setupCountry = prefs[Keys.SETUP_COUNTRY] ?: "",
             setupYear = prefs[Keys.SETUP_YEAR] ?: "",
-            setupLanguage = prefs[Keys.SETUP_LANGUAGE] ?: "fr"
+            setupLanguage = prefs[Keys.SETUP_LANGUAGE] ?: "fr",
+            defaultLibraryDisplayStyle = prefs[Keys.DEFAULT_LIBRARY_DISPLAY_STYLE] ?: "DETAILS",
+            floatingMenuEnabled = prefs[Keys.FLOATING_MENU_ENABLED] ?: true,
+            floatingPlayerDefaultVisible = prefs[Keys.FLOATING_PLAYER_DEFAULT_VISIBLE] ?: false,
+            compactUiDensity = prefs[Keys.COMPACT_UI_DENSITY] ?: false,
+            showTelemetryBadges = prefs[Keys.SHOW_TELEMETRY_BADGES] ?: true,
+            defaultExportFormat = prefs[Keys.DEFAULT_EXPORT_FORMAT] ?: "WAV_24",
+            defaultExportBitDepth = prefs[Keys.DEFAULT_EXPORT_BIT_DEPTH] ?: 24,
+            defaultExportSampleRate = prefs[Keys.DEFAULT_EXPORT_SAMPLE_RATE] ?: 48000,
+            defaultDitherEnabled = prefs[Keys.DEFAULT_DITHER_ENABLED] ?: true,
+            defaultMonoMakerHz = prefs[Keys.DEFAULT_MONO_MAKER_HZ] ?: 110f,
+            defaultLoudnessMatchAb = prefs[Keys.DEFAULT_LOUDNESS_MATCH_AB] ?: true,
+            defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f,
+            playerAutoPlayNext = prefs[Keys.PLAYER_AUTO_PLAY_NEXT] ?: true
         )
     }
 
@@ -128,6 +182,12 @@ class SettingsStore(private val context: Context) {
     suspend fun setUiExperienceMode(mode: UiExperienceMode) {
         context.uaoDataStore.edit {
             it[Keys.UI_EXPERIENCE_MODE] = mode.name
+        }
+    }
+
+    suspend fun setAppExperienceTier(tier: AppExperienceTier) {
+        context.uaoDataStore.edit {
+            it[Keys.APP_EXPERIENCE_TIER] = tier.name
         }
     }
 
@@ -175,6 +235,42 @@ class SettingsStore(private val context: Context) {
         context.uaoDataStore.edit { it[Keys.PLAYER_VOLUME] = volume.coerceIn(0f, 1f) }
     }
 
+    suspend fun setDefaultLibraryDisplayStyle(styleName: String) {
+        context.uaoDataStore.edit { it[Keys.DEFAULT_LIBRARY_DISPLAY_STYLE] = styleName }
+    }
+
+    suspend fun setExtendedOptions(
+        defaultLibraryDisplayStyle: String,
+        floatingMenuEnabled: Boolean,
+        floatingPlayerDefaultVisible: Boolean,
+        compactUiDensity: Boolean,
+        showTelemetryBadges: Boolean,
+        defaultExportFormat: String,
+        defaultExportBitDepth: Int,
+        defaultExportSampleRate: Int,
+        defaultDitherEnabled: Boolean,
+        defaultMonoMakerHz: Float,
+        defaultLoudnessMatchAb: Boolean,
+        defaultPlaybackSpeed: Float,
+        playerAutoPlayNext: Boolean
+    ) {
+        context.uaoDataStore.edit {
+            it[Keys.DEFAULT_LIBRARY_DISPLAY_STYLE] = defaultLibraryDisplayStyle
+            it[Keys.FLOATING_MENU_ENABLED] = floatingMenuEnabled
+            it[Keys.FLOATING_PLAYER_DEFAULT_VISIBLE] = floatingPlayerDefaultVisible
+            it[Keys.COMPACT_UI_DENSITY] = compactUiDensity
+            it[Keys.SHOW_TELEMETRY_BADGES] = showTelemetryBadges
+            it[Keys.DEFAULT_EXPORT_FORMAT] = defaultExportFormat
+            it[Keys.DEFAULT_EXPORT_BIT_DEPTH] = if (defaultExportBitDepth == 16) 16 else 24
+            it[Keys.DEFAULT_EXPORT_SAMPLE_RATE] = defaultExportSampleRate.coerceIn(44100, 96000)
+            it[Keys.DEFAULT_DITHER_ENABLED] = defaultDitherEnabled
+            it[Keys.DEFAULT_MONO_MAKER_HZ] = defaultMonoMakerHz.coerceIn(20f, 200f)
+            it[Keys.DEFAULT_LOUDNESS_MATCH_AB] = defaultLoudnessMatchAb
+            it[Keys.DEFAULT_PLAYBACK_SPEED] = defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)
+            it[Keys.PLAYER_AUTO_PLAY_NEXT] = playerAutoPlayNext
+        }
+    }
+
     suspend fun savePlayerQueue(
         queueTrackIds: List<Long>,
         currentIndex: Int,
@@ -196,6 +292,7 @@ class SettingsStore(private val context: Context) {
             it[Keys.THEME_ID] = "DARK_STUDIO"
             it[Keys.DARK_THEME] = true
             it[Keys.UI_EXPERIENCE_MODE] = "NORMAL"
+            it[Keys.APP_EXPERIENCE_TIER] = "SIMPLE"
             it[Keys.PERFORMANCE_MODE] = "AUTO"
             it[Keys.LOW_RAM_MODE] = false
             it[Keys.MANUAL_CHUNK_FRAMES] = 0
@@ -207,6 +304,19 @@ class SettingsStore(private val context: Context) {
             it[Keys.AUTO_CLEAN_TEMP] = true
             it[Keys.PLAYER_MODE] = "MINI_BAR"
             it[Keys.PLAYER_VOLUME] = 1.0f
+            it[Keys.DEFAULT_LIBRARY_DISPLAY_STYLE] = "DETAILS"
+            it[Keys.FLOATING_MENU_ENABLED] = true
+            it[Keys.FLOATING_PLAYER_DEFAULT_VISIBLE] = false
+            it[Keys.COMPACT_UI_DENSITY] = false
+            it[Keys.SHOW_TELEMETRY_BADGES] = true
+            it[Keys.DEFAULT_EXPORT_FORMAT] = "WAV_24"
+            it[Keys.DEFAULT_EXPORT_BIT_DEPTH] = 24
+            it[Keys.DEFAULT_EXPORT_SAMPLE_RATE] = 48000
+            it[Keys.DEFAULT_DITHER_ENABLED] = true
+            it[Keys.DEFAULT_MONO_MAKER_HZ] = 110f
+            it[Keys.DEFAULT_LOUDNESS_MATCH_AB] = true
+            it[Keys.DEFAULT_PLAYBACK_SPEED] = 1.0f
+            it[Keys.PLAYER_AUTO_PLAY_NEXT] = true
         }
     }
 

@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,13 +17,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.autopilot.LeaWorkflowEngine
+import com.example.core.autopilot.LeaWorkflowPlan
+import com.example.core.library.QuickActionsCenter
+import com.example.core.library.WorkspaceTarget
+import com.example.core.models.AnalysisResult
 import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.EngineAvailability
 import com.example.core.models.ModuleType
+import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.data.db.OperationReportEntity
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.components.ActiveTrackBanner
@@ -85,8 +95,26 @@ fun DashboardScreen(
     onOpenLibrary: () -> Unit,
     onOpenModule: (ModuleType) -> Unit,
     onOpenReports: () -> Unit,
-    onOpenAutopilot: () -> Unit = {}
+    onOpenAutopilot: () -> Unit = {},
+    latestAnalysis: AnalysisResult? = null,
+    onOpenAiCenter: () -> Unit = {},
+    onOpenLlmCenter: () -> Unit = {},
+    onOpenOptions: () -> Unit = {},
+    onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val hw = remember { HardwareAdaptationEngine.detect(context) }
+    val studioQuickActions = remember(tracks.size, activeTrack?.id) {
+        QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.STUDIO)
+    }
+    val topLeaPlan = remember(activeTrack?.id, latestAnalysis?.analyzedAt, hw.availableRamMb) {
+        LeaWorkflowEngine.proposeWorkflows(
+            track = activeTrack,
+            analysis = latestAnalysis,
+            availableRamMb = hw.availableRamMb,
+            totalRamMb = hw.totalRamMb
+        ).firstOrNull()
+    }
     val metrics = remember(tracks, reports, storageUsage, profiles.size, playlistCount) {
         DashboardMetricsCalculator.compute(tracks, reports, storageUsage, profiles.size, playlistCount)
     }
@@ -105,8 +133,17 @@ fun DashboardScreen(
             subtitle = "STUDIO DASHBOARD · $activeIdentity",
             actions = {
                 IconButton(
+                    onClick = onOpenOptions,
+                    modifier = Modifier.size(48.dp).testTag("dashboard_options_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Ouvrir Options UAO"
+                    )
+                }
+                IconButton(
                     onClick = onToggleTheme,
-                    modifier = Modifier.testTag("dashboard_theme_toggle")
+                    modifier = Modifier.size(48.dp).testTag("dashboard_theme_toggle")
                 ) {
                     Icon(
                         imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -169,6 +206,146 @@ fun DashboardScreen(
                 }
             }
 
+            // Quick Actions Studio Hub + Smart Launchers
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    "QUICK ACTIONS STUDIO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    "Lanceurs directs · favoris · accès IA & LLM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = { onOpenModule(ModuleType.QUICK_ACTIONS) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("dash_open_quick_actions_26")
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Module 26")
+                            }
+                        }
+
+                        // Primary 4 DSP actions (preserving testTags)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onOpenModule(ModuleType.ANALYZE) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_analyze_button")
+                            ) {
+                                Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Analyze", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenModule(ModuleType.MASTER) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_master_button")
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Master", maxLines = 1)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onOpenModule(ModuleType.COMPARE) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_compare_button")
+                            ) {
+                                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Compare", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenModule(ModuleType.BATCH) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_batch_button")
+                            ) {
+                                Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Batch", maxLines = 1)
+                            }
+                        }
+
+                        // Customizable Quick Actions Strip synced with QuickActionsCenter
+                        if (studioQuickActions.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(studioQuickActions.take(12), key = { it.spec.id }) { itemAction ->
+                                    AssistChip(
+                                        onClick = {
+                                            QuickActionsCenter.recordUsage(
+                                                context,
+                                                itemAction.spec,
+                                                activeTrack?.displayName ?: "Accueil"
+                                            )
+                                            onOpenModule(itemAction.spec.targetModule)
+                                        },
+                                        enabled = itemAction.hardwareCompatible,
+                                        leadingIcon = {
+                                            Icon(
+                                                if (itemAction.isFavorite) Icons.Default.Star else Icons.Default.Bolt,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(itemAction.spec.title, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("dash_quick_${itemAction.spec.id}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Direct Access Row: Centre IA (API/PrivateLM) + Centre LLM (GGUF/Models) + Options
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(
+                                onClick = onOpenAiCenter,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_ai_center_button")
+                            ) {
+                                Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Centre IA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenLlmCenter,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_llm_center_button")
+                            ) {
+                                Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Centre LLM", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenOptions,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_options_button")
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Options", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
             // V5.0 UAO Intelligent Auto Launch Card
             item {
                 Surface(
@@ -212,51 +389,61 @@ fun DashboardScreen(
                 }
             }
 
-            // Quick studio actions
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("QUICK ACTIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onOpenModule(ModuleType.ANALYZE) },
-                                modifier = Modifier.weight(1f).testTag("dash_analyze_button")
+            // Léa Recommended Workflow Card (1-click apply directly from Home)
+            if (topLeaPlan != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            .testTag("dashboard_lea_workflow_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Analyze", maxLines = 1)
+                                Text(
+                                    "LÉA · WORKFLOW RECOMMANDÉ (${topLeaPlan.category.uppercase(Locale.ROOT)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    "${hw.availableRamMb} Mo libres",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
                             }
-                            FilledTonalButton(
-                                onClick = { onOpenModule(ModuleType.MASTER) },
-                                modifier = Modifier.weight(1f).testTag("dash_master_button")
-                            ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Master", maxLines = 1)
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onOpenModule(ModuleType.COMPARE) },
-                                modifier = Modifier.weight(1f).testTag("dash_compare_button")
-                            ) {
-                                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Compare", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = { onOpenModule(ModuleType.BATCH) },
-                                modifier = Modifier.weight(1f).testTag("dash_batch_button")
-                            ) {
-                                Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Batch", maxLines = 1)
+                            Text(
+                                topLeaPlan.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                topLeaPlan.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onApplyLeaWorkflow(topLeaPlan) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_apply_lea_button")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Appliquer Workflow")
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenModule(ModuleType.AI_CREATIVE) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Tous")
+                                }
                             }
                         }
                     }

@@ -45,6 +45,31 @@ data class AiConnectionTestResult(
     val diagnosticMessage: String
 )
 
+data class AiModelDiscoveryResult(
+    val ok: Boolean,
+    val endpointQueried: String,
+    val models: List<String>,
+    val latencyMs: Long,
+    val statusCode: Int = 0,
+    val diagnosticMessage: String
+)
+
+data class PrivateLmPortProbe(
+    val port: Int,
+    val endpointUrl: String,
+    val reachable: Boolean,
+    val models: List<String>,
+    val latencyMs: Long,
+    val note: String
+)
+
+data class PrivateLmProbeReport(
+    val activePorts: List<PrivateLmPortProbe>,
+    val scannedPorts: List<PrivateLmPortProbe>,
+    val discoveredModels: List<String>,
+    val summary: String
+)
+
 class AiProviderCallException(
     val providerId: String,
     val failureKind: AiFailureKind,
@@ -295,5 +320,223 @@ object MultiAiHttpClient {
         429 -> AiFailureKind.RATE_LIMITED
         in 500..599 -> AiFailureKind.SERVER_ERROR
         else -> AiFailureKind.INVALID_CONFIG
+    }
+
+    /**
+     * Normalizes a user-entered custom API URL so users can enter either a base host
+     * (e.g. https://api.groq.com/openai or http://127.0.0.1:8080) or a full chat completions URL.
+     */
+    fun normalizeChatCompletionsEndpoint(rawUrl: String, type: AiProviderType): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return type.defaultEndpoint
+        if (type == AiProviderType.ANTHROPIC) {
+            return when {
+                trimmed.endsWith("/messages") -> trimmed
+                trimmed.endsWith("/v1") -> "$trimmed/messages"
+                else -> "$trimmed/v1/messages"
+            }
+        }
+        return when {
+            trimmed.endsWith("/chat/completions") -> trimmed
+            trimmed.endsWith("/completions") -> trimmed
+            trimmed.endsWith("/v1") -> "$trimmed/chat/completions"
+            trimmed.endsWith("/api/chat") -> trimmed
+            else -> "$trimmed/v1/chat/completions"
+        }
+    }
+
+    /**
+     * Derives candidate model discovery URLs (OpenAI /v1/models and Ollama /api/tags)
+     * from any custom or local endpoint URL.
+     */
+    fun buildModelsDiscoveryUrls(endpointUrl: String): List<String> {
+        val trimmed = endpointUrl.trim().trimEnd('/')
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return emptyList()
+        val candidates = linkedSetOf<String>()
+        val baseStripPaths = listOf(
+            "/v1/chat/completions",
+            "/chat/completions",
+            "/v1/completions",
+            "/completions",
+            "/v1/messages",
+            "/v1/models",
+            "/api/tags",
+            "/api/chat",
+            "/api/generate"
+        )
+        var base = trimmed
+        for (suffix in baseStripPaths) {
+            if (base.endsWith(suffix, ignoreCase = true)) {
+                base = base.removeSuffix(suffix).trimEnd('/')
+                break
+            }
+        }
+        if (base.endsWith("/v1", ignoreCase = true)) {
+            val rootBase = base.dropLast(3).trimEnd('/')
+            candidates.add("$base/models")
+            if (rootBase.isNotBlank()) {
+                candidates.add("$rootBase/api/tags")
+                candidates.add("$rootBase/models")
+            }
+        } else {
+            candidates.add("$base/v1/models")
+            candidates.add("$base/models")
+            candidates.add("$base/api/tags")
+        }
+        return candidates.toList()
+    }
+
+    /**
+     * Parses model IDs from OpenAI (/v1/models -> data[].id), Ollama (/api/tags -> models[].name),
+     * or PrivateLM/llama.cpp list payloads.
+     */
+    fun parseDiscoveredModelsJson(body: String): List<String> {
+        if (body.isBlank()) return emptyList()
+        return try {
+            val root = JSONObject(body.trim())
+            val found = linkedSetOf<String>()
+            val dataArr = root.optJSONArray("data")
+            if (dataArr != null) {
+                for (i in 0 until dataArr.length()) {
+                    val item = dataArr.opt(i)
+                    when (item) {
+                        is JSONObject -> {
+                            val id = item.optString("id").ifBlank { item.optString("name") }.trim()
+                            if (id.isNotBlank()) found.add(id)
+                        }
+                        is String -> if (item.isNotBlank()) found.add(item.trim())
+                    }
+                }
+            }
+            val modelsArr = root.optJSONArray("models")
+            if (modelsArr != null) {
+                for (i in 0 until modelsArr.length()) {
+                    val item = modelsArr.opt(i)
+                    when (item) {
+                        is JSONObject -> {
+                            val name = item.optString("id").ifBlank {
+                                item.optString("name").ifBlank { item.optString("model") }
+                            }.trim()
+                            if (name.isNotBlank()) found.add(name)
+                        }
+                        is String -> if (item.isNotBlank()) found.add(item.trim())
+                    }
+                }
+            }
+            val single = root.optString("model").ifBlank { root.optString("model_id") }.trim()
+            if (single.isNotBlank()) found.add(single)
+            found.toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun discoverModels(
+        endpointUrl: String,
+        apiKey: String = "",
+        timeoutMs: Long = 6_000L,
+        baseClient: OkHttpClient = sharedClient
+    ): AiModelDiscoveryResult = withContext(Dispatchers.IO) {
+        val urls = buildModelsDiscoveryUrls(endpointUrl)
+        if (urls.isEmpty()) {
+            return@withContext AiModelDiscoveryResult(
+                ok = false,
+                endpointQueried = endpointUrl,
+                models = emptyList(),
+                latencyMs = 0L,
+                diagnosticMessage = "Endpoint invalide : utilisez http:// ou https://"
+            )
+        }
+
+        val client = baseClient.newBuilder()
+            .connectTimeout(timeoutMs.coerceIn(800L, 20_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs.coerceIn(800L, 20_000L), TimeUnit.MILLISECONDS)
+            .build()
+
+        var lastCode = 0
+        var lastErr = "Aucun endpoint /v1/models ou /api/tags n'a répondu"
+        for (probeUrl in urls) {
+            val reqBuilder = Request.Builder().url(probeUrl).get()
+            if (apiKey.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                reqBuilder.header("x-api-key", apiKey.trim())
+            }
+            val start = System.currentTimeMillis()
+            try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                    lastCode = resp.code
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val models = parseDiscoveredModelsJson(body)
+                        if (models.isNotEmpty()) {
+                            return@withContext AiModelDiscoveryResult(
+                                ok = true,
+                                endpointQueried = probeUrl,
+                                models = models,
+                                latencyMs = latency,
+                                statusCode = resp.code,
+                                diagnosticMessage = "${models.size} modèle(s) détecté(s) via $probeUrl en ${latency}ms"
+                            )
+                        }
+                        lastErr = "HTTP ${resp.code} sur $probeUrl mais liste de modèles vide"
+                    } else {
+                        val safe = SecureKeyVault.redactSecrets(body, listOf(apiKey)).take(120)
+                        lastErr = "HTTP ${resp.code} sur $probeUrl${if (safe.isNotBlank()) ": $safe" else ""}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = SecureKeyVault.redactSecrets(e.message ?: "Erreur réseau", listOf(apiKey)).take(120)
+            }
+        }
+        AiModelDiscoveryResult(
+            ok = false,
+            endpointQueried = urls.first(),
+            models = emptyList(),
+            latencyMs = 0L,
+            statusCode = lastCode,
+            diagnosticMessage = lastErr
+        )
+    }
+
+    /**
+     * Probes local PrivateLM / llama.cpp / Ollama HTTP server ports on 127.0.0.1.
+     * Never invents running servers: reports only ports that respond cleanly over HTTP.
+     */
+    suspend fun probePrivateLmPorts(
+        ports: List<Int> = LanServerPreset.privateLmCandidatePorts,
+        baseClient: OkHttpClient = sharedClient
+    ): PrivateLmProbeReport = withContext(Dispatchers.IO) {
+        val probes = ports.distinct().map { port ->
+            val chatEndpoint = LanServerPreset.buildEndpoint("127.0.0.1", port, "/v1/chat/completions")
+            val res = discoverModels(
+                endpointUrl = chatEndpoint,
+                timeoutMs = 1_400L,
+                baseClient = baseClient
+            )
+            PrivateLmPortProbe(
+                port = port,
+                endpointUrl = chatEndpoint,
+                reachable = res.ok,
+                models = res.models,
+                latencyMs = res.latencyMs,
+                note = if (res.ok) "${res.models.size} modèle(s) prêt(s)" else res.diagnosticMessage
+            )
+        }
+        val active = probes.filter { it.reachable }
+        val models = active.flatMap { it.models }.distinct()
+        val summary = if (active.isNotEmpty()) {
+            "PrivateLM / Serveur local actif sur port(s) ${active.joinToString(", ") { it.port.toString() }} · ${models.size} modèle(s) découvert(s)."
+        } else {
+            "Aucun serveur PrivateLM détecté sur 127.0.0.1 (${ports.joinToString("/")}). Démarrez le serveur HTTP local dans PrivateLM ou utilisez un modèle GGUF directement dans le Centre LLM."
+        }
+        PrivateLmProbeReport(
+            activePorts = active,
+            scannedPorts = probes,
+            discoveredModels = models,
+            summary = summary
+        )
     }
 }
