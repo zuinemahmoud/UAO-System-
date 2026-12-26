@@ -56,7 +56,12 @@ data class ActiveJobState(
     val moduleTitle: String = "",
     val stage: String = "",
     val progress: Float = 0f,
-    val moduleType: ModuleType? = null
+    val moduleType: ModuleType? = null,
+    val startedAtMs: Long = 0L,
+    val stepIndex: Int = 0,
+    val totalSteps: Int = 0,
+    val pausable: Boolean = false,
+    val paused: Boolean = false
 ) {
     /**
      * Infers the owning module from explicit [moduleType] or [moduleTitle] so the
@@ -117,6 +122,7 @@ data class UaoUiState(
     val batchQueue: List<BatchQueueItem> = emptyList(),
     val batchModule: ModuleType = ModuleType.MASTER,
     val activeJob: ActiveJobState = ActiveJobState(),
+    val activeWorkflowSession: UnifiedWorkflowSession? = null,
     val pendingPlan: ProcessingPlan? = null,
     val activePlaylistId: Long? = null,
     val activePlaylistTrackIds: Set<Long> = emptySet(),
@@ -414,6 +420,17 @@ class UaoViewModel(
                 targetLufs = target.targetLufs,
                 ceilingDbtp = target.ceilingDbtp
             )
+        )
+    }
+
+    fun applyCustomPlatformTarget(label: String, targetLufs: Float, ceilingDbtp: Float) = _uiState.update {
+        it.copy(
+            masterParams = it.masterParams.copy(
+                presetName = "Cible · $label",
+                targetLufs = targetLufs,
+                ceilingDbtp = ceilingDbtp
+            ),
+            snackbarMessage = "Cible Mastering appliquée : $label ($targetLufs LUFS / $ceilingDbtp dBTP)"
         )
     }
 
@@ -747,15 +764,50 @@ class UaoViewModel(
         }
     }
 
-    private fun runManagedJob(title: String, block: suspend () -> Unit) {
+    fun pauseOrResumeActiveJob() {
+        val job = _uiState.value.activeJob
+        if (!job.running || !job.pausable) return
+        if (job.paused) {
+            autopilotControlRef = PauseControlState.RUNNING
+            _uiState.update {
+                it.copy(
+                    autopilotControl = PauseControlState.RUNNING,
+                    activeJob = it.activeJob.copy(paused = false),
+                    snackbarMessage = "Reprise du traitement…"
+                )
+            }
+        } else {
+            pauseAutopilot()
+        }
+    }
+
+    private fun runManagedJob(
+        title: String,
+        pausable: Boolean = false,
+        totalSteps: Int = 0,
+        block: suspend () -> Unit
+    ) {
         if (_uiState.value.activeJob.running) {
             _uiState.update { it.copy(errorMessage = "Another audio job is currently running.") }
             return
         }
         cancelFlag.set(false)
+        val started = System.currentTimeMillis()
+        val thermal = runCatching { DeviceThermalMonitor.refresh(repository.storage.appContext) }.getOrNull()
         _uiState.update {
             it.copy(
-                activeJob = ActiveJobState(running = true, moduleTitle = title, stage = "Initializing…", progress = 0.02f),
+                activeJob = ActiveJobState(
+                    running = true,
+                    moduleTitle = title,
+                    stage = "Initializing…",
+                    progress = 0.02f,
+                    startedAtMs = started,
+                    stepIndex = if (totalSteps > 0) 1 else 0,
+                    totalSteps = totalSteps,
+                    pausable = pausable,
+                    paused = false
+                ),
+                thermalSnapshot = thermal ?: it.thermalSnapshot,
                 errorMessage = null
             )
         }
@@ -775,8 +827,22 @@ class UaoViewModel(
         }
     }
 
-    private fun setProgress(p: Float, stage: String) {
-        _uiState.update { it.copy(activeJob = it.activeJob.copy(progress = p.coerceIn(0f, 1f), stage = stage)) }
+    private fun setProgress(
+        p: Float,
+        stage: String,
+        stepIndex: Int? = null,
+        totalSteps: Int? = null
+    ) {
+        _uiState.update {
+            it.copy(
+                activeJob = it.activeJob.copy(
+                    progress = p.coerceIn(0f, 1f),
+                    stage = stage,
+                    stepIndex = stepIndex ?: it.activeJob.stepIndex,
+                    totalSteps = totalSteps ?: it.activeJob.totalSteps
+                )
+            )
+        }
     }
 
     fun importUris(uris: List<Uri>) {
@@ -820,7 +886,33 @@ class UaoViewModel(
                 it.copy(
                     selectedTrackId = track.id,
                     latestAnalysis = result,
+                    latestForensicReport = null,
                     snackbarMessage = "Analysis saved — LUFS ${"%.1f".format(result.lufsIntegrated)}, Peak ${"%.1f".format(result.samplePeakDbfs)} dBFS"
+                )
+            }
+        }
+    }
+
+    fun runForensicAnalysis(trackOverride: AudioTrackItem? = null) {
+        val track = trackOverride ?: selectedTrack() ?: run {
+            _uiState.update { it.copy(errorMessage = "Sélectionnez un fichier audio pour le scan forensique.") }
+            return
+        }
+        runManagedJob("Scan Forensique · ${track.displayName}") {
+            setProgress(0.2f, "Inspection conteneur & bruit / 50-60 Hz…")
+            val report = withContext(Dispatchers.IO) {
+                com.example.core.analysis.AudioAnalysisEngine.analyzeFile(
+                    sourceFile = File(track.filePath),
+                    tempDir = repository.storage.tempDir,
+                    isCancelled = { cancelFlag.get() }
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    selectedTrackId = track.id,
+                    latestAnalysis = report.baseAnalysis,
+                    latestForensicReport = report,
+                    snackbarMessage = "Scan forensique terminé · Bruit ${"%.1f".format(report.metrics.noiseFloorDbfs)} dBFS"
                 )
             }
         }
@@ -1289,6 +1381,44 @@ class UaoViewModel(
     }
 
     fun deletePreset(id: Long) = viewModelScope.launch { repository.deleteCustomPreset(id) }
+
+    fun duplicatePreset(preset: com.example.data.db.PresetEntity) {
+        viewModelScope.launch {
+            repository.saveCustomPreset(
+                name = "${preset.name} (Copie)",
+                moduleId = preset.moduleId,
+                description = preset.description,
+                json = preset.parametersJson
+            )
+            _uiState.update { it.copy(snackbarMessage = "Preset dupliqué : ${preset.name}") }
+        }
+    }
+
+    fun applyCuratedTemplate(tpl: com.example.core.models.CuratedPresetTemplate) {
+        applyPreset(
+            com.example.data.db.PresetEntity(
+                id = 0L,
+                name = tpl.name,
+                moduleId = tpl.module.id,
+                description = tpl.description,
+                parametersJson = tpl.parametersJson,
+                isBuiltIn = true,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun cloneCuratedTemplateToCustom(tpl: com.example.core.models.CuratedPresetTemplate) {
+        viewModelScope.launch {
+            repository.saveCustomPreset(
+                name = tpl.name,
+                moduleId = tpl.module.id,
+                description = tpl.description,
+                json = tpl.parametersJson
+            )
+            _uiState.update { it.copy(snackbarMessage = "Modèle ajouté aux presets : ${tpl.name}") }
+        }
+    }
 
     fun exportAllPresetsJson(): String = UaoJsonReportBuilder.presetExportJson(presets.value)
 
@@ -1924,7 +2054,13 @@ class UaoViewModel(
 
     fun pauseAutopilot() {
         autopilotControlRef = PauseControlState.PAUSED
-        _uiState.update { it.copy(autopilotControl = PauseControlState.PAUSED, snackbarMessage = "Pause requested — saving checkpoint after current stage…") }
+        _uiState.update {
+            it.copy(
+                autopilotControl = PauseControlState.PAUSED,
+                activeJob = it.activeJob.copy(paused = true),
+                snackbarMessage = "Pause requested — saving checkpoint after current stage…"
+            )
+        }
     }
 
     fun cancelAutopilot() {
@@ -1964,7 +2100,7 @@ class UaoViewModel(
                 autopilotSteps = emptyList()
             )
         }
-        runManagedJob("UAO Autopilot V5 (${prefs.goal.label})") {
+        runManagedJob("UAO Autopilot V5 (${prefs.goal.label})", pausable = true) {
             val result = AutopilotOrchestrator.runTrackAutopilot(
                 repository = repository,
                 track = track,
@@ -1980,7 +2116,16 @@ class UaoViewModel(
                     if (cancelFlag.get()) PauseControlState.CANCELED else autopilotControlRef
                 },
                 onStepUpdate = { steps, progress, stage ->
-                    setProgress(progress, stage)
+                    val done = steps.count {
+                        it.status == AutopilotStepStatus.COMPLETED || it.status == AutopilotStepStatus.SKIPPED
+                    }
+                    val total = steps.size
+                    setProgress(
+                        progress,
+                        stage,
+                        stepIndex = if (total > 0) (done + 1).coerceAtMost(total) else 0,
+                        totalSteps = total
+                    )
                     _uiState.update { st -> st.copy(autopilotSteps = steps) }
                 }
             )
@@ -2305,7 +2450,11 @@ class UaoViewModel(
             enableStemsAndInteropAudit = state.dinEnableStemsAudit
         )
         autopilotControlRef = PauseControlState.RUNNING
-        runManagedJob("DIN V7 (${req.mode.label})") {
+        runManagedJob(
+            title = "DIN V7 (${req.mode.label})",
+            pausable = true,
+            totalSteps = DinWorkflowStage.entries.size
+        ) {
             val result = DINWorkflowEngine.runWorkflow(
                 context = appCtx,
                 storage = repository.storage,
@@ -2316,7 +2465,12 @@ class UaoViewModel(
                     if (cancelFlag.get()) PauseControlState.CANCELED else autopilotControlRef
                 },
                 onProgress = { prog ->
-                    setProgress(prog.progress, "${prog.stage.label}: ${prog.message}")
+                    setProgress(
+                        prog.progress,
+                        "${prog.stage.label}: ${prog.message}",
+                        stepIndex = prog.stage.ordinal + 1,
+                        totalSteps = DinWorkflowStage.entries.size
+                    )
                 }
             )
             result.canonicalMasterFile?.takeIf { it.exists() }?.let { masterFile ->

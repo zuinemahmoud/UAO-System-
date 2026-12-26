@@ -58,7 +58,8 @@ fun CompareScreen(
     playback: PlaybackState = PlaybackState(),
     onSeek: (Int) -> Unit = {},
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
-    onContextualAuto: () -> Unit = {}
+    onContextualAuto: () -> Unit = {},
+    onApplyPlatformTarget: (String, Float, Float) -> Unit = { _, _, _ -> }
 ) {
     val trackA = tracks.firstOrNull { it.id == selectedAId } ?: tracks.firstOrNull()
     val trackB = tracks.firstOrNull { it.id == selectedBId } ?: tracks.getOrNull(1)
@@ -240,6 +241,14 @@ fun CompareScreen(
                             }
                         }
                     }
+                }
+                item {
+                    PlatformComparisonPanel(
+                        analysis = result.trackA,
+                        compareWith = result.trackB,
+                        title = "PLATEFORMES & NORMES (A vs B)",
+                        onApplyPlatformTarget = onApplyPlatformTarget
+                    )
                 }
             }
             item {

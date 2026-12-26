@@ -266,21 +266,23 @@ object HardwareAdaptationEngine {
     fun profileForSimulatedRam(
         totalRamMb: Long,
         availableRamMb: Long,
-        lowMemory: Boolean = false
+        lowMemory: Boolean = false,
+        primaryAbi: String = "arm64-v8a"
     ): DynamicHardwareProfile {
         val safeTotal = totalRamMb.coerceAtLeast(512L)
         val safeAvail = availableRamMb.coerceIn(0L, safeTotal)
         val mode = modeForRam(safeTotal)
+        val normalizedAbi = primaryAbi.ifBlank { "arm64-v8a" }
         return DynamicHardwareProfile(
             totalRamMb = safeTotal,
             availableRamMb = safeAvail,
             cpuCores = if (safeTotal >= 8192L) 8 else if (safeTotal >= 4096L) 6 else 4,
-            primaryAbi = "arm64-v8a",
+            primaryAbi = normalizedAbi,
             ramTier = tierForRam(safeTotal),
             recommendedMode = mode,
             maxModelSizeBytes = (safeTotal * 70L / 100L) * 1024L * 1024L,
             maxConcurrentThreads = if (safeTotal >= 8192L) 6 else if (safeTotal >= 4096L) 4 else 2,
-            allowGpuOffload = safeTotal >= 4096L,
+            allowGpuOffload = safeTotal >= 4096L && "arm64" in normalizedAbi.lowercase(),
             lowMemory = lowMemory
         )
     }

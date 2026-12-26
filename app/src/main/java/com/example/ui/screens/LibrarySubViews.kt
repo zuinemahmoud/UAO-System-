@@ -55,13 +55,15 @@ private fun badgeIcon(badge: TrackEditBadge): ImageVector = when (badge) {
     TrackEditBadge.TAGGED -> Icons.Default.Label
     TrackEditBadge.WATERMARKED -> Icons.Default.VerifiedUser
     TrackEditBadge.EXPORTED -> Icons.Default.FileDownload
+    TrackEditBadge.FINGERPRINTED -> Icons.Default.Fingerprint
+    TrackEditBadge.VERIFIED -> Icons.Default.TaskAlt
 }
 
 @Composable
 private fun badgeTint(badge: TrackEditBadge): Color = when (badge) {
-    TrackEditBadge.MFTH, TrackEditBadge.WATERMARKED -> NominalGreen
+    TrackEditBadge.MFTH, TrackEditBadge.WATERMARKED, TrackEditBadge.VERIFIED -> NominalGreen
     TrackEditBadge.MASTERED, TrackEditBadge.ENHANCED -> MaterialTheme.colorScheme.primary
-    TrackEditBadge.CLEANED -> MaterialTheme.colorScheme.tertiary
+    TrackEditBadge.CLEANED, TrackEditBadge.FINGERPRINTED -> MaterialTheme.colorScheme.tertiary
     TrackEditBadge.TAGGED -> MaterialTheme.colorScheme.secondary
     TrackEditBadge.EXPORTED -> PeakAmber
 }

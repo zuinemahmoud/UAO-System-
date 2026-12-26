@@ -44,13 +44,20 @@ fun VlcPlayerDialog(
     tracks: List<AudioTrackItem>,
     initialTrack: AudioTrackItem?,
     @Suppress("UNUSED_PARAMETER") onPlayTrack: (AudioTrackItem) -> Unit,
-    onDismissRequest: () -> Unit
+    onDismissRequest: () -> Unit,
+    sharedPlayer: AbAudioPlayer? = null
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     val speedScrollState = rememberScrollState()
 
-    val player = remember(context) { AbAudioPlayer(context) }
+    val appSharedPlayer = remember(context, sharedPlayer) {
+        sharedPlayer ?: (context.applicationContext as? com.example.UaoApplication)?.audioPlayer
+    }
+    val ownsPlayer = appSharedPlayer == null
+    val player = remember(context, appSharedPlayer) {
+        appSharedPlayer ?: AbAudioPlayer(context)
+    }
     val playbackState by player.state.collectAsState()
 
     var queueState by remember(tracks, initialTrack) {
@@ -157,7 +164,9 @@ fun VlcPlayerDialog(
 
         onDispose {
             player.onTrackCompleted = null
-            player.stop()
+            if (ownsPlayer) {
+                player.stop()
+            }
             UaoPlaybackService.onTogglePauseCallback = prevToggle
             UaoPlaybackService.onNextCallback = prevNext
             UaoPlaybackService.onPrevCallback = prevPrev

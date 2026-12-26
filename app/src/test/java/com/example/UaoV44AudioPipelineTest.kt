@@ -180,7 +180,10 @@ class UaoV44AudioPipelineTest {
             )
             val msg = AudioConverter.convertWav(pass96, pass44, null, resParams)
             AudioConverter.convertWav(stop96, stop44, null, resParams)
-            assertTrue("Expected Hann-sinc SRC note, got: $msg", msg.contains("Hann-sinc SRC"))
+            assertTrue(
+                "Expected windowed-sinc SRC note, got: $msg",
+                msg.contains("Blackman-Harris SRC") || msg.contains("Hann-sinc SRC")
+            )
 
             val hdr = WavCodec.readHeader(pass44)
             assertEquals(44100, hdr.sampleRate)

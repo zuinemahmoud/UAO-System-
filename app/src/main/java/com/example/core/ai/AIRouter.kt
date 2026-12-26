@@ -17,16 +17,14 @@ data class AiRouteDecision(
 
 /**
  * Classifies UAO operations between deterministic local DSP and Multi-IA reasoning,
- * builds a loop-free ordered provider chain, and enforces private audio consent gates.
+ * builds a loop-free ordered provider chain, and enforces strict offline/consent gates
+ * strictly based on the parsed endpoint host via [PrivacyNetworkGuard] (never trusting
+ * a declarative `LOCAL_SERVER` provider type alone).
  */
 object AIRouter {
 
-    fun isLocalEndpoint(endpointUrl: String): Boolean {
-        val lower = endpointUrl.trim().lowercase()
-        return lower.startsWith("http://127.0.0.1") ||
-            lower.startsWith("http://localhost") ||
-            lower.startsWith("http://[::1]")
-    }
+    fun isLocalEndpoint(endpointUrl: String): Boolean =
+        PrivacyNetworkGuard.isStrictlyLoopbackHost(endpointUrl)
 
     fun routeOperation(
         context: Context,
@@ -58,23 +56,33 @@ object AIRouter {
         val consent = AIProviderManager.getConsentState(context)
         val globalCfg = AIProviderManager.getGlobalConfig(context)
         val allProviders = AIProviderManager.listProviders(context)
-        val chain = buildCandidateChain(context, allProviders, capability, includesPrivateAudioOrFingerprint, consent)
+        val chain = buildCandidateChain(
+            context = context,
+            providers = allProviders,
+            capability = capability,
+            includesPrivateAudioOrFingerprint = includesPrivateAudioOrFingerprint,
+            consent = consent,
+            routingChain = AIProviderManager.getRoutingChain(context),
+            globalConfig = globalCfg
+        )
 
         if (globalCfg.strictOfflineMode) {
-            val offlineLocalOnly = chain.filter { it.type == AiProviderType.LOCAL_SERVER || isLocalEndpoint(it.endpointUrl) }
+            val offlineLocalOnly = chain.filter {
+                PrivacyNetworkGuard.isAllowedLocalEndpoint(it.endpointUrl, globalCfg.allowLanEndpoints)
+            }
             if (offlineLocalOnly.isEmpty()) {
                 return AiRouteDecision(
                     kind = RoutingTargetKind.BLOCKED_MISSING_CONSENT,
                     capability = capability,
                     candidateProviders = emptyList(),
-                    reason = "Mode strict hors-ligne activé : appels cloud bloqués (serveur local / PrivateLM / GGUF uniquement)."
+                    reason = "Mode strict hors-ligne activé : appels cloud bloqués (serveur loopback local / PrivateLM / GGUF uniquement)."
                 )
             }
             return AiRouteDecision(
                 kind = RoutingTargetKind.MULTI_AI_CLOUD_OR_LOCAL_TEXT,
                 capability = capability,
                 candidateProviders = offlineLocalOnly,
-                reason = "Mode strict hors-ligne : routage vers serveur local / PrivateLM (${offlineLocalOnly.first().displayName})."
+                reason = "Mode strict hors-ligne : routage vers serveur local vérifié (${offlineLocalOnly.first().displayName})."
             )
         }
 
@@ -83,25 +91,27 @@ object AIRouter {
                 kind = RoutingTargetKind.BLOCKED_MISSING_CONSENT,
                 capability = capability,
                 candidateProviders = emptyList(),
-                reason = "Explicit consent required before sending private audio or acoustic fingerprints to external cloud providers."
+                reason = "Consentement explicite requis avant tout envoi d'audio ou d'empreinte acoustique vers un serveur externe."
             )
         }
 
         if (!consent.allowExternalAiTextMetrics) {
-            val localOnly = chain.filter { it.type == AiProviderType.LOCAL_SERVER || isLocalEndpoint(it.endpointUrl) }
+            val localOnly = chain.filter {
+                PrivacyNetworkGuard.isAllowedLocalEndpoint(it.endpointUrl, globalCfg.allowLanEndpoints)
+            }
             if (localOnly.isEmpty()) {
                 return AiRouteDecision(
                     kind = RoutingTargetKind.BLOCKED_MISSING_CONSENT,
                     capability = capability,
                     candidateProviders = emptyList(),
-                    reason = "External AI reasoning disabled by user consent and no local LLM server is active."
+                    reason = "IA externe désactivée (consentement requis) et aucun serveur local vérifié actif."
                 )
             }
             return AiRouteDecision(
                 kind = RoutingTargetKind.MULTI_AI_CLOUD_OR_LOCAL_TEXT,
                 capability = capability,
                 candidateProviders = localOnly,
-                reason = "Routed strictly to local endpoint(s) per user consent policy."
+                reason = "Routage strictement local selon la politique de confidentialité."
             )
         }
 
@@ -128,13 +138,14 @@ object AIRouter {
         capability: AiCapability,
         includesPrivateAudioOrFingerprint: Boolean = false,
         consent: CloudConsentState = AIProviderManager.getConsentState(context),
-        routingChain: AiRoutingChainConfig = AIProviderManager.getRoutingChain(context)
+        routingChain: AiRoutingChainConfig = AIProviderManager.getRoutingChain(context),
+        globalConfig: AiGlobalConfig = AIProviderManager.getGlobalConfig(context)
     ): List<AiProviderProfile> {
         val byId = providers.associateBy { it.id }
         val eligible = providers.filter { p ->
             AIProviderManager.isProviderReady(context, p) &&
                 capability in p.capabilities &&
-                isAllowedByConsent(p, includesPrivateAudioOrFingerprint, consent)
+                isAllowedByConsent(p, includesPrivateAudioOrFingerprint, consent, globalConfig)
         }
         val eligibleIds = eligible.map { it.id }.toSet()
         val ordered = mutableListOf<AiProviderProfile>()
@@ -174,10 +185,12 @@ object AIRouter {
     private fun isAllowedByConsent(
         provider: AiProviderProfile,
         includesPrivateAudioOrFingerprint: Boolean,
-        consent: CloudConsentState
+        consent: CloudConsentState,
+        globalConfig: AiGlobalConfig
     ): Boolean {
-        val local = provider.type == AiProviderType.LOCAL_SERVER || isLocalEndpoint(provider.endpointUrl)
+        val local = PrivacyNetworkGuard.isAllowedLocalEndpoint(provider.endpointUrl, globalConfig.allowLanEndpoints)
         if (local) return true
+        if (globalConfig.strictOfflineMode) return false
         if (!consent.allowExternalAiTextMetrics) return false
         if (includesPrivateAudioOrFingerprint && !consent.allowAudioOrFingerprintUpload) return false
         return true

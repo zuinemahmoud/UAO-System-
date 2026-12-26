@@ -128,9 +128,7 @@ object OggOpusEncoder {
                     if (isCancelled()) throw InterruptedException("Opus encoding canceled")
                     val inCh = h.channels
                     for (f in 0 until framesRead) {
-                        val base = f * inCh
-                        val l = interleaved[base]
-                        val r = if (inCh >= 2) interleaved[base + 1] else l
+                        val (l, r) = com.example.core.dsp.WindowedSincResampler.downmixToStereo(interleaved, f * inCh, inCh)
                         if (ch == 1) {
                             pushSample48k((l + r) * 0.5, 0.0)
                         } else {
@@ -141,65 +139,14 @@ object OggOpusEncoder {
                     true
                 }
             } else {
-                // Constant-RAM Hann-sinc resampler directly into 48 kHz Opus stream
-                val inCh = header.channels
-                val stepRatio = inSr.toDouble() / OPUS_RATE.toDouble()
-                val outFrames = ceil(header.totalFrames.toDouble() / stepRatio).toLong().coerceAtLeast(1L)
-                val lastFrame = (header.totalFrames - 1L).coerceAtLeast(0L)
-                val halfTaps = if (stepRatio > 1.02) min(20, max(10, ceil(5.0 * stepRatio).toInt())) else 8
-                val cutoff = if (stepRatio > 1.02) (0.90 / stepRatio) else 1.0
-                val span = halfTaps.toDouble()
-                val winFrames = 4096
-                val rawBuf = ByteArray(winFrames * header.blockAlign)
-                val sampleBuf = DoubleArray(winFrames * inCh)
-                var winStart = -1L
-                var winValid = 0
-
-                RandomAccessFile(wavFile, "r").use { raf ->
-                    fun ensureWindow(lo: Long, hi: Long): Boolean {
-                        if (winStart >= 0L && lo >= winStart && hi < winStart + winValid) return true
-                        val newStart = lo.coerceIn(0L, lastFrame)
-                        val toRead = min(winFrames.toLong(), header.totalFrames - newStart).toInt().coerceAtLeast(0)
-                        if (toRead <= 0) return false
-                        val got = AudioEditorEngine.decodeFrameChunk(raf, header, newStart, toRead, rawBuf, sampleBuf)
-                        winStart = newStart
-                        winValid = got
-                        return got > 0
-                    }
-
-                    for (outIdx in 0L until outFrames) {
-                        if ((outIdx and 1023L) == 0L) {
-                            if (isCancelled()) throw InterruptedException("Opus encoding canceled")
-                            onProgress((outIdx.toFloat() / outFrames.toFloat()).coerceIn(0f, 0.94f))
-                        }
-                        val srcPos = outIdx.toDouble() * stepRatio
-                        val center = floor(srcPos).toLong()
-                        val lo = (center - halfTaps + 1L).coerceAtLeast(0L)
-                        val hi = (center + halfTaps).coerceAtMost(lastFrame)
-                        if (!ensureWindow(lo, hi)) break
-
-                        var sumL = 0.0
-                        var sumR = 0.0
-                        var wSum = 0.0
-                        for (k in lo..hi) {
-                            val dx = srcPos - k.toDouble()
-                            val sincArg = dx * cutoff
-                            val sinc = if (kotlin.math.abs(sincArg) < 1e-7) 1.0 else sin(PI * sincArg) / (PI * sincArg)
-                            val normWin = (dx / span).coerceIn(-1.0, 1.0)
-                            val hann = 0.5 * (1.0 + cos(PI * normWin))
-                            val w = sinc * hann
-                            val rIdx = (k - winStart).toInt().coerceIn(0, (winValid - 1).coerceAtLeast(0))
-                            val sL = sampleBuf[rIdx * inCh]
-                            val sR = if (inCh >= 2) sampleBuf[rIdx * inCh + 1] else sL
-                            sumL += sL * w
-                            sumR += sR * w
-                            wSum += w
-                        }
-                        val inv = if (kotlin.math.abs(wSum) > 1e-9) 1.0 / wSum else 0.0
-                        val l = (sumL * inv).coerceIn(-1.0, 1.0)
-                        val r = (sumR * inv).coerceIn(-1.0, 1.0)
-                        if (ch == 1) pushSample48k((l + r) * 0.5, 0.0) else pushSample48k(l, r)
-                    }
+                com.example.core.dsp.WindowedSincResampler.resampleWavStreaming(
+                    wavFile = wavFile,
+                    header = header,
+                    targetSampleRate = OPUS_RATE,
+                    isCancelled = isCancelled,
+                    onProgress = { p -> onProgress((p * 0.94f).coerceIn(0f, 0.94f)) }
+                ) { l, r ->
+                    if (ch == 1) pushSample48k((l + r) * 0.5, 0.0) else pushSample48k(l, r)
                 }
             }
 

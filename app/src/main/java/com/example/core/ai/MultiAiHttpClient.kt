@@ -92,6 +92,8 @@ object MultiAiHttpClient {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -112,12 +114,17 @@ object MultiAiHttpClient {
         }
 
         val url = provider.endpointUrl.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        val policy = PrivacyNetworkGuard.evaluateRequest(
+            context = context,
+            targetUrl = url,
+            purpose = NetworkPurpose.AI_TEXT_METRICS
+        )
+        if (!policy.allowed) {
             throw AiProviderCallException(
                 providerId = provider.id,
-                failureKind = AiFailureKind.INVALID_CONFIG,
+                failureKind = AiFailureKind.CONSENT_REQUIRED,
                 isRetryable = false,
-                message = "Invalid HTTP endpoint for ${provider.displayName}."
+                message = policy.reason
             )
         }
 
@@ -134,7 +141,16 @@ object MultiAiHttpClient {
             AIProviderManager.readApiKey(context, provider)?.trim().orEmpty()
         }
 
-        val client = baseClient.newBuilder()
+        if (PrivacyNetworkGuard.isCleartextCredentialRisk(url, apiKey.isNotBlank())) {
+            throw AiProviderCallException(
+                providerId = provider.id,
+                failureKind = AiFailureKind.INVALID_CONFIG,
+                isRetryable = false,
+                message = "Refus de sécurité : impossible d'envoyer une clé API en HTTP non chiffré vers un hôte externe. Utilisez https://."
+            )
+        }
+
+        val client = PrivacyNetworkGuard.hardenClient(baseClient).newBuilder()
             .connectTimeout(provider.timeoutMs.coerceIn(1_000L, 60_000L), TimeUnit.MILLISECONDS)
             .readTimeout(provider.timeoutMs.coerceIn(1_000L, 60_000L), TimeUnit.MILLISECONDS)
             .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
@@ -146,6 +162,11 @@ object MultiAiHttpClient {
             client.newCall(request).execute().use { resp ->
                 val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
                 val body = resp.body?.string().orEmpty()
+                if (resp.code in 300..399) {
+                    val msg = "Redirection HTTP ${resp.code} bloquée par la politique de confidentialité UAO (${provider.displayName})."
+                    AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+                    throw AiProviderCallException(provider.id, AiFailureKind.INVALID_CONFIG, resp.code, false, msg)
+                }
                 if (!resp.isSuccessful) {
                     val sanitizedBody = SecureKeyVault.redactSecrets(body, listOf(apiKey)).take(180)
                     val kind = classifyHttpStatus(resp.code)
@@ -172,6 +193,8 @@ object MultiAiHttpClient {
                     statusCode = resp.code
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: AiProviderCallException) {
             throw e
         } catch (e: SocketTimeoutException) {
@@ -220,6 +243,8 @@ object MultiAiHttpClient {
                     "Connected (HTTP ${res.statusCode}) in ${res.latencyMs}ms · model=${res.modelUsed} · response received"
                 } else "Empty response from provider"
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: AiProviderCallException) {
             AIProviderManager.recordVerificationResult(
                 context = context,
@@ -351,7 +376,7 @@ object MultiAiHttpClient {
      */
     fun buildModelsDiscoveryUrls(endpointUrl: String): List<String> {
         val trimmed = endpointUrl.trim().trimEnd('/')
-        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return emptyList()
+        if (PrivacyNetworkGuard.parseSafeHttpUrl(trimmed) == null) return emptyList()
         val candidates = linkedSetOf<String>()
         val baseStripPaths = listOf(
             "/v1/chat/completions",
@@ -435,7 +460,8 @@ object MultiAiHttpClient {
         endpointUrl: String,
         apiKey: String = "",
         timeoutMs: Long = 6_000L,
-        baseClient: OkHttpClient = sharedClient
+        baseClient: OkHttpClient = sharedClient,
+        context: Context? = null
     ): AiModelDiscoveryResult = withContext(Dispatchers.IO) {
         val urls = buildModelsDiscoveryUrls(endpointUrl)
         if (urls.isEmpty()) {
@@ -444,11 +470,11 @@ object MultiAiHttpClient {
                 endpointQueried = endpointUrl,
                 models = emptyList(),
                 latencyMs = 0L,
-                diagnosticMessage = "Endpoint invalide : utilisez http:// ou https://"
+                diagnosticMessage = "Endpoint invalide : utilisez http:// ou https:// sans identifiants intégrés"
             )
         }
 
-        val client = baseClient.newBuilder()
+        val client = PrivacyNetworkGuard.hardenClient(baseClient).newBuilder()
             .connectTimeout(timeoutMs.coerceIn(800L, 20_000L), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs.coerceIn(800L, 20_000L), TimeUnit.MILLISECONDS)
             .build()
@@ -456,6 +482,31 @@ object MultiAiHttpClient {
         var lastCode = 0
         var lastErr = "Aucun endpoint /v1/models ou /api/tags n'a répondu"
         for (probeUrl in urls) {
+            val decision = PrivacyNetworkGuard.evaluateRequest(
+                context = context,
+                targetUrl = probeUrl,
+                purpose = NetworkPurpose.MODEL_DISCOVERY
+            )
+            if (!decision.allowed) {
+                return@withContext AiModelDiscoveryResult(
+                    ok = false,
+                    endpointQueried = probeUrl,
+                    models = emptyList(),
+                    latencyMs = 0L,
+                    statusCode = 0,
+                    diagnosticMessage = decision.reason
+                )
+            }
+            if (PrivacyNetworkGuard.isCleartextCredentialRisk(probeUrl, apiKey.isNotBlank())) {
+                return@withContext AiModelDiscoveryResult(
+                    ok = false,
+                    endpointQueried = probeUrl,
+                    models = emptyList(),
+                    latencyMs = 0L,
+                    statusCode = 0,
+                    diagnosticMessage = "Découverte bloquée : envoi de clé API interdit en HTTP non chiffré vers un hôte non local."
+                )
+            }
             val reqBuilder = Request.Builder().url(probeUrl).get()
             if (apiKey.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
@@ -466,6 +517,17 @@ object MultiAiHttpClient {
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
                     lastCode = resp.code
+                    if (resp.code in 300..399) {
+                        lastErr = "Redirection HTTP ${resp.code} refusée sur $probeUrl pour protéger la confidentialité et la clé API."
+                        return@withContext AiModelDiscoveryResult(
+                            ok = false,
+                            endpointQueried = probeUrl,
+                            models = emptyList(),
+                            latencyMs = latency,
+                            statusCode = resp.code,
+                            diagnosticMessage = lastErr
+                        )
+                    }
                     val body = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
                         val models = parseDiscoveredModelsJson(body)
@@ -507,14 +569,31 @@ object MultiAiHttpClient {
      */
     suspend fun probePrivateLmPorts(
         ports: List<Int> = LanServerPreset.privateLmCandidatePorts,
-        baseClient: OkHttpClient = sharedClient
+        baseClient: OkHttpClient = sharedClient,
+        context: Context? = null
     ): PrivateLmProbeReport = withContext(Dispatchers.IO) {
         val probes = ports.distinct().map { port ->
             val chatEndpoint = LanServerPreset.buildEndpoint("127.0.0.1", port, "/v1/chat/completions")
+            val guard = PrivacyNetworkGuard.evaluateRequest(
+                context = context,
+                targetUrl = chatEndpoint,
+                purpose = NetworkPurpose.PRIVATELM_PROBE
+            )
+            if (!guard.allowed) {
+                return@map PrivateLmPortProbe(
+                    port = port,
+                    endpointUrl = chatEndpoint,
+                    reachable = false,
+                    models = emptyList(),
+                    latencyMs = 0L,
+                    note = guard.reason
+                )
+            }
             val res = discoverModels(
                 endpointUrl = chatEndpoint,
                 timeoutMs = 1_400L,
-                baseClient = baseClient
+                baseClient = baseClient,
+                context = context
             )
             PrivateLmPortProbe(
                 port = port,

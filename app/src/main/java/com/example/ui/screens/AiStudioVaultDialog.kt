@@ -497,6 +497,7 @@ private fun AddCustomProviderDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, type: AiProviderType, url: String, model: String, apiKey: String) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(AiProviderType.CUSTOM_OPENAI_COMPATIBLE) }
@@ -562,7 +563,11 @@ private fun AddCustomProviderDialog(
                         onClick = {
                             discovering = true
                             scope.launch {
-                                val res = MultiAiHttpClient.discoverModels(endpointUrl, apiKey)
+                                val res = MultiAiHttpClient.discoverModels(
+                                    endpointUrl = endpointUrl,
+                                    apiKey = apiKey,
+                                    context = context
+                                )
                                 discovering = false
                                 discovered = res.models
                                 discoveryNote = res.diagnosticMessage

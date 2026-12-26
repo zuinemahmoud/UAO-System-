@@ -156,25 +156,36 @@ object AIProviderManager {
             priority = profile.priority.coerceIn(1, 999)
         )
 
+        var vaultError: String? = null
         if (!newApiKey.isNullOrBlank()) {
-            SecureKeyVault.storeSecret(context, secretSlotId(cleanId), newApiKey)
+            val stored = SecureKeyVault.storeSecret(context, secretSlotId(cleanId), newApiKey)
+            if (!stored) {
+                vaultError = "Échec du chiffrement de la clé API dans Android Keystore."
+            } else if (PrivacyNetworkGuard.isCleartextCredentialRisk(normalized.endpointUrl, true)) {
+                vaultError = "Alerte sécurité : clé API associée à un endpoint HTTP non chiffré externe (HTTPS requis)."
+            }
+        }
+        val finalNormalized = if (vaultError != null) {
+            normalized.copy(lastError = vaultError, lastTestedOk = false)
+        } else {
+            normalized
         }
 
         val updatedList = current.map { existing ->
-            if (normalized.isDefault && existing.id != cleanId) existing.copy(isDefault = false) else existing
+            if (finalNormalized.isDefault && existing.id != cleanId) existing.copy(isDefault = false) else existing
         }.toMutableList()
 
         val idx = updatedList.indexOfFirst { it.id == cleanId }
         if (idx >= 0) {
-            updatedList[idx] = normalized
+            updatedList[idx] = finalNormalized
         } else {
-            updatedList.add(normalized)
+            updatedList.add(finalNormalized)
         }
         persistProviders(context, updatedList.sortedBy { it.priority })
-        if (normalized.isDefault) {
-            syncRoutingPrimary(context, normalized.id)
+        if (finalNormalized.isDefault) {
+            syncRoutingPrimary(context, finalNormalized.id)
         }
-        return normalized
+        return finalNormalized
     }
 
     @Synchronized
@@ -267,6 +278,7 @@ object AIProviderManager {
             val o = JSONObject(raw)
             AiGlobalConfig(
                 strictOfflineMode = o.optBoolean("strictOfflineMode", false),
+                allowLanEndpoints = o.optBoolean("allowLanEndpoints", false),
                 useLoadedLocalGgufFirst = o.optBoolean("useLoadedLocalGgufFirst", true),
                 globalSystemPrompt = o.optString("globalSystemPrompt").ifBlank { AiGlobalConfig().globalSystemPrompt },
                 defaultTemperature = o.optDouble("defaultTemperature", 0.25).toFloat().coerceIn(0f, 1.5f),
@@ -283,6 +295,7 @@ object AIProviderManager {
     fun setGlobalConfig(context: Context, config: AiGlobalConfig) {
         val o = JSONObject().apply {
             put("strictOfflineMode", config.strictOfflineMode)
+            put("allowLanEndpoints", config.allowLanEndpoints)
             put("useLoadedLocalGgufFirst", config.useLoadedLocalGgufFirst)
             put("globalSystemPrompt", config.globalSystemPrompt.trim().ifBlank { AiGlobalConfig().globalSystemPrompt })
             put("defaultTemperature", config.defaultTemperature.coerceIn(0f, 1.5f).toDouble())
@@ -444,11 +457,11 @@ object AIProviderManager {
         return SecureKeyVault.redactSecrets(message, secrets).take(320)
     }
 
-    // --- Explicit Cloud / Privacy Consent Gates ---
+    // --- Explicit Cloud / Privacy Consent Gates (opt-in by default) ---
     fun getConsentState(context: Context): CloudConsentState {
         val prefs = context.getSharedPreferences(PREFS_CONSENT, Context.MODE_PRIVATE)
         return CloudConsentState(
-            allowExternalAiTextMetrics = prefs.getBoolean(KEY_CONSENT_AI_METRICS, true),
+            allowExternalAiTextMetrics = prefs.getBoolean(KEY_CONSENT_AI_METRICS, false),
             allowAudioOrFingerprintUpload = prefs.getBoolean(KEY_CONSENT_AUDIO_UPLOAD, false),
             allowAcoustIdLookup = prefs.getBoolean(KEY_CONSENT_ACOUSTID, false),
             allowMusicBrainzLookup = prefs.getBoolean(KEY_CONSENT_MUSICBRAINZ, false)
@@ -468,7 +481,6 @@ object AIProviderManager {
         getConsentState(context).allowAudioOrFingerprintUpload
 
     fun isPaidProvider(profile: AiProviderProfile): Boolean {
-        if (profile.type == AiProviderType.LOCAL_SERVER) return false
         if (AIRouter.isLocalEndpoint(profile.endpointUrl)) return false
         return profile.requiresApiKey
     }

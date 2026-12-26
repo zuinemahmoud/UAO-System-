@@ -311,17 +311,22 @@ fun ModelLibraryDialog(
                             lastTestResult = lastSelfTestResult,
                             onLoad = { spec, file ->
                                 scope.launch {
-                                    val res = LocalLlmRuntimeEngine.loadModel(context, spec, file)
+                                    val cfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
+                                    val res = LocalLlmRuntimeEngine.loadModel(context, spec, file, cfg.contextLength)
                                     if (res.isSuccess) {
-                                        statusNotification = "Modèle ${spec.name} chargé en mémoire vive (${res.getOrThrow().ramAllocatedMb} Mo)."
+                                        val loaded = res.getOrThrow()
+                                        val noteSuffix = loaded.runtimeNote?.let { " · $it" }.orEmpty()
+                                        statusNotification = "Modèle ${spec.name} chargé en RAM (ctx=${loaded.contextLimit}, ~${loaded.ramAllocatedMb} Mo).$noteSuffix"
                                     } else {
                                         statusNotification = "Échec de chargement : ${res.exceptionOrNull()?.message}"
                                     }
                                 }
                             },
                             onUnload = {
-                                LocalLlmRuntimeEngine.unloadModel()
-                                statusNotification = "Modèle déchargé de la mémoire vive."
+                                scope.launch {
+                                    LocalLlmRuntimeEngine.unloadModelSafely()
+                                    statusNotification = "Modèle déchargé de la mémoire vive."
+                                }
                             },
                             onSelfTest = { spec, file ->
                                 scope.launch {
@@ -408,9 +413,18 @@ fun ModelLibraryDialog(
                                     isGeneratingPrompt = true
                                     promptOutput = ""
                                     try {
-                                        val fullText = LocalLlmRuntimeEngine.generateText(promptInput, maxTokens = 64) { token ->
+                                        val cfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
+                                        val fullText = LocalLlmRuntimeEngine.generateText(
+                                            prompt = promptInput,
+                                            maxTokens = cfg.maxOutputTokens.coerceAtMost(256),
+                                            systemPromptOverride = cfg.systemPrompt,
+                                            context = context
+                                        ) { token ->
                                             promptOutput += token
                                         }
+                                        if (promptOutput.isBlank()) promptOutput = fullText
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         promptOutput = "Erreur d'inférence : ${e.message}"
                                     } finally {

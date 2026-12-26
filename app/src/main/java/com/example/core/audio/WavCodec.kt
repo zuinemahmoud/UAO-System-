@@ -287,8 +287,8 @@ object WavCodec {
     }
 
     /**
-     * Streaming WAV writer supporting 16-bit and 24-bit PCM with optional TPDF dither
-     * (applied STRICTLY on 16-bit PCM reduction — never on 24-bit output)
+     * Streaming WAV writer supporting 16-bit PCM, 24-bit PCM, and 32-bit IEEE float
+     * with optional TPDF dither (applied STRICTLY on 16-bit PCM reduction — never on 24-bit or 32-bit float)
      * and optional RIFF LIST/INFO metadata chunk appended cleanly.
      */
     class StreamingWavWriter(
@@ -300,9 +300,11 @@ object WavCodec {
         private val infoMetadata: MetadataDraft? = null
     ) : Closeable {
         private val out: BufferedOutputStream
+        private val isFloat32 = bitsPerSample == 32
         private val bytesPerSample = when (bitsPerSample) {
             16 -> 2
             24 -> 3
+            32 -> 4
             else -> 2
         }
         private val actualBits = bytesPerSample * 8
@@ -324,7 +326,7 @@ object WavCodec {
             header.put("WAVE".toByteArray(Charsets.US_ASCII))
             header.put("fmt ".toByteArray(Charsets.US_ASCII))
             header.putInt(16)
-            header.putShort(1) // PCM
+            header.putShort(if (isFloat32) 3 else 1) // 3 = IEEE Float, 1 = PCM
             header.putShort(channels.toShort())
             header.putInt(sampleRate)
             val blockAlign = channels * bytesPerSample
@@ -342,25 +344,38 @@ object WavCodec {
             if (byteBuf.size < neededBytes) byteBuf = ByteArray(neededBytes)
 
             var off = 0
-            if (bytesPerSample == 2) {
-                for (i in 0 until sampleCount) {
-                    var s = samples[i].coerceIn(-1.0, 1.0)
-                    if (dither) {
-                        val tpdf = (rng.nextDouble() - rng.nextDouble()) / 32768.0
-                        s = (s + tpdf).coerceIn(-1.0, 1.0)
+            when (bytesPerSample) {
+                2 -> {
+                    for (i in 0 until sampleCount) {
+                        var s = samples[i].coerceIn(-1.0, 1.0)
+                        if (dither) {
+                            val tpdf = (rng.nextDouble() - rng.nextDouble()) / 32768.0
+                            s = (s + tpdf).coerceIn(-1.0, 1.0)
+                        }
+                        val v = (s * 32767.0).roundToInt().coerceIn(-32768, 32767)
+                        byteBuf[off++] = (v and 0xFF).toByte()
+                        byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
                     }
-                    val v = (s * 32767.0).roundToInt().coerceIn(-32768, 32767)
-                    byteBuf[off++] = (v and 0xFF).toByte()
-                    byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
                 }
-            } else {
-                // Rule A (V4.4): Never apply TPDF dither on 24-bit PCM output.
-                for (i in 0 until sampleCount) {
-                    val s = samples[i].coerceIn(-1.0, 1.0)
-                    val v = (s * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
-                    byteBuf[off++] = (v and 0xFF).toByte()
-                    byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
-                    byteBuf[off++] = ((v shr 16) and 0xFF).toByte()
+                4 -> {
+                    for (i in 0 until sampleCount) {
+                        val s = samples[i]
+                        val f = if (s.isFinite()) s.toFloat() else 0f
+                        val bits = java.lang.Float.floatToRawIntBits(f)
+                        byteBuf[off++] = (bits and 0xFF).toByte()
+                        byteBuf[off++] = ((bits shr 8) and 0xFF).toByte()
+                        byteBuf[off++] = ((bits shr 16) and 0xFF).toByte()
+                        byteBuf[off++] = ((bits shr 24) and 0xFF).toByte()
+                    }
+                }
+                else -> {
+                    for (i in 0 until sampleCount) {
+                        val s = samples[i].coerceIn(-1.0, 1.0)
+                        val v = (s * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        byteBuf[off++] = (v and 0xFF).toByte()
+                        byteBuf[off++] = ((v shr 8) and 0xFF).toByte()
+                        byteBuf[off++] = ((v shr 16) and 0xFF).toByte()
+                    }
                 }
             }
             out.write(byteBuf, 0, neededBytes)

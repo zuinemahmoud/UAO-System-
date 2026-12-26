@@ -58,7 +58,10 @@ fun AnalyzeScreen(
     onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
     onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
     canUndoAiAction: Boolean = false,
-    onUndoAiAction: () -> Unit = {}
+    onUndoAiAction: () -> Unit = {},
+    forensicReport: com.example.core.analysis.ForensicAudioReport? = null,
+    onRunForensic: () -> Unit = {},
+    onApplyPlatformTarget: (String, Float, Float) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val txtExporter = rememberLauncherForActivityResult(
@@ -219,63 +222,24 @@ fun AnalyzeScreen(
                     SpectrumCanvas(bandsDbA = analysis.spectrumBandsDb, labelA = "Spectrum")
                 }
 
-                // Loudness Target Compliance card
+                // Unified Platform & Standard Comparison Center (Streaming + Broadcast)
                 item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("PLATFORM LOUDNESS COMPLIANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            val targets = listOf(
-                                MasteringPlatformTarget.SPOTIFY,
-                                MasteringPlatformTarget.APPLE_MUSIC,
-                                MasteringPlatformTarget.PODCAST,
-                                MasteringPlatformTarget.CLUB_CD
-                            )
-                            targets.forEach { target ->
-                                val delta = analysis.lufsIntegrated - target.targetLufs
-                                val tpOk = analysis.truePeakDbtp <= target.ceilingDbtp + 0.05
-                                val lufsOk = abs(delta) <= 1.5
-                                val statusColor = when {
-                                    !tpOk -> MaterialTheme.colorScheme.error
-                                    lufsOk -> NominalGreen
-                                    else -> PeakAmber
-                                }
-                                val statusLabel = when {
-                                    !tpOk -> "TP HIGH"
-                                    lufsOk -> "READY"
-                                    else -> formatSignedDb(delta, "LU")
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(target.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                        Text(
-                                            "Target ${"%.1f".format(target.targetLufs)} LUFS · max ${"%.1f".format(target.ceilingDbtp)} dBTP",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(statusColor.copy(alpha = 0.14f))
-                                            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
-                                    }
-                                }
-                            }
+                    PlatformComparisonPanel(
+                        analysis = analysis,
+                        onApplyPlatformTarget = { label, lufs, tp ->
+                            onApplyPlatformTarget(label, lufs, tp)
+                            onOpenNextModule(ModuleType.MASTER)
                         }
-                    }
+                    )
+                }
+
+                // Extended Acoustic Diagnostics & Léa Transparent Math
+                item {
+                    AdvancedAnalysisAndMathCard(
+                        analysis = analysis,
+                        forensic = forensicReport,
+                        onRunForensic = onRunForensic
+                    )
                 }
 
                 // Diagnostics / Issues

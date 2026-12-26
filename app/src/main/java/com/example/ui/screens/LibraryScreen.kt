@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -1013,7 +1015,13 @@ fun LibraryScreen(
             onDismissRequest = { detailTrack = null },
             title = { Text(t.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1031,9 +1039,10 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    if (!edInfo?.badges.isNullOrEmpty()) {
+                    val detailBadges = edInfo?.badges.orEmpty()
+                    if (detailBadges.isNotEmpty()) {
                         Text(
-                            text = "Traitements : ${edInfo!!.badges.joinToString(" · ") { it.fullLabel }}",
+                            text = "Traitements : ${detailBadges.joinToString(" · ") { it.fullLabel }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = NominalGreen,
                             fontWeight = FontWeight.SemiBold
@@ -1089,23 +1098,75 @@ fun LibraryScreen(
                         )
                     }
                     Text("SHA-256 : ${t.sha256.take(24)}…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val historyEntries = edInfo?.historyEntries.orEmpty()
+                    if (historyEntries.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            "Historique (${edInfo?.editHistoryCount ?: historyEntries.size}) :",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        historyEntries.forEach { entry ->
+                            Text(
+                                text = "• $entry",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text("Ouvrir dans Studio :", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) }, modifier = Modifier.weight(1f)) {
-                            Text("Analyze", maxLines = 1)
-                        }
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }, modifier = Modifier.weight(1f)) {
-                            Text("Master", maxLines = 1)
-                        }
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.CLEANING, t) }, modifier = Modifier.weight(1f)) {
-                            Text("Clean", maxLines = 1)
-                        }
+                        FilledTonalButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Analyse", maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Master", maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.CLEANING, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Clean", maxLines = 1) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.ENHANCE, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Sublimer", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.COMPARE, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_compare_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Comparer", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.EXPORT, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_export_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Export", maxLines = 1) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.FINGERPRINT, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_fingerprint_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Empreinte", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { detailTrack = null; onOpenModule(ModuleType.WATERMARK, t) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_watermark_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("Watermark", maxLines = 1) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { detailTrack = null; onOpenModule(ModuleType.METADATA, t) },
-                            modifier = Modifier.weight(1f).testTag("detail_edit_tags_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_edit_tags_button")
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1116,7 +1177,7 @@ fun LibraryScreen(
                                 detailTrack = null
                                 quickTagTargets = listOf(t)
                             },
-                            modifier = Modifier.weight(1f).testTag("detail_quick_tag_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_quick_tag_button")
                         ) {
                             Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1126,7 +1187,7 @@ fun LibraryScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { detailTrack = null; v9IntelTrack = t },
-                            modifier = Modifier.weight(1f).testTag("detail_v9_intel_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_v9_intel_button")
                         ) {
                             Icon(Icons.Default.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1134,12 +1195,24 @@ fun LibraryScreen(
                         }
                         OutlinedButton(
                             onClick = { detailTrack = null; v9QuickActionsTarget = true to t },
-                            modifier = Modifier.weight(1f).testTag("detail_v9_actions_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_v9_actions_button")
                         ) {
                             Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Actions", maxLines = 1)
                         }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            detailTrack = null
+                            onSelectTrack(t)
+                            onPlayTrack(t)
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("detail_play_ab_button")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Lire dans le lecteur A/B unique", maxLines = 1)
                     }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1149,7 +1222,8 @@ fun LibraryScreen(
                                 AssistChip(
                                     onClick = { onAddTrackToPlaylist(pl.id, t.id, pl.name) },
                                     label = { Text(pl.name, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                         }

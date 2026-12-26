@@ -1,8 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="UAO-DATA/REPORTS/" />
@@ -10,9 +6,21 @@
         <exclude domain="file" path="UAO-DATA/MUSIC/" />
         <exclude domain="file" path="UAO-DATA/OUTPUT/" />
         <exclude domain="file" path="UAO-DATA/REFERENCES/" />
+        <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+        <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
+        <exclude domain="sharedpref" path="uao_v7_ai_providers.xml" />
+        <exclude domain="sharedpref" path="uao_v7_cloud_consent.xml" />
+        <exclude domain="sharedpref" path="uao_v7_watermark_audit.xml" />
+        <exclude domain="sharedpref" path="uao_llm_center_config.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="UAO-DATA/REPORTS/" />
         <exclude domain="file" path="UAO-DATA/TEMP/" />
+        <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+        <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
+        <exclude domain="sharedpref" path="uao_v7_ai_providers.xml" />
+        <exclude domain="sharedpref" path="uao_v7_cloud_consent.xml" />
+        <exclude domain="sharedpref" path="uao_v7_watermark_audit.xml" />
+        <exclude domain="sharedpref" path="uao_llm_center_config.xml" />
     </device-transfer>
 </data-extraction-rules>

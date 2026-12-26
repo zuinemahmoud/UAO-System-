@@ -703,8 +703,9 @@ fun ModelManagerScreen(
                                                     val modelFile = File(storage.modelsDir, m.fileName)
                                                     val res = LocalLlmRuntimeEngine.loadModel(context, m, modelFile, cfg.contextLength)
                                                     loadingModelId = null
-                                                    res.onSuccess {
-                                                        onMessage("${m.name} chargé en RAM (ctx=${it.contextLimit})")
+                                                    res.onSuccess { loaded ->
+                                                        val noteSuffix = loaded.runtimeNote?.let { " · $it" }.orEmpty()
+                                                        onMessage("${m.name} chargé en RAM (ctx=${loaded.contextLimit})$noteSuffix")
                                                     }.onFailure { err ->
                                                         onMessage("Chargement impossible : ${err.message}")
                                                     }
@@ -868,6 +869,8 @@ private fun LlmCenterConfigTab(
     var testOutput by remember { mutableStateOf("") }
     var generating by remember { mutableStateOf(false) }
 
+    val llmDiagnostics = remember(activeLoadedModel) { LocalLlmRuntimeEngine.computeDiagnostics(context) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
@@ -889,12 +892,21 @@ private fun LlmCenterConfigTab(
                     )
                     Text(
                         if (activeLoadedModel != null) {
-                            "Actif : ${activeLoadedModel.spec.name} · Contexte max ${activeLoadedModel.contextLimit} tokens · ~${activeLoadedModel.ramAllocatedMb} Mo"
+                            buildString {
+                                append("Actif : ${activeLoadedModel.spec.name} · Contexte ${activeLoadedModel.contextLimit} tokens · ~${activeLoadedModel.ramAllocatedMb} Mo")
+                                append("\nQuant : ${activeLoadedModel.metadata.quantization} (${activeLoadedModel.metadata.quantizationSource})")
+                                activeLoadedModel.runtimeNote?.let { append("\n$it") }
+                            }
                         } else {
                             "Aucun GGUF chargé en RAM. Importez ou téléchargez un modèle GGUF dans l'onglet Modèles puis cliquez sur « Charger »."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "ABI : ${llmDiagnostics.primaryAbi} (${if (llmDiagnostics.arm64Supported) "ARM64 compatible" else "ARM64 requis"}) · Plafond natif embarqué : ${llmDiagnostics.nativeMaxContextTokens} tokens",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
@@ -966,6 +978,11 @@ private fun LlmCenterConfigTab(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Paramètres Extensifs du Moteur LLM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        LocalLlmRuntimeEngine.NATIVE_SAMPLING_NOTE,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Text("Fenêtre de contexte : ${cfg.contextLength} tokens", style = MaterialTheme.typography.bodySmall)
                     Slider(
@@ -1127,13 +1144,16 @@ private fun LlmCenterConfigTab(
                                     val out = LocalLlmRuntimeEngine.generateText(
                                         prompt = testPrompt,
                                         maxTokens = saved.maxOutputTokens,
-                                        systemPromptOverride = saved.systemPrompt
+                                        systemPromptOverride = saved.systemPrompt,
+                                        context = context
                                     ) { tok ->
                                         testOutput += tok
                                     }
                                     val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                                     testOutput = out
                                     onMessage("Inférence terminée en ${dt}ms")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     onMessage("Erreur inférence : ${e.message}")
                                 } finally {

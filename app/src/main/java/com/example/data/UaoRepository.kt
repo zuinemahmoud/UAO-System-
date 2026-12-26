@@ -765,7 +765,9 @@ class UaoRepository(
         val targetSrLabel = if (params.preserveSourceSampleRate && track.sampleRate > 0) track.sampleRate else params.sampleRate
         val target = storage.createUniqueOutputFile("${base}_${targetSrLabel / 1000}k.${params.format.extension}")
         val tempOut = storage.createTempFile("exp_out", params.format.extension)
-        val needsCompressedStaging = params.format != ExportFormat.WAV_16 && params.format != ExportFormat.WAV_24
+        val needsCompressedStaging = params.format != ExportFormat.WAV_16 &&
+            params.format != ExportFormat.WAV_24 &&
+            params.format != ExportFormat.WAV_32F
         val tempAacWav = if (needsCompressedStaging) storage.createTempFile("exp_enc_src", "wav") else null
         val tempDecodeWav = if (needsCompressedStaging && params.verifyAfterExport) storage.createTempFile("exp_verify_dec", "wav") else null
         try {
@@ -782,8 +784,36 @@ class UaoRepository(
                         outputFile = target,
                         tempDecodeWav = tempDecodeWav
                     )
-                } catch (_: Exception) {
-                    null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.example.core.qa.ExportVerificationReport(
+                        passed = false,
+                        format = params.format.label,
+                        codec = params.format.extension,
+                        sampleRate = targetSrLabel,
+                        bitDepth = when (params.format) {
+                            ExportFormat.WAV_32F -> 32
+                            ExportFormat.WAV_16 -> 16
+                            else -> 24
+                        },
+                        channels = params.channels,
+                        bitrateKbps = params.bitrateKbps,
+                        durationMs = track.durationMs,
+                        fileSizeBytes = if (target.exists()) target.length() else 0L,
+                        lufsIntegrated = -99.0,
+                        lufsShortTermMax = -99.0,
+                        loudnessRangeLu = 0.0,
+                        samplePeakDbfs = -99.0,
+                        truePeakDbtp = -99.0,
+                        rmsDbfs = -99.0,
+                        clippingSamples = 0L,
+                        stereoCorrelation = 0.0,
+                        outputSha256 = "",
+                        sourceIntegrityOk = src.exists() && PathSecurity.sha256(src) == srcShaBefore,
+                        errors = listOf("Post-export verification failed: ${e.message ?: e.javaClass.simpleName}"),
+                        warnings = emptyList()
+                    )
                 }
             } else null
 
@@ -914,7 +944,7 @@ class UaoRepository(
                 val finalTemp = if (config.enableExport && exportParams.format.supportedNatively) {
                     onProgress(0.86f, "Pipeline [5/5]: Exporting ${exportParams.format.label}…")
                     val out = newTemp("pipe_exp", exportParams.format.extension)
-                    val aacSrc = if (exportParams.format != ExportFormat.WAV_16 && exportParams.format != ExportFormat.WAV_24) newTemp("pipe_enc_src") else null
+                    val aacSrc = if (exportParams.format != ExportFormat.WAV_16 && exportParams.format != ExportFormat.WAV_24 && exportParams.format != ExportFormat.WAV_32F) newTemp("pipe_enc_src") else null
                     AudioConverter.convertWav(currentWav, out, aacSrc, exportParams, isCancelled)
                     executedStages.add("Export (${exportParams.format.label})")
                     out
@@ -985,30 +1015,21 @@ class UaoRepository(
     }
 
     suspend fun importPresetsJson(rawJson: String): Int = withContext(Dispatchers.IO) {
-        val root = JSONObject(rawJson)
-        val arr: JSONArray = root.getJSONArray("presets")
-        var imported = 0
+        val items = com.example.core.models.UaoPresetCatalog.parseImportJson(rawJson)
         val now = System.currentTimeMillis()
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val name = obj.optString("name").trim()
-            val moduleId = obj.optString("module_id").trim()
-            val params = obj.optString("parameters_json").trim()
-            if (name.isNotEmpty() && moduleId.isNotEmpty() && params.isNotEmpty()) {
-                db.presetDao().insert(
-                    PresetEntity(
-                        name = name,
-                        moduleId = moduleId,
-                        description = obj.optString("description"),
-                        parametersJson = params,
-                        isBuiltIn = false,
-                        updatedAt = now
-                    )
+        items.forEach { item ->
+            db.presetDao().insert(
+                PresetEntity(
+                    name = item.name,
+                    moduleId = item.moduleId,
+                    description = item.description,
+                    parametersJson = item.parametersJson,
+                    isBuiltIn = false,
+                    updatedAt = now
                 )
-                imported++
-            }
+            )
         }
-        imported
+        items.size
     }
 
     suspend fun deleteTrack(track: AudioTrackItem) = withContext(Dispatchers.IO) {

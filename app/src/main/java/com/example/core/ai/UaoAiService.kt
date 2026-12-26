@@ -83,7 +83,7 @@ object UaoAiService {
         val globalCfg = AIProviderManager.getGlobalConfig(context)
         if (globalCfg.useLoadedLocalGgufFirst && LocalLlmRuntimeEngine.isModelLoaded()) {
             val loadedId = LocalLlmRuntimeEngine.getLoadedModelId() ?: "local_gguf"
-            val llmReply = runCatching {
+            val llmReply = runCatchingCancellable {
                 val llmCfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
                 val acc = StringBuilder()
                 val text = LocalLlmRuntimeEngine.generateText(

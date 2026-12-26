@@ -21,10 +21,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.models.ModuleType
 import com.example.core.models.PlayerPresentationMode
 import com.example.ui.UaoViewModel
-import com.example.ui.components.ActiveJobOverlayBanner
+import com.example.ui.components.AdaptiveGestureNavigationRail
 import com.example.ui.components.FloatingSmartMenu
 import com.example.ui.components.FloatingSmartPlayer
+import com.example.ui.components.InteractiveBottomGestureBar
+import com.example.ui.components.InteractiveTopGestureBar
 import com.example.ui.components.ProcessingPlanDialog
+import com.example.ui.components.ProgressPopup
+import com.example.ui.components.UaoNavItem
 import com.example.ui.components.UaoUnifiedPlayer
 import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
@@ -111,6 +115,27 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
 
     val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
 
+    val navItems = TopTab.entries.map { tab ->
+        UaoNavItem(
+            id = tab.name,
+            label = stringResource(tab.labelRes),
+            icon = tab.icon,
+            testTag = "nav_tab_${tab.name.lowercase()}"
+        )
+    }
+    val selectedNavIndex = if (!showAutopilot && activeModule == null) {
+        TopTab.entries.indexOf(currentTab).coerceAtLeast(0)
+    } else -1
+    val navigateToTabIndex: (Int) -> Unit = { idx ->
+        val tab = TopTab.entries.getOrNull(idx) ?: TopTab.DASHBOARD
+        showAutopilot = false
+        activeModule = null
+        currentTab = tab
+        if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
+    }
+    val showNavigationChrome = experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT ||
+        activeModule != null || showAutopilot
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -119,28 +144,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail && (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT || activeModule != null || showAutopilot)) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        windowInsets = WindowInsets.navigationBars
-                    ) {
-                        TopTab.entries.forEach { tab ->
-                            val selected = !showAutopilot && activeModule == null && currentTab == tab
-                            val label = stringResource(tab.labelRes)
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    showAutopilot = false
-                                    activeModule = null
-                                    currentTab = tab
-                                    if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
-                                },
-                                icon = { Icon(tab.icon, contentDescription = label) },
-                                label = { Text(label, maxLines = 1) },
-                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                            )
-                        }
-                    }
+                if (!useRail && showNavigationChrome) {
+                    InteractiveBottomGestureBar(
+                        items = navItems,
+                        selectedIndex = selectedNavIndex,
+                        onSelectIndex = navigateToTabIndex
+                    )
                 }
             }
         ) { innerPadding ->
@@ -149,116 +158,65 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail && (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT || activeModule != null || showAutopilot)) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                        TopTab.entries.forEach { tab ->
-                            val selected = !showAutopilot && activeModule == null && currentTab == tab
-                            val label = stringResource(tab.labelRes)
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = {
-                                    showAutopilot = false
-                                    activeModule = null
-                                    currentTab = tab
-                                    if (tab == TopTab.SETTINGS) viewModel.refreshStorageUsage()
-                                },
-                                icon = { Icon(tab.icon, contentDescription = label) },
-                                label = { Text(label, maxLines = 1) }
-                            )
-                        }
-                    }
+                if (useRail && showNavigationChrome) {
+                    AdaptiveGestureNavigationRail(
+                        items = navItems,
+                        selectedIndex = selectedNavIndex,
+                        onSelectIndex = navigateToTabIndex,
+                        onOpenAssistant = { showAutopilot = true }
+                    )
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Top Experience Tier Switcher: Mode Simple (guidé IA) vs Mode Expert (studio complet)
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE,
-                                onClick = {
-                                    showAutopilot = false
-                                    activeModule = null
-                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Mode Simple · IA", maxLines = 1) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("experience_tier_simple")
-                            )
-                            FilterChip(
-                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT,
-                                onClick = {
-                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Mode Expert · Studio", maxLines = 1) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("experience_tier_expert")
-                            )
-                        }
-                    }
-
-                    // Two Main Modes switcher in Mode Expert (preserves active track, playback & project state)
-                    if (experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = workspaceMode == com.example.core.models.AppWorkspaceMode.LISTEN_LIBRARY,
-                                    onClick = {
-                                        showAutopilot = false
-                                        activeModule = null
-                                        if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
-                                            currentTab = TopTab.LIBRARY
-                                        }
-                                    },
-                                    label = { Text(stringResource(R.string.mode_listen_library), maxLines = 1) },
-                                    modifier = Modifier.weight(1f).testTag("workspace_mode_a")
-                                )
-                                FilterChip(
-                                    selected = workspaceMode == com.example.core.models.AppWorkspaceMode.STUDIO_EDITING,
-                                    onClick = {
-                                        showAutopilot = false
-                                        activeModule = null
-                                        if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
-                                            currentTab = TopTab.MODULES
-                                        }
-                                    },
-                                    label = { Text(stringResource(R.string.mode_studio_editing), maxLines = 1) },
-                                    modifier = Modifier.weight(1f).testTag("workspace_mode_b")
-                                )
+                    // Single-row Interactive Top Gesture Bar (replaces stacked double chip header)
+                    InteractiveTopGestureBar(
+                        experienceTier = experienceTier,
+                        workspaceMode = workspaceMode,
+                        onSelectSimple = {
+                            showAutopilot = false
+                            activeModule = null
+                            viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
+                        },
+                        onSelectExpert = {
+                            viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
+                        },
+                        onSelectLibrary = {
+                            showAutopilot = false
+                            activeModule = null
+                            if (currentTab != TopTab.DASHBOARD && currentTab != TopTab.LIBRARY) {
+                                currentTab = TopTab.LIBRARY
                             }
-                        }
-                    }
+                        },
+                        onSelectStudio = {
+                            showAutopilot = false
+                            activeModule = null
+                            if (currentTab == TopTab.DASHBOARD || currentTab == TopTab.LIBRARY) {
+                                currentTab = TopTab.MODULES
+                            }
+                        },
+                        onSwipeDownAssistant = { showAutopilot = true }
+                    )
 
-                    ActiveJobOverlayBanner(
+                    ProgressPopup(
                         job = uiState.activeJob,
-                        onCancel = viewModel::cancelActiveJob
+                        thermal = uiState.thermalSnapshot,
+                        workflowSession = uiState.activeWorkflowSession,
+                        onPauseResume = viewModel::pauseOrResumeActiveJob,
+                        onCancel = viewModel::cancelActiveJob,
+                        onOpenModule = { mod ->
+                            showAutopilot = false
+                            if (mod == ModuleType.REPORTS) {
+                                activeModule = null
+                                currentTab = TopTab.REPORTS
+                            } else {
+                                activeModule = mod
+                            }
+                        },
+                        onOpenReports = {
+                            showAutopilot = false
+                            activeModule = null
+                            currentTab = TopTab.REPORTS
+                        }
                     )
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -364,7 +322,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
-                                    onUndoAiAction = viewModel::undoLastAiAction
+                                    onUndoAiAction = viewModel::undoLastAiAction,
+                                    forensicReport = uiState.latestForensicReport,
+                                    onRunForensic = { viewModel.runForensicAnalysis(activeTrack) },
+                                    onApplyPlatformTarget = viewModel::applyCustomPlatformTarget
                                 )
                                 ModuleType.CLEANING -> CleanScreen(
                                     track = activeTrack,
@@ -468,7 +429,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     playback = playback,
                                     onSeek = viewModel::seekPlayback,
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
-                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.COMPARE, activeTrack) }
+                                    onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.COMPARE, activeTrack) },
+                                    onApplyPlatformTarget = { label, lufs, tp ->
+                                        viewModel.applyCustomPlatformTarget(label, lufs, tp)
+                                        activeModule = ModuleType.MASTER
+                                    }
                                 )
                                 ModuleType.METADATA -> MetadataScreen(
                                     track = activeTrack,
@@ -544,7 +509,10 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onDeletePreset = viewModel::deletePreset,
                                     onImportUri = { uri -> viewModel.importPresetsFromUri(context, uri) },
                                     onExportUri = { uri -> viewModel.exportPresetsToUri(context, uri) },
-                                    onBack = { activeModule = null }
+                                    onBack = { activeModule = null },
+                                    onDuplicatePreset = viewModel::duplicatePreset,
+                                    onApplyCurated = viewModel::applyCuratedTemplate,
+                                    onCloneCurated = viewModel::cloneCuratedTemplateToCustom
                                 )
                                 ModuleType.BATCH -> BatchScreen(
                                     activeTrack = activeTrack,
@@ -869,6 +837,8 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenModelManager = { modelManagerInitialTab = 0; activeModule = ModuleType.MODEL_MANAGER },
                                     onOpenAiCenter = { creativeInitialTab = 4; activeModule = ModuleType.AI_CREATIVE },
                                     onOpenLlmCenter = { modelManagerInitialTab = 1; activeModule = ModuleType.MODEL_MANAGER },
+                                    onOpenPresets = { showAutopilot = false; activeModule = ModuleType.PRESETS },
+                                    availability = uiState.engineAvailability,
                                     onSelectExperienceTier = viewModel::setAppExperienceTier,
                                     onMessage = viewModel::showMessage
                                 )
@@ -984,6 +954,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     activeModule = null
                     currentTab = TopTab.SETTINGS
                     viewModel.refreshStorageUsage()
+                },
+                activeModule = activeModule,
+                onOpenReports = {
+                    showAutopilot = false
+                    activeModule = null
+                    currentTab = TopTab.REPORTS
                 }
             )
         }

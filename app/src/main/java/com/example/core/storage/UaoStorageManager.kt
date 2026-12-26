@@ -198,6 +198,45 @@ class UaoStorageManager(private val context: Context) {
         return reclaimed
     }
 
+    /**
+     * Purges orphaned temporary files strictly inside [tempDir] older than [maxAgeMs].
+     * Never touches MUSIC/, OUTPUT/, REFERENCES/, REPORTS/, PROJECTS/, or MODELS/.
+     */
+    fun cleanupStaleTempFiles(maxAgeMs: Long = 24L * 60L * 60L * 1000L): Int {
+        if (!tempDir.exists()) return 0
+        val now = System.currentTimeMillis()
+        var deleted = 0
+        tempDir.listFiles()?.forEach { file ->
+            if (file.isFile && (maxAgeMs <= 0L || (now - file.lastModified()) >= maxAgeMs)) {
+                if (file.delete()) deleted++
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Removes partial AI model downloads and interrupted SAF model import staging files.
+     */
+    fun cleanupAiTempArtifacts(maxAgeMs: Long = 0L): Int {
+        val now = System.currentTimeMillis()
+        var deleted = 0
+        listOf(tempDir, modelsDir).forEach { dir ->
+            if (!dir.exists()) return@forEach
+            dir.listFiles()?.forEach { file ->
+                val isAiTemp = file.isFile && (
+                    file.name.startsWith("uao_import_") ||
+                        file.name.endsWith(".download.part") ||
+                        file.name.endsWith(".download.json") ||
+                        (dir == modelsDir && file.name.endsWith(".part"))
+                    )
+                if (isAiTemp && (maxAgeMs <= 0L || (now - file.lastModified()) >= maxAgeMs)) {
+                    if (file.delete()) deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
     fun storageUsageBytes(): Map<String, Long> = mapOf(
         "MUSIC" to dirSize(musicDir),
         "OUTPUT" to dirSize(outputDir),

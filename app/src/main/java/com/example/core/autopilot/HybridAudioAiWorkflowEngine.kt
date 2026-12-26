@@ -8,6 +8,7 @@ import com.example.core.ai.AiCapability
 import com.example.core.ai.AiStructuredAnalysis
 import com.example.core.ai.LocalLlmRuntimeEngine
 import com.example.core.ai.V10AiRecommendedAction
+import com.example.core.ai.runCatchingCancellable
 import com.example.core.dsp.AudioAnalyzer
 import com.example.core.mastering.V10ChainNode
 import com.example.core.mastering.V10ModularDspChain
@@ -72,6 +73,7 @@ object HybridAudioAiWorkflowEngine {
             appendLine("LRA (Loudness Range): ${String.format("%.2f", analysis.loudnessRangeLu)} LU")
             appendLine("Target: $targetReleaseFormat")
             appendLine("Recommend high-pass filter cutoff, shelf EQ adjustments, compression threshold, and limiter ceiling.")
+            appendLine(LlmDspPlanParser.buildJsonInstructionSuffix())
         }
 
         // Step 3: Native UAO Smart Intelligence Plan + Optional LLM/External reasoning
@@ -81,15 +83,21 @@ object HybridAudioAiWorkflowEngine {
             goalPrompt = targetReleaseFormat
         )
         val adviceResult: Pair<String, String> = if (LocalLlmRuntimeEngine.isModelLoaded()) {
-            val localText = LocalLlmRuntimeEngine.generateText(prompt, maxTokens = 64)
-            Pair(localText, LocalLlmRuntimeEngine.activeModel.value?.spec?.name ?: "Local GGUF Model")
+            val localText = runCatchingCancellable {
+                LocalLlmRuntimeEngine.generateText(prompt, maxTokens = 160, context = context)
+            }.getOrNull()
+            if (!localText.isNullOrBlank()) {
+                Pair(localText, LocalLlmRuntimeEngine.activeModel.value?.spec?.name ?: "Local GGUF Model")
+            } else {
+                Pair(smartPlan.explanationSummary, "UAO Smart Intelligence (Hors ligne)")
+            }
         } else {
-            val fbRes = runCatching {
+            val fbRes = runCatchingCancellable {
                 com.example.core.ai.AIFallbackManager.executeWithFallback(
                     context = context,
                     taskKind = "hybrid_mastering",
                     capability = AiCapability.MASTERING_ADVICE,
-                    systemPrompt = "You are a professional audio mastering engineer. Provide concise technical recommendations based only on the provided numerical DSP measurements.",
+                    systemPrompt = "You are a professional audio mastering engineer. Provide concise technical recommendations based only on the provided numerical DSP measurements. Reply with JSON.",
                     userPrompt = prompt,
                     includesPrivateAudioOrFingerprint = false
                 )
@@ -103,38 +111,59 @@ object HybridAudioAiWorkflowEngine {
         val adviceText = adviceResult.first
         val modelName = adviceResult.second
 
-        // Extract deterministic/ML parameters from SmartIntelligenceOrchestrator plan + fallback bounds
+        // Deterministic fallback parameters from SmartIntelligenceOrchestrator plan
         val masterParamsFromPlan = smartPlan.actions
             .flatMap { it.parameters }
             .associateBy { it.key }
-        val targetLufs = masterParamsFromPlan["targetLufs"]?.value?.toDouble()
+        val fallbackTargetLufs = masterParamsFromPlan["targetLufs"]?.value?.toDouble()
             ?: if (targetReleaseFormat.contains("-14")) -14.0 else -16.0
-        val ceilingDb = masterParamsFromPlan["ceilingDbtp"]?.value?.toDouble() ?: -1.0
-        val hpCutoff = masterParamsFromPlan["highPassHz"]?.value?.toDouble()
+        val fallbackCeilingDb = masterParamsFromPlan["ceilingDbtp"]?.value?.toDouble() ?: -1.0
+        val fallbackHpCutoff = masterParamsFromPlan["highPassHz"]?.value?.toDouble()
             ?: if (analysis.lufsIntegrated > -12.0) 35.0 else 28.0
-        val lowShelf = masterParamsFromPlan["lowShelfDb"]?.value?.toDouble()
+        val fallbackLowShelf = masterParamsFromPlan["lowShelfDb"]?.value?.toDouble()
             ?: if (analysis.lufsIntegrated < -20.0) 1.0 else 0.0
-        val highShelf = masterParamsFromPlan["airShelfDb"]?.value?.toDouble() ?: 0.5
-        val compRatio = masterParamsFromPlan["compRatio"]?.value?.toDouble() ?: 2.0
-        val compThresh = masterParamsFromPlan["compThresholdDb"]?.value?.toDouble()
+        val fallbackHighShelf = masterParamsFromPlan["airShelfDb"]?.value?.toDouble() ?: 0.5
+        val fallbackCompRatio = masterParamsFromPlan["compRatio"]?.value?.toDouble() ?: 2.0
+        val fallbackCompThresh = masterParamsFromPlan["compThresholdDb"]?.value?.toDouble()
             ?: (analysis.lufsIntegrated - 4.0).coerceIn(-24.0, -12.0)
+
+        // Parse real structured JSON from LLM/provider when available, with strict anti-clipping bounds
+        val parsed = LlmDspPlanParser.parse(
+            rawText = adviceText,
+            fallbackTargetLufs = fallbackTargetLufs,
+            fallbackPeakCeilingDb = fallbackCeilingDb,
+            fallbackHighPassHz = fallbackHpCutoff,
+            fallbackLowShelfGainDb = fallbackLowShelf,
+            fallbackHighShelfGainDb = fallbackHighShelf,
+            fallbackCompressionRatio = fallbackCompRatio,
+            fallbackCompressionThresholdDb = fallbackCompThresh,
+            fallbackReasoning = smartPlan.explanationSummary
+        )
+        val modelBadge = if (parsed.source == LlmDspPlanParser.SOURCE_LLM_JSON) {
+            "$modelName · JSON DSP validé"
+        } else {
+            "$modelName · Fallback déterministe"
+        }
+        val warningSuffix = if (parsed.warnings.isNotEmpty()) {
+            "\n" + parsed.warnings.joinToString("\n") { "• $it" }
+        } else ""
 
         val structuredAnalysis = AiAudioActionBridge.buildDeterministicFallbackAnalysis(
             analysis = analysis,
             targetReleaseFormat = targetReleaseFormat,
-            providerLabel = modelName
+            providerLabel = modelBadge
         )
 
         val plan = HybridDspPlan(
-            targetLufs = targetLufs,
-            peakCeilingDb = ceilingDb,
-            highPassHz = hpCutoff,
-            lowShelfGainDb = lowShelf,
-            highShelfGainDb = highShelf,
-            compressionRatio = compRatio,
-            compressionThresholdDb = compThresh,
-            reasoningExplanation = adviceText,
-            modelUsed = modelName,
+            targetLufs = parsed.targetLufs,
+            peakCeilingDb = parsed.peakCeilingDb,
+            highPassHz = parsed.highPassHz,
+            lowShelfGainDb = parsed.lowShelfGainDb,
+            highShelfGainDb = parsed.highShelfGainDb,
+            compressionRatio = parsed.compressionRatio,
+            compressionThresholdDb = parsed.compressionThresholdDb,
+            reasoningExplanation = parsed.reasoning + warningSuffix,
+            modelUsed = modelBadge,
             structuredAnalysis = structuredAnalysis
         )
 
