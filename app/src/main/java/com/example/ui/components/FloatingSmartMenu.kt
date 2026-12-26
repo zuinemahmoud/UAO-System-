@@ -67,14 +67,16 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
     modifier: Modifier = Modifier,
     onOpenAiCenter: () -> Unit = {},
     onOpenLlmCenter: () -> Unit = {},
-    onOpenOptions: () -> Unit = {}
+    onOpenOptions: () -> Unit = {},
+    activeModule: ModuleType? = null,
+    onOpenReports: () -> Unit = { onOpenModule(ModuleType.REPORTS) }
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val hw = remember { HardwareAdaptationEngine.detect(context) }
 
     var expanded by remember { mutableStateOf(false) }
-    var menuTab by remember { mutableIntStateOf(0) } // 0 = Actif & Léa, 1 = Modules (26), 2 = Thèmes (14)
+    var menuTab by remember { mutableIntStateOf(3) } // 3 = IA (Command Center), 0 = Actif & Léa, 1 = Modules, 2 = Thèmes
     var moduleQuery by remember { mutableStateOf("") }
 
     // Drag offsets relative to bottom-end anchor (negative = up/left)
@@ -150,7 +152,7 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
                             }
                             Column {
                                 Text(
-                                    "Menu intelligent UAO",
+                                    "Centre IA & Menu UAO",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -169,22 +171,28 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
                         }
                     }
 
-                    // 3-tab selector inside floating menu
+                    // 4-tab selector inside unified AI Command Center & Floating Menu
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        FilterChip(
+                            selected = menuTab == 3,
+                            onClick = { menuTab = 3 },
+                            label = { Text("IA", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            modifier = Modifier.weight(0.75f).heightIn(min = 48.dp).testTag("floating_tab_ai")
+                        )
                         FilterChip(
                             selected = menuTab == 0,
                             onClick = { menuTab = 0 },
                             label = { Text("Actif & Léa", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("floating_tab_active")
+                            modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).testTag("floating_tab_active")
                         )
                         FilterChip(
                             selected = menuTab == 1,
                             onClick = { menuTab = 1 },
-                            label = { Text("Modules (${ModuleType.entries.size})", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                            modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).testTag("floating_tab_modules")
+                            label = { Text("Modules", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            modifier = Modifier.weight(0.95f).heightIn(min = 48.dp).testTag("floating_tab_modules")
                         )
                         FilterChip(
                             selected = menuTab == 2,
@@ -202,6 +210,21 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         when (menuTab) {
+                            3 -> {
+                                UnifiedAiCommandCenterTab(
+                                    activeModule = activeModule,
+                                    activeTrack = activeTrack,
+                                    latestAnalysis = latestAnalysis,
+                                    activeJob = activeJob,
+                                    onOpenModule = onOpenModule,
+                                    onOpenAutopilot = onOpenAutopilot,
+                                    onOpenReports = onOpenReports,
+                                    onOpenAiCenter = onOpenAiCenter,
+                                    onOpenLlmCenter = onOpenLlmCenter,
+                                    onSwitchToJobsTab = { menuTab = 0 },
+                                    onCollapseMenu = { expanded = false }
+                                )
+                            }
                             0 -> {
                                 // Active Job Status Card with direct jump to module
                                 if (activeJob.running) {

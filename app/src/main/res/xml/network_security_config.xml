@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    UAO System Network Security Policy:
+    - Blocks cleartext HTTP globally for all remote/external hosts.
+    - Permits cleartext HTTP strictly on local loopback addresses (127.0.0.1 / localhost)
+      so on-device servers such as PrivateLM, Ollama, or llama.cpp HTTP work on Android 9-15.
+    - includeSubdomains="false" prevents matching localhost.attacker.example.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.core.ai.AIFallbackManager
 import com.example.core.ai.AiCapability
 import com.example.core.ai.LocalLlmRuntimeEngine
+import com.example.core.ai.runCatchingCancellable
 import com.example.core.intelligence.SmartIntelligenceOrchestrator
 import com.example.core.models.*
 import java.util.Locale
@@ -229,7 +230,7 @@ object SimpleModeEngine {
         var aiText = buildDeterministicFrenchDiagnostic(analysis, selections, lufsDelta, tpMargin, activeClean, smartPlan.explanationSummary)
 
         if (LocalLlmRuntimeEngine.isModelLoaded()) {
-            val generated = runCatching {
+            val generated = runCatchingCancellable {
                 LocalLlmRuntimeEngine.generateText(metricsPrompt, maxTokens = 160)
             }.getOrNull()?.trim()
             if (!generated.isNullOrBlank()) {
@@ -237,7 +238,7 @@ object SimpleModeEngine {
                 aiLabel = "LLM Local · ${LocalLlmRuntimeEngine.activeModel.value?.spec?.name ?: "GGUF"}"
             }
         } else {
-            val fbRes = runCatching {
+            val fbRes = runCatchingCancellable {
                 AIFallbackManager.executeWithFallback(
                     context = context,
                     taskKind = "simple_mode_guidance",

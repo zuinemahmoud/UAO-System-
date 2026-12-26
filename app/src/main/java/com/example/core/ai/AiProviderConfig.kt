@@ -360,6 +360,7 @@ object FreeQuotaAiCatalog {
 
 data class AiGlobalConfig(
     val strictOfflineMode: Boolean = false,
+    val allowLanEndpoints: Boolean = false,
     val useLoadedLocalGgufFirst: Boolean = true,
     val globalSystemPrompt: String = "You are UAO Studio Engineer, a concise senior mastering & DSP assistant inside UAO System. Respond in the user's language strictly grounded in measured audio values.",
     val defaultTemperature: Float = 0.25f,
@@ -412,7 +413,7 @@ data class AiUsageSnapshot(
 )
 
 data class CloudConsentState(
-    val allowExternalAiTextMetrics: Boolean = true,
+    val allowExternalAiTextMetrics: Boolean = false,
     val allowAudioOrFingerprintUpload: Boolean = false,
     val allowAcoustIdLookup: Boolean = false,
     val allowMusicBrainzLookup: Boolean = false

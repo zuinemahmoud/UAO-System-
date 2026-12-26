@@ -471,7 +471,9 @@ object AutopilotOrchestrator {
                         val suffix = if (plan.isValidNoOpAudio) "autopilot_copy" else "autopilot"
                         val finalOut = storage.createUniqueOutputFile("${base}_${suffix}_${sr / 1000}k.${eParams.format.extension}")
                         val tempOut = newTemp("ap_exp", eParams.format.extension)
-                        val needsStaging = eParams.format != ExportFormat.WAV_16 && eParams.format != ExportFormat.WAV_24
+                        val needsStaging = eParams.format != ExportFormat.WAV_16 &&
+                            eParams.format != ExportFormat.WAV_24 &&
+                            eParams.format != ExportFormat.WAV_32F
                         val tempAacWav = if (needsStaging) newTemp("ap_enc_wav") else null
                         val tempVerifyDec = if (needsStaging) newTemp("ap_verify_dec") else null
 

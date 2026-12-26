@@ -50,10 +50,20 @@ fun HybridWorkflowDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
-    val localFallbackPlayer = remember(onPlayFile) { if (onPlayFile == null) AbAudioPlayer(context) else null }
+    val appSharedPlayer = remember(context) {
+        (context.applicationContext as? com.example.UaoApplication)?.audioPlayer
+    }
+    val ownsFallbackPlayer = onPlayFile == null && appSharedPlayer == null
+    val localFallbackPlayer = remember(onPlayFile, appSharedPlayer) {
+        if (onPlayFile == null) appSharedPlayer ?: AbAudioPlayer(context) else null
+    }
 
-    DisposableEffect(localFallbackPlayer) {
-        onDispose { localFallbackPlayer?.stop() }
+    DisposableEffect(localFallbackPlayer, ownsFallbackPlayer) {
+        onDispose {
+            if (ownsFallbackPlayer) {
+                localFallbackPlayer?.stop()
+            }
+        }
     }
 
     fun playAudio(file: File, label: String, slot: String, gainDb: Float = 0f) {

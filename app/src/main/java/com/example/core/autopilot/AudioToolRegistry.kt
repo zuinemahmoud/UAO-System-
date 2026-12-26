@@ -360,7 +360,7 @@ object AudioToolRegistry {
     fun isExportFormatAvailable(format: ExportFormat, availability: EngineAvailability = EngineAvailability()): Boolean {
         if (!format.supportedNatively) return false
         return when (format) {
-            ExportFormat.WAV_16, ExportFormat.WAV_24 -> availability.pureKotlinDsp
+            ExportFormat.WAV_16, ExportFormat.WAV_24, ExportFormat.WAV_32F -> availability.pureKotlinDsp
             ExportFormat.FLAC -> availability.pureKotlinDsp && availability.flacBundled
             ExportFormat.AAC_M4A -> availability.pureKotlinDsp && availability.androidMediaCodec
             ExportFormat.MP3 -> availability.pureKotlinDsp && availability.mp3Bundled

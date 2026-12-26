@@ -15,7 +15,9 @@ enum class TrackEditBadge(
     ENHANCED("Enhance", "Sublimé"),
     TAGGED("Tags", "Tags édités"),
     WATERMARKED("Mark", "Watermark"),
-    EXPORTED("Export", "Converti / Exporté")
+    EXPORTED("Export", "Converti / Exporté"),
+    FINGERPRINTED("FP", "Empreinte Chromaprint"),
+    VERIFIED("Vérifié", "Vérifié SHA-256 / Export")
 }
 
 data class TrackEditionInfo(
@@ -30,7 +32,8 @@ data class TrackEditionInfo(
     val inheritedTagsFromParent: Boolean,
     val lastEditSummary: String?,
     val lastEditTimestamp: Long?,
-    val editHistoryCount: Int
+    val editHistoryCount: Int,
+    val historyEntries: List<String> = emptyList()
 )
 
 /**
@@ -116,6 +119,22 @@ object TrackEditionInspector {
             }
         }
 
+        // Surface real fingerprint reports on either input or output files
+        val combinedReports = (outputReports + inputReports)
+            .distinctBy { it.id.takeIf { id -> id > 0L } ?: (it.timestamp + it.moduleId.hashCode()) }
+            .sortedByDescending { it.timestamp }
+        if (combinedReports.any { it.moduleId == ModuleType.FINGERPRINT.id }) {
+            badges += TrackEditBadge.FINGERPRINTED
+        }
+        val hasVerifiedOutput = outputReports.any { rep ->
+            val sumLower = rep.summary.lowercase(Locale.ROOT)
+            "sha" in sumLower || "vérif" in sumLower || "verif" in sumLower || "audit" in sumLower ||
+                rep.moduleId in setOf(ModuleType.MASTER.id, ModuleType.EXPORT.id, ModuleType.CLEANING.id, ModuleType.ENHANCE.id)
+        }
+        if (isOutput && track.sha256.isNotBlank() && hasVerifiedOutput) {
+            badges += TrackEditBadge.VERIFIED
+        }
+
         val effectiveArtist = track.artist.ifBlank { parent?.artist.orEmpty() }
         val effectiveAlbum = track.album.ifBlank { parent?.album.orEmpty() }
         val effectiveGenre = track.genre.ifBlank { parent?.genre.orEmpty() }
@@ -130,6 +149,14 @@ object TrackEditionInspector {
         val resolvedParentName = parent?.displayName
             ?: latestOutputReport?.inputName?.takeIf { it.isNotBlank() }
 
+        val historyEntries = combinedReports
+            .take(6)
+            .map { rep ->
+                val modLabel = rep.moduleTitle.ifBlank { rep.moduleId.uppercase(Locale.ROOT) }
+                val summary = rep.summary.ifBlank { "Opération réussie" }
+                "$modLabel · $summary"
+            }
+
         return TrackEditionInfo(
             isOutput = isOutput,
             isOriginal = !isOutput,
@@ -142,7 +169,8 @@ object TrackEditionInspector {
             inheritedTagsFromParent = inheritedFromParent,
             lastEditSummary = relevantReport?.summary?.takeIf { it.isNotBlank() },
             lastEditTimestamp = relevantReport?.timestamp,
-            editHistoryCount = outputReports.size + inputReports.size
+            editHistoryCount = combinedReports.size,
+            historyEntries = historyEntries
         )
     }
 }

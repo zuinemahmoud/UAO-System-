@@ -55,6 +55,14 @@ class UaoApplication : Application() {
                 storageManager.modelsDir,
                 storageManager.tempDir
             )
+            storageManager.cleanupStaleTempFiles()
+            storageManager.cleanupAiTempArtifacts(maxAgeMs = 6L * 60L * 60L * 1000L)
+            ModelOrchestrator.cleanupUnusedTempDownloads(storageManager.tempDir, maxAgeMs = 24L * 60L * 60L * 1000L)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.example.core.ai.LocalLlmRuntimeEngine.releaseMemoryOnTrim(this, level)
     }
 }

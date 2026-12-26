@@ -132,12 +132,6 @@ object AIFallbackManager {
         idempotencyKey: String? = null,
         invoker: AiProviderInvoker = defaultInvoker
     ): AiFallbackExecutionResult {
-        lookupCachedResult(idempotencyKey)?.let { cached ->
-            return cached.copy(
-                fallbackSummary = "Idempotent cache hit (no duplicate billing) — ${cached.fallbackSummary}"
-            )
-        }
-
         val route = AIRouter.routeOperation(
             context = context,
             taskKind = taskKind,
@@ -162,6 +156,29 @@ object AIFallbackManager {
                 attempts = emptyList(),
                 blockedByConsent = false,
                 fallbackSummary = route.reason
+            )
+        }
+
+        val globalCfg = AIProviderManager.getGlobalConfig(context)
+        val consent = AIProviderManager.getConsentState(context)
+        val scopedIdempotencyKey = idempotencyKey?.takeIf { it.isNotBlank() }?.let { raw ->
+            val scope = buildString {
+                append(if (globalCfg.strictOfflineMode) "off" else "on")
+                append('_')
+                append(if (globalCfg.allowLanEndpoints) "lan" else "nolan")
+                append('_')
+                append(if (consent.allowExternalAiTextMetrics) "txt" else "notxt")
+                append('_')
+                append(if (consent.allowAudioOrFingerprintUpload) "aud" else "noaud")
+                append('_')
+                append(route.candidateProviders.joinToString(",") { it.id })
+            }
+            "$raw|$scope"
+        }
+
+        lookupCachedResult(scopedIdempotencyKey)?.let { cached ->
+            return cached.copy(
+                fallbackSummary = "Idempotent cache hit (no duplicate billing) — ${cached.fallbackSummary}"
             )
         }
 
@@ -216,7 +233,7 @@ object AIFallbackManager {
                         attempts = attempts,
                         fallbackSummary = "Succeeded on ${provider.displayName} after ${attempts.size} attempt(s)."
                     )
-                    storeCachedResult(idempotencyKey, successResult)
+                    storeCachedResult(scopedIdempotencyKey, successResult)
                     return successResult
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

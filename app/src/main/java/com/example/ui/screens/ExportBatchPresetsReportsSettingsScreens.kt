@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -432,10 +433,15 @@ fun PresetsScreen(
     onDeletePreset: (Long) -> Unit,
     onImportUri: (android.net.Uri) -> Unit,
     onExportUri: (android.net.Uri) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onDuplicatePreset: (PresetEntity) -> Unit = {},
+    onApplyCurated: (CuratedPresetTemplate) -> Unit = {},
+    onCloneCurated: (CuratedPresetTemplate) -> Unit = {}
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("My Studio Master") }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedModuleFilter by remember { mutableStateOf<ModuleType?>(null) }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportUri(uri)
@@ -444,44 +450,193 @@ fun PresetsScreen(
         if (uri != null) onExportUri(uri)
     }
 
+    val normalizedQuery = searchQuery.trim().lowercase(Locale.ROOT)
+    val filteredPresets = remember(presets, normalizedQuery, selectedModuleFilter) {
+        presets.filter { p ->
+            val modOk = selectedModuleFilter == null || p.moduleId.equals(selectedModuleFilter!!.id, ignoreCase = true)
+            val txtOk = normalizedQuery.isEmpty() ||
+                p.name.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                p.description.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                p.moduleId.lowercase(Locale.ROOT).contains(normalizedQuery)
+            modOk && txtOk
+        }
+    }
+    val filteredCatalog = remember(normalizedQuery, selectedModuleFilter) {
+        UaoPresetCatalog.curatedTemplates.filter { t ->
+            val modOk = selectedModuleFilter == null || t.module == selectedModuleFilter
+            val txtOk = normalizedQuery.isEmpty() ||
+                t.name.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                t.description.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                t.category.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                t.module.id.lowercase(Locale.ROOT).contains(normalizedQuery)
+            modOk && txtOk
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "11 · Presets", subtitle = "PROFILES WITH JSON IMPORT & EXPORT", onBack = onBack)
+        StudioTopHeader(title = "11 · Presets", subtitle = "${presets.size} SAVED · ${UaoPresetCatalog.curatedTemplates.size} STUDIO TEMPLATES · JSON I/O", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = { showCreate = true }, modifier = Modifier.weight(1f).testTag("preset_save_current_button")) {
-                        Text("Save Master")
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth().testTag("presets_search_input"),
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Effacer la recherche")
+                            }
+                        }
+                    },
+                    placeholder = { Text("Filtrer les presets & modèles (LUFS, Voix, FLAC, 96 kHz…)…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+            item {
+                val filterItems = listOf(
+                    null to "Tout",
+                    ModuleType.MASTER to "Master",
+                    ModuleType.CLEANING to "Clean",
+                    ModuleType.ENHANCE to "Sublimer",
+                    ModuleType.EXPORT to "Export"
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(filterItems, key = { it.second }) { (mod, label) ->
+                        FilterChip(
+                            selected = selectedModuleFilter == mod,
+                            onClick = { selectedModuleFilter = mod },
+                            label = { Text(label) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("presets_filter_${label.lowercase(Locale.ROOT)}")
+                        )
                     }
-                    OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) {
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { showCreate = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("preset_save_current_button")
+                    ) {
+                        Text("Save Master", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { importer.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("preset_import_button")
+                    ) {
                         Text("Import")
                     }
-                    OutlinedButton(onClick = { exporter.launch("uao_presets.json") }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { exporter.launch("uao_presets.json") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("preset_export_button")
+                    ) {
                         Text("Export")
                     }
                 }
             }
-            items(presets, key = { it.id }) { p ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, style = MaterialTheme.typography.titleSmall)
-                            Text("${p.moduleId.uppercase()} · ${if (p.isBuiltIn) "Built-in" else "Custom"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            if (p.description.isNotBlank()) {
-                                Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item {
+                Text(
+                    "PRESETS ENREGISTRÉS (${filteredPresets.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (filteredPresets.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Aucun preset enregistré ne correspond au filtre actif.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            } else {
+                items(filteredPresets, key = { it.id }) { p ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(p.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${p.moduleId.uppercase(Locale.ROOT)} · ${if (p.isBuiltIn) "Built-in" else "Custom"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (p.description.isNotBlank()) {
+                                    Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            TextButton(
+                                onClick = { onApplyPreset(p) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Apply") }
+                            IconButton(onClick = { onDuplicatePreset(p) }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Dupliquer le preset")
+                            }
+                            if (!p.isBuiltIn) {
+                                IconButton(onClick = { onDeletePreset(p.id) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Supprimer le preset")
+                                }
                             }
                         }
-                        TextButton(onClick = { onApplyPreset(p) }) { Text("Apply") }
-                        if (!p.isBuiltIn) {
-                            IconButton(onClick = { onDeletePreset(p.id) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset")
+                    }
+                }
+            }
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "CATALOGUE UAO STUDIO (${filteredCatalog.size} MODÈLES)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            items(filteredCatalog, key = { it.id }) { tpl ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        .testTag("curated_preset_${tpl.id}")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tpl.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${tpl.module.id.uppercase(Locale.ROOT)} · ${tpl.category}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Text(tpl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onApplyCurated(tpl) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("Appliquer")
+                            }
+                            OutlinedButton(
+                                onClick = { onCloneCurated(tpl) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("+ Sauver en Custom")
                             }
                         }
                     }

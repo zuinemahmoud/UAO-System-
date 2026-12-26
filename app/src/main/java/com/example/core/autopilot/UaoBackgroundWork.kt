@@ -69,6 +69,8 @@ class AutopilotWorker(
             ?: return Result.failure(workDataOf(KEY_ERROR to "Track $trackId not found in library"))
 
         val thermal = DeviceThermalMonitor.refresh(applicationContext)
+        val hw = com.example.core.runtime.HardwareAdaptationEngine.assessDevice(applicationContext)
+        val adaptiveLowRam = hw.lowMemory || hw.totalRamMb <= 4608L || hw.availableRamMb < 1200L || thermal.shouldThrottle
         return try {
             val res = AutopilotOrchestrator.runTrackAutopilot(
                 repository = repo,
@@ -76,7 +78,7 @@ class AutopilotWorker(
                 prefs = prefs,
                 allTracks = allTracks,
                 availability = EngineAvailability(),
-                lowRamMode = true || thermal.shouldThrottle,
+                lowRamMode = adaptiveLowRam,
                 controlState = { if (isStopped) PauseControlState.CANCELED else PauseControlState.RUNNING },
                 onStepUpdate = { _, progress, stage ->
                     val pct = (progress * 100f).toInt().coerceIn(0, 100)
@@ -95,6 +97,8 @@ class AutopilotWorker(
                     KEY_REPORT_ID to res.reportId
                 )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Result.failure(workDataOf(KEY_ERROR to (t.message ?: "Autopilot worker failed")))
         }

@@ -261,8 +261,12 @@ class SettingsStore(private val context: Context) {
             it[Keys.COMPACT_UI_DENSITY] = compactUiDensity
             it[Keys.SHOW_TELEMETRY_BADGES] = showTelemetryBadges
             it[Keys.DEFAULT_EXPORT_FORMAT] = defaultExportFormat
-            it[Keys.DEFAULT_EXPORT_BIT_DEPTH] = if (defaultExportBitDepth == 16) 16 else 24
-            it[Keys.DEFAULT_EXPORT_SAMPLE_RATE] = defaultExportSampleRate.coerceIn(44100, 96000)
+            it[Keys.DEFAULT_EXPORT_BIT_DEPTH] = when (defaultExportBitDepth) {
+                16 -> 16
+                32 -> 32
+                else -> 24
+            }
+            it[Keys.DEFAULT_EXPORT_SAMPLE_RATE] = defaultExportSampleRate.coerceIn(16000, 384000)
             it[Keys.DEFAULT_DITHER_ENABLED] = defaultDitherEnabled
             it[Keys.DEFAULT_MONO_MAKER_HZ] = defaultMonoMakerHz.coerceIn(20f, 200f)
             it[Keys.DEFAULT_LOUDNESS_MATCH_AB] = defaultLoudnessMatchAb

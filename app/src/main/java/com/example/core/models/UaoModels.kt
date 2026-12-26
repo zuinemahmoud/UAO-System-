@@ -262,6 +262,7 @@ enum class ExportFormat(
 ) {
     WAV_16("WAV 16-bit PCM", "wav", true, true, "Lossless PCM (universal, source rate preserved)"),
     WAV_24("WAV 24-bit PCM", "wav", true, true, "Lossless studio PCM (source rate preserved)"),
+    WAV_32F("WAV 32-bit Float", "wav", true, true, "Lossless studio 32-bit IEEE float (source rate preserved)"),
     FLAC("FLAC (Lossless)", "flac", true, true, "Embedded RFC 9639 pure-Kotlin lossless encoder (16/24-bit)"),
     AAC_M4A("AAC (.m4a)", "m4a", true, false, "Android MediaCodec AAC-LC (lossy)"),
     MP3("MP3 (LAME)", "mp3", true, false, "Embedded Jump3r pure-Java MP3 encoder (96–320 kbps)"),

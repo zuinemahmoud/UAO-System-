@@ -3,6 +3,9 @@ package com.example.core.external
 import android.content.Context
 import com.example.core.ai.AIProviderManager
 import com.example.core.ai.MultiAiHttpClient
+import com.example.core.ai.NetworkPurpose
+import com.example.core.ai.PrivacyNetworkGuard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -305,14 +308,18 @@ object MusicBrainzClient : OpenMetadataConnector {
         minIntervalMs: Long,
         httpClient: OkHttpClient
     ): MusicBrainzQueryResult = withContext(Dispatchers.IO) {
-        val consent = AIProviderManager.getConsentState(context)
-        val allowed = explicitConsentOverride ?: consent.allowMusicBrainzLookup
-        if (!allowed) {
+        val policy = PrivacyNetworkGuard.evaluateRequest(
+            context = context,
+            targetUrl = url,
+            purpose = NetworkPurpose.MUSICBRAINZ_LOOKUP,
+            explicitConsentOverride = explicitConsentOverride
+        )
+        if (!policy.allowed) {
             return@withContext MusicBrainzQueryResult(
                 ok = false,
                 httpCode = 0,
                 blockedByConsent = true,
-                diagnosticMessage = "MusicBrainz lookup blocked: user consent required."
+                diagnosticMessage = policy.reason
             )
         }
 
@@ -333,9 +340,17 @@ object MusicBrainzClient : OpenMetadataConnector {
             .get()
             .build()
 
+        val client = PrivacyNetworkGuard.hardenClient(httpClient)
         try {
-            httpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                if (resp.code in 300..399) {
+                    return@withContext MusicBrainzQueryResult(
+                        ok = false,
+                        httpCode = resp.code,
+                        diagnosticMessage = "MusicBrainz HTTP redirect (${resp.code}) blocked by privacy guard."
+                    )
+                }
                 if (!resp.isSuccessful) {
                     val label = when (resp.code) {
                         429 -> "MusicBrainz rate limit / quota (HTTP 429)"
@@ -355,6 +370,8 @@ object MusicBrainzClient : OpenMetadataConnector {
                     diagnosticMessage = "OK"
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             MusicBrainzQueryResult(
                 ok = false,

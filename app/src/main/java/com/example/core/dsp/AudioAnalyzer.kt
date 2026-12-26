@@ -61,9 +61,9 @@ object AudioAnalyzer {
         val h2 = DoubleArray(ch)
         val h3 = DoubleArray(ch)
 
-        // K-weighting filters per channel
         val kw1 = Array(ch) { BiquadFilter.kWeightStage1(sr) }
         val kw2 = Array(ch) { BiquadFilter.kWeightStage2(sr) }
+        val chWeights = DoubleArray(ch) { c -> WindowedSincResampler.bs1770ChannelWeight(c, ch) }
 
         // 100 ms gating blocks for ITU-R BS.1770-4
         val blockFrames = (sr * 0.1).toInt().coerceAtLeast(160)
@@ -81,11 +81,12 @@ object AudioAnalyzer {
         val waveformPeaks = FloatArray(WAVEFORM_BINS)
         val framesPerBin = (totalFrames.toDouble() / WAVEFORM_BINS.toDouble()).coerceAtLeast(1.0)
 
-        // FFT spectrum accumulation (max ~48 evenly spaced frames for low RAM & fast CPU)
+        // FFT spectrum accumulation (adaptive coverage up to ~96 evenly spaced frames)
         val fftFrame = DoubleArray(FFT_SIZE)
         var fftFill = 0
         var fftFrameCount = 0
-        val fftStride = maxOf(1L, totalFrames / 40L)
+        val targetFftFrames = if (chunkFrames >= 2048) 96L else 48L
+        val fftStride = maxOf(1L, totalFrames / targetFftFrames)
         var nextFftFrame = 0L
         val bandPowerSums = DoubleArray(10)
         val bandCounts = IntArray(10)
@@ -144,9 +145,8 @@ object AudioAnalyzer {
                         }
                     }
 
-                    // ITU-R BS.1770-4 K-weighting
                     val kw = kw2[c].process(kw1[c].process(s))
-                    kWeightedFrameSq += kw * kw
+                    kWeightedFrameSq += chWeights[c] * kw * kw
                 }
 
                 if (ch >= 2) {
@@ -357,11 +357,28 @@ object AudioAnalyzer {
         }
         val shortTermMax = shortTermLufs.maxOrNull() ?: integrated
 
-        // Loudness Range (10th to 95th percentile of gated short-term blocks)
-        val lraCandidates = shortTermLufs.filter { it >= -70.0 }.sorted()
-        val lra = if (lraCandidates.size >= 4) {
-            val p10 = lraCandidates[(lraCandidates.size * 0.10).toInt().coerceIn(0, lraCandidates.lastIndex)]
-            val p95 = lraCandidates[(lraCandidates.size * 0.95).toInt().coerceIn(0, lraCandidates.lastIndex)]
+        // Loudness Range per EBU Tech 3342 (-70 LUFS abs gate + -20 LU relative gate)
+        val shortTermEnergies = if (blocks100ms.size >= 30) {
+            val list = ArrayList<Double>(blocks100ms.size - 29)
+            for (i in 0..blocks100ms.size - 30) {
+                var sum = 0.0
+                for (j in 0 until 30) sum += blocks100ms[i + j]
+                list.add(sum / 30.0)
+            }
+            list
+        } else {
+            momentaryEnergies
+        }
+        val lraAbsGated = shortTermEnergies.filter { toLufs(it) >= -70.0 }
+        val lraCandidates = if (lraAbsGated.isNotEmpty()) {
+            val relGateLufs = toLufs(lraAbsGated.average()) - 20.0
+            lraAbsGated.map { toLufs(it) }.filter { it >= relGateLufs }.sorted()
+        } else {
+            emptyList()
+        }
+        val lra = if (lraCandidates.size >= 2) {
+            val p10 = lraCandidates[((lraCandidates.size - 1) * 0.10).roundToInt().coerceIn(0, lraCandidates.lastIndex)]
+            val p95 = lraCandidates[((lraCandidates.size - 1) * 0.95).roundToInt().coerceIn(0, lraCandidates.lastIndex)]
             (p95 - p10).coerceAtLeast(0.0)
         } else {
             0.0

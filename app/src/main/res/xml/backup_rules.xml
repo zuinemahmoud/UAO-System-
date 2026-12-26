@@ -1,14 +1,15 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="file" path="UAO-DATA/REPORTS/" />
     <exclude domain="file" path="UAO-DATA/TEMP/" />
     <exclude domain="file" path="UAO-DATA/MUSIC/" />
     <exclude domain="file" path="UAO-DATA/OUTPUT/" />
     <exclude domain="file" path="UAO-DATA/REFERENCES/" />
+    <!-- Sensitive vault, AI provider configs, consent & audit preferences excluded from Auto Backup -->
+    <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+    <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
+    <exclude domain="sharedpref" path="uao_v7_ai_providers.xml" />
+    <exclude domain="sharedpref" path="uao_v7_cloud_consent.xml" />
+    <exclude domain="sharedpref" path="uao_v7_watermark_audit.xml" />
+    <exclude domain="sharedpref" path="uao_llm_center_config.xml" />
 </full-backup-content>

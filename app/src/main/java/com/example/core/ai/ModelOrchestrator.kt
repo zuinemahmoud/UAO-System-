@@ -428,18 +428,25 @@ object ModelOrchestrator {
         cancelFlag: AtomicBoolean,
         pauseFlag: AtomicBoolean = AtomicBoolean(false),
         allowHttpForLocalTests: Boolean = false,
-        freeSpaceMbOverride: Long? = null
+        freeSpaceMbOverride: Long? = null,
+        strictOfflineMode: Boolean = false
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         if (!ModelCatalog.isSpecSelectable(spec)) {
             val msg = "Runtime indisponible pour ce modèle (${spec.runtimeName})"
             updateState(spec.id) { it.copy(state = ModelInstallState.INCOMPATIBLE, message = msg) }
             return@withContext DownloadOutcome(false, error = msg)
         }
-        val schemeOk = spec.downloadUrl.startsWith("https://") ||
-            (allowHttpForLocalTests && (
-                spec.downloadUrl.startsWith("http://127.0.0.1") ||
-                    spec.downloadUrl.startsWith("http://localhost")
-                ))
+        val parsedUrl = PrivacyNetworkGuard.parseSafeHttpUrl(spec.downloadUrl)
+        val isLoopback = parsedUrl != null && PrivacyNetworkGuard.isStrictlyLoopbackHost(spec.downloadUrl)
+        if (strictOfflineMode && !isLoopback) {
+            val msg = "Mode hors ligne strict actif : téléchargement externe bloqué (${spec.name})"
+            updateState(spec.id) { it.copy(state = ModelInstallState.UNAVAILABLE, message = msg) }
+            return@withContext DownloadOutcome(false, error = msg)
+        }
+        val schemeOk = parsedUrl != null && (
+            parsedUrl.scheme.equals("https", ignoreCase = true) ||
+                (allowHttpForLocalTests && isLoopback)
+            )
         if (spec.downloadUrl.isBlank() || !schemeOk) {
             val msg = "Aucune URL HTTPS configurée pour ${spec.name}"
             updateState(spec.id) { it.copy(state = ModelInstallState.UNAVAILABLE, message = msg) }
@@ -570,6 +577,8 @@ object ModelOrchestrator {
                 )
             }
             DownloadOutcome(true, file = targetFile, sha256 = validation.actualSha256)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: InterruptedException) {
             if (tmpFile.exists()) tmpFile.delete()
             if (manifestFile.exists()) manifestFile.delete()

@@ -10,7 +10,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -208,9 +210,9 @@ fun AiCenterDialog(
                             )
                             IconButton(
                                 onClick = { statusMessage = null },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Close, contentDescription = "Effacer le message", modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -246,6 +248,14 @@ fun AiCenterDialog(
                                     testResultMap = testResultMap + (p.id to res)
                                     testingProviderId = null
                                     refreshState()
+                                }
+                            },
+                            onSelectRoutingSlot = { slotIndex ->
+                                selectedTab = 2
+                                statusMessage = when (slotIndex) {
+                                    1 -> "Sélectionnez le fournisseur principal (créneau 1)."
+                                    2 -> "Sélectionnez le fournisseur de secours 1 (créneau 2)."
+                                    else -> "Sélectionnez le fournisseur de secours 2 (créneau 3)."
                                 }
                             }
                         )
@@ -369,7 +379,8 @@ private fun ProvidersHubTab(
     onNewCustom: () -> Unit,
     onSetDefault: (AiProviderProfile) -> Unit,
     onToggleEnabled: (AiProviderProfile, Boolean) -> Unit,
-    onTestConnection: (AiProviderProfile) -> Unit
+    onTestConnection: (AiProviderProfile) -> Unit,
+    onSelectRoutingSlot: (Int) -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     Column(
@@ -393,7 +404,9 @@ private fun ProvidersHubTab(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -402,19 +415,22 @@ private fun ProvidersHubTab(
                     val b2 = providers.firstOrNull { it.id == routingChain.backup2Id }?.displayName ?: (routingChain.backup2Id ?: "Aucun")
 
                     AssistChip(
-                        onClick = {},
-                        label = { Text("1. $p1", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        onClick = { onSelectRoutingSlot(1) },
+                        label = { Text("1. $p1", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("routing_slot_1_chip")
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
-                        onClick = {},
-                        label = { Text("2. $b1", style = MaterialTheme.typography.labelSmall) }
+                        onClick = { onSelectRoutingSlot(2) },
+                        label = { Text("2. $b1", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("routing_slot_2_chip")
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
-                        onClick = {},
-                        label = { Text("3. $b2", style = MaterialTheme.typography.labelSmall) }
+                        onClick = { onSelectRoutingSlot(3) },
+                        label = { Text("3. $b2", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("routing_slot_3_chip")
                     )
                 }
             }

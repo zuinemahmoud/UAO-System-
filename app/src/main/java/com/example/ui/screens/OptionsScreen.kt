@@ -23,6 +23,7 @@ import com.example.core.ai.AIProviderManager
 import com.example.core.ai.LocalLlmRuntimeEngine
 import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.EngineAvailability
 import com.example.core.models.ExportFormat
 import com.example.core.models.LibraryDisplayStyle
 import com.example.core.models.PlayerPresentationMode
@@ -33,6 +34,8 @@ import com.example.data.db.WatchedFolderEntity
 import com.example.data.prefs.AppExperienceTier
 import com.example.data.prefs.UaoPreferences
 import com.example.data.prefs.UiExperienceMode
+import com.example.ui.theme.NominalGreen
+import com.example.ui.theme.PeakAmber
 import com.example.ui.theme.UaoThemeId
 import java.util.Locale
 
@@ -88,6 +91,8 @@ fun OptionsScreen(
     onOpenModelManager: () -> Unit = {},
     onOpenAiCenter: () -> Unit = {},
     onOpenLlmCenter: () -> Unit = {},
+    onOpenPresets: () -> Unit = {},
+    availability: EngineAvailability = EngineAvailability(),
     onSelectExperienceTier: (AppExperienceTier) -> Unit = {},
     onMessage: (String) -> Unit = {},
     onNavigateBack: (() -> Unit)? = null
@@ -263,7 +268,7 @@ fun OptionsScreen(
             }
 
             // 2. AI Center, PrivateLM, Custom Endpoints & LLM Center
-            if (matches("ia llm privatelms privatelm api endpoint auto discovery gguf tflite offline hors ligne modeles intelligence")) {
+            if (matches("ia llm privatelms privatelm api endpoint lan reseau local auto discovery gguf tflite offline hors ligne modeles intelligence")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_smart_intelligence_center")) {
                         Column(
@@ -307,6 +312,16 @@ fun OptionsScreen(
                                     aiGlobalCfg = updated
                                 },
                                 testTag = "options_switch_strict_offline"
+                            )
+                            OptionsSwitchRow(
+                                label = "Autoriser les endpoints LAN locaux (192.168.x / 10.x)",
+                                checked = aiGlobalCfg.allowLanEndpoints,
+                                onCheckedChange = { checked ->
+                                    val updated = aiGlobalCfg.copy(allowLanEndpoints = checked)
+                                    AIProviderManager.setGlobalConfig(context, updated)
+                                    aiGlobalCfg = updated
+                                },
+                                testTag = "options_switch_allow_lan"
                             )
                             OptionsSwitchRow(
                                 label = "Prioriser le modèle GGUF local avant l'API",
@@ -353,7 +368,7 @@ fun OptionsScreen(
             }
 
             // 3. Audio, Mastering & Default Export
-            if (matches("audio lufs mastering ceiling true peak mono maker export wav flac mp3 aac opus dither sample rate bit depth")) {
+            if (matches("audio lufs mastering ceiling true peak mono maker export wav flac mp3 aac opus dither sample rate bit depth 32 float 192 384 preset presets")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_audio_mastering_card")) {
                         Column(
@@ -402,22 +417,32 @@ fun OptionsScreen(
                                 }
                             }
                             Text("Sample Rate & Bit Depth par défaut :", style = MaterialTheme.typography.labelMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(44100, 48000, 96000).forEach { sr ->
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(listOf(44100, 48000, 88200, 96000, 192000, 384000), key = { it }) { sr ->
+                                    val srLabel = when (sr) {
+                                        44100 -> "44.1 kHz"
+                                        88200 -> "88.2 kHz"
+                                        else -> "${sr / 1000} kHz"
+                                    }
                                     FilterChip(
                                         selected = defaultExportSampleRate == sr,
                                         onClick = { defaultExportSampleRate = sr },
-                                        label = { Text("${sr / 1000.0} kHz", style = MaterialTheme.typography.labelSmall) },
+                                        label = { Text(srLabel, style = MaterialTheme.typography.labelSmall) },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(16, 24).forEach { bits ->
+                                listOf(16, 24, 32).forEach { bits ->
                                     FilterChip(
                                         selected = defaultExportBitDepth == bits,
                                         onClick = { defaultExportBitDepth = bits },
-                                        label = { Text("$bits-bit PCM", style = MaterialTheme.typography.labelSmall) },
+                                        label = {
+                                            Text(
+                                                if (bits == 32) "32-bit Float" else "$bits-bit PCM",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
@@ -428,6 +453,14 @@ fun OptionsScreen(
                                 onCheckedChange = { defaultDitherEnabled = it },
                                 testTag = "options_switch_dither"
                             )
+                            FilledTonalButton(
+                                onClick = onOpenPresets,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("options_open_presets")
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Catalogue Presets Studio (10 modèles + Import/Export)")
+                            }
                         }
                     }
                 }
@@ -612,6 +645,65 @@ fun OptionsScreen(
                 }
             }
 
+            // 6. Engines, Keystore Vault & Privacy Audit
+            if (matches("moteurs engine ffmpeg chromaprint fpcalc audiowmark confidentialite privacy audit reseau vault cles keystore")) {
+                item {
+                    var showVault by remember { mutableStateOf(false) }
+                    Card(modifier = Modifier.fillMaxWidth().testTag("options_engines_privacy_card")) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Moteurs Audio, Coffre Keystore & Confidentialité",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OptionsEngineRow("DSP Streaming Pure-Kotlin", availability.pureKotlinDsp)
+                            OptionsEngineRow("Android MediaCodec (Decode / AAC)", availability.androidMediaCodec)
+                            OptionsEngineRow("RIFF LIST/INFO Metadata Writer", availability.riffMetadataWriter)
+                            OptionsEngineRow("UAO Smart Intelligence (Hors ligne)", availability.smartIntelligenceNative)
+                            OptionsEngineRow("FFmpeg / FFprobe CLI natif", availability.ffmpegBundled)
+                            OptionsEngineRow("Chromaprint / fpcalc CLI", availability.fpcalcBundled)
+                            OptionsEngineRow("audiowmark CLI", availability.audiowmarkBundled)
+                            OptionsEngineRow("Runtime Python desktop", availability.pythonRuntimeBundled)
+                            OutlinedButton(
+                                onClick = { showVault = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("options_open_vault_button")
+                            ) {
+                                Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Coffre-fort Clés IA & Empreintes (Keystore)")
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "CONFIDENTIALITÉ & AUDIT LOCAL-FIRST",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        "• DSP, analyse, empreintes et watermark s'exécutent 100% sur l'appareil.\n" +
+                                            "• Les originaux dans UAO-DATA/MUSIC/ ne sont jamais écrasés.\n" +
+                                            "• Aucun endpoint LAN ou cloud n'est contacté sans opt-in explicite.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showVault) {
+                        AiStudioVaultDialog(onDismiss = { showVault = false })
+                    }
+                }
+            }
+
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -662,6 +754,23 @@ fun OptionsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OptionsEngineRow(name: String, available: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            if (available) "INTÉGRÉ" else "OPTIONNEL / ABSENT",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (available) NominalGreen else PeakAmber
+        )
     }
 }
 

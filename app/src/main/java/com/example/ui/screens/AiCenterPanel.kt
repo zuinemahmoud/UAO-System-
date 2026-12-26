@@ -214,7 +214,7 @@ fun AiCenterPanel(
                             onClick = {
                                 scanningPrivateLm = true
                                 scope.launch {
-                                    val report = MultiAiHttpClient.probePrivateLmPorts()
+                                    val report = MultiAiHttpClient.probePrivateLmPorts(context = context)
                                     privateLmReport = report
                                     scanningPrivateLm = false
                                     if (report.activePorts.isNotEmpty()) {
@@ -494,7 +494,8 @@ fun AiCenterPanel(
                                 scope.launch {
                                     val res = MultiAiHttpClient.discoverModels(
                                         endpointUrl = customEndpoint,
-                                        apiKey = customApiKey
+                                        apiKey = customApiKey,
+                                        context = context
                                     )
                                     discoveringModels = false
                                     discoveredModels = res.models
@@ -884,7 +885,11 @@ fun AiCenterPanel(
                                 onClick = {
                                     scope.launch {
                                         val apiKey = AIProviderManager.readApiKey(context, provider).orEmpty()
-                                        val res = MultiAiHttpClient.discoverModels(provider.endpointUrl, apiKey)
+                                        val res = MultiAiHttpClient.discoverModels(
+                                            endpointUrl = provider.endpointUrl,
+                                            apiKey = apiKey,
+                                            context = context
+                                        )
                                         if (res.ok && res.models.isNotEmpty()) {
                                             val firstModel = res.models.first()
                                             AIProviderManager.saveProvider(context, provider.copy(modelName = firstModel))
