@@ -837,6 +837,9 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        if (!src.exists() || !src.isFile) {
+            throw java.io.FileNotFoundException("Fichier audio introuvable : ${src.name}")
+        }
         val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val useExportExt = if (config.enableExport && exportParams.format.supportedNatively) exportParams.format.extension else "wav"
@@ -919,7 +922,14 @@ class UaoRepository(
                     executedStages.add("Export (${exportParams.format.label})")
                     out
                 } else {
-                    currentWav
+                    if (currentWav.canonicalPath == src.canonicalPath) {
+                        val copyTemp = newTemp("pipe_passthrough")
+                        currentWav.copyTo(copyTemp, overwrite = true)
+                        executedStages.add("Copie bit-perfect")
+                        copyTemp
+                    } else {
+                        currentWav
+                    }
                 }
 
                 PathSecurity.atomicCommit(finalTemp, targetFile, storage.dataRoot)

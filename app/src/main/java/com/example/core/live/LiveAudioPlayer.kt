@@ -173,6 +173,7 @@ object LiveAudioPlayer {
         seekRequestMs.set(-1L)
 
         playJob = scope.launch {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             var track: AudioTrack? = null
             try {
                 val header = WavCodec.readHeader(wavFile)
@@ -185,7 +186,7 @@ object LiveAudioPlayer {
                     AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4096)
-                val actualBufBytes = minBufBytes * 2
+                val actualBufBytes = (minBufBytes * 4).coerceAtMost(196_608)
                 val actualBufFrames = actualBufBytes / (chOut * 2)
                 val chunkFrames = min(1024, max(256, minBufBytes / (chOut * 2)))
                 val estLatMs = (actualBufFrames.toDouble() / sr.toDouble()) * 1000.0
@@ -215,6 +216,8 @@ object LiveAudioPlayer {
                 var framePos = 0L
                 var writeErrors = 0
                 var lastUiPushNs = 0L
+                var fadeInRemaining = 192 // ~4ms anti-click fade-in ramp
+                val fadeInTotal = 192
 
                 RandomAccessFile(wavFile, "r").use { raf ->
                     while (isActive && sessionCounter.get() == mySession && framePos < header.totalFrames) {
@@ -222,9 +225,11 @@ object LiveAudioPlayer {
                         if (seekReq >= 0L) {
                             framePos = ((seekReq * sr.toLong()) / 1000L).coerceIn(0L, max(0L, header.totalFrames - 1L))
                             dspChain.reset()
+                            fadeInRemaining = fadeInTotal
                         }
                         if (paused.get()) {
-                            delay(50)
+                            fadeInRemaining = fadeInTotal
+                            delay(40)
                             continue
                         }
                         val got = AudioEditorEngine.decodeFrameChunk(raf, header, framePos, chunkFrames, rawBuf, doubleBuf)
@@ -243,12 +248,22 @@ object LiveAudioPlayer {
                         dspChain.processInterleaved(floatStereo, got, channels = 2, publishTelemetry = shouldEmitUi)
 
                         val sampleCount = got * 2
-                        for (i in 0 until sampleCount) {
-                            val s = floatStereo[i].coerceIn(-1f, 1f)
-                            pcmOut[i] = (if (s < 0f) s * 32768f else s * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                        for (f in 0 until got) {
+                            val ramp = if (fadeInRemaining > 0) {
+                                val r = (fadeInTotal - fadeInRemaining + 1).toFloat() / fadeInTotal.toFloat()
+                                fadeInRemaining--
+                                r
+                            } else 1f
+                            val sl = (floatStereo[f * 2] * ramp).coerceIn(-1f, 1f)
+                            val srVal = (floatStereo[f * 2 + 1] * ramp).coerceIn(-1f, 1f)
+                            pcmOut[f * 2] = (if (sl < 0f) sl * 32768f else sl * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                            pcmOut[f * 2 + 1] = (if (srVal < 0f) srVal * 32768f else srVal * 32767f).toInt().coerceIn(-32768, 32767).toShort()
                         }
                         val written = track.write(pcmOut, 0, sampleCount)
-                        if (written < 0) writeErrors++
+                        if (written < 0) {
+                            writeErrors++
+                            if (writeErrors >= 10) break
+                        }
                         framePos += got
 
                         if (shouldEmitUi && sessionCounter.get() == mySession) {
@@ -293,6 +308,7 @@ object LiveAudioPlayer {
         seekRequestMs.set(-1L)
 
         playJob = scope.launch {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
             var track: AudioTrack? = null
@@ -325,7 +341,7 @@ object LiveAudioPlayer {
                     val safeSr = sampleRate.coerceIn(8000, 96000)
                     dspChain.setSampleRate(safeSr)
                     val minBuf = AudioTrack.getMinBufferSize(safeSr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(4096)
-                    val bufBytes = minBuf * 2
+                    val bufBytes = (minBuf * 4).coerceAtMost(196_608)
                     val bufFrames = bufBytes / 4
                     val estLat = (bufFrames.toDouble() / safeSr.toDouble()) * 1000.0
                     val tr = createStereoTrack(safeSr, bufBytes)
@@ -353,6 +369,9 @@ object LiveAudioPlayer {
                 var pcmScratch = ShortArray(4096)
                 var writeErrors = 0
                 var lastUiPushNs = 0L
+                var stalledIterations = 0
+                var fadeInRemaining = 192
+                val fadeInTotal = 192
 
                 while (isActive && sessionCounter.get() == mySession && !outputDone) {
                     val seekReq = seekRequestMs.getAndSet(-1L)
@@ -361,14 +380,19 @@ object LiveAudioPlayer {
                         codec.flush()
                         dspChain.reset()
                         inputDone = false
+                        stalledIterations = 0
+                        fadeInRemaining = fadeInTotal
                     }
                     if (paused.get()) {
-                        delay(50)
+                        fadeInRemaining = fadeInTotal
+                        delay(40)
                         continue
                     }
+                    var progressed = false
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(8_000)
                         if (inIdx >= 0) {
+                            progressed = true
                             val inBuf = codec.getInputBuffer(inIdx)
                             if (inBuf != null) {
                                 val size = extractor.readSampleData(inBuf, 0)
@@ -379,6 +403,8 @@ object LiveAudioPlayer {
                                     codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
                                     extractor.advance()
                                 }
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                             }
                         }
                     }
@@ -386,6 +412,7 @@ object LiveAudioPlayer {
                     val outIdx = codec.dequeueOutputBuffer(info, 8_000)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
                             val outFmt = codec.outputFormat
                             val newSr = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                             srcCh = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
@@ -393,9 +420,11 @@ object LiveAudioPlayer {
                                 sr = newSr
                                 runCatching { track?.pause(); track?.flush(); track?.release() }
                                 track = initAudioTrackFor(sr)
+                                fadeInRemaining = fadeInTotal
                             }
                         }
                         outIdx >= 0 -> {
+                            progressed = true
                             if (info.size > 0) {
                                 val outBuf = codec.getOutputBuffer(outIdx)
                                 if (outBuf != null) {
@@ -422,13 +451,24 @@ object LiveAudioPlayer {
                                         val nowNs = System.nanoTime()
                                         val emitUi = (nowNs - lastUiPushNs) >= 40_000_000L
                                         dspChain.processInterleaved(floatScratch, frames, channels = 2, publishTelemetry = emitUi)
-                                        for (i in 0 until stereoSamples) {
-                                            val clamped = floatScratch[i].coerceIn(-1f, 1f)
-                                            pcmScratch[i] = (if (clamped < 0f) clamped * 32768f else clamped * 32767f)
+                                        for (f in 0 until frames) {
+                                            val ramp = if (fadeInRemaining > 0) {
+                                                val r = (fadeInTotal - fadeInRemaining + 1).toFloat() / fadeInTotal.toFloat()
+                                                fadeInRemaining--
+                                                r
+                                            } else 1f
+                                            val sl = (floatScratch[f * 2] * ramp).coerceIn(-1f, 1f)
+                                            val srVal = (floatScratch[f * 2 + 1] * ramp).coerceIn(-1f, 1f)
+                                            pcmScratch[f * 2] = (if (sl < 0f) sl * 32768f else sl * 32767f)
+                                                .toInt().coerceIn(-32768, 32767).toShort()
+                                            pcmScratch[f * 2 + 1] = (if (srVal < 0f) srVal * 32768f else srVal * 32767f)
                                                 .toInt().coerceIn(-32768, 32767).toShort()
                                         }
                                         val written = track?.write(pcmScratch, 0, stereoSamples) ?: -1
-                                        if (written < 0) writeErrors++
+                                        if (written < 0) {
+                                            writeErrors++
+                                            if (writeErrors >= 10) outputDone = true
+                                        }
                                         if (emitUi && sessionCounter.get() == mySession) {
                                             lastUiPushNs = nowNs
                                             publishExternalTelemetry(dspChain.latestTelemetry)
@@ -444,6 +484,14 @@ object LiveAudioPlayer {
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                        }
+                    }
+                    if (progressed) {
+                        stalledIterations = 0
+                    } else {
+                        stalledIterations++
+                        if (stalledIterations > 400) {
+                            throw IllegalStateException("Décodeur audio bloqué — arrêt sécurisé.")
                         }
                     }
                 }
@@ -476,13 +524,17 @@ object LiveAudioPlayer {
         seekRequestMs.set(-1L)
 
         playJob = scope.launch {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             var track: AudioTrack? = null
             try {
+                if (file.length() > 32L * 1024L * 1024L) {
+                    throw IllegalStateException("Fichier Opus trop volumineux pour le mode LIVE direct (> 32 Mo)")
+                }
                 val info = OggOpusEncoder.probeOggOpus(file) ?: throw IllegalStateException("Invalid OggOpus stream")
                 val sr = 48000
                 dspChain.setSampleRate(sr)
                 val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(4096)
-                val bufBytes = minBuf * 2
+                val bufBytes = (minBuf * 4).coerceAtMost(196_608)
                 val bufFrames = bufBytes / 4
                 track = createStereoTrack(sr, bufBytes)
                 activeTrack = track

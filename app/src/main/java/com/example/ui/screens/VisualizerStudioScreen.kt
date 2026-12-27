@@ -16,12 +16,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.dsp.AudioEditorEngine
 import com.example.core.live.LiveAudioPlayer
 import com.example.core.live.LiveFftAnalyzer
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.Dispatchers
@@ -39,13 +45,18 @@ import java.io.File
 @Composable
 fun VisualizerStudioScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     onBack: () -> Unit,
-    onChangeTrack: () -> Unit
+    onChangeTrack: () -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {}
 ) {
     val telemetrySeq by LiveAudioPlayer.telemetrySequence.collectAsState()
     val telemetry = LiveAudioPlayer.dspChain.latestTelemetry
     var lightMode by remember { mutableStateOf(true) }
     var filePeaks by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
 
     val fftAnalyzer = remember { LiveFftAnalyzer(fftSize = 1024, bandCount = 24) }
     val fftWindow = remember { FloatArray(1024) }
@@ -94,12 +105,28 @@ fun VisualizerStudioScreen(
             item { ActiveTrackBanner(track, onChangeTrack) }
 
             item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Interprétation Télémétrie",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        autoSuggestion = ContextualAutoEngine.suggestForVisualizer(
+                            track = track,
+                            peakL = telemetry.peakL,
+                            peakR = telemetry.peakR,
+                            correlation = telemetry.correlation,
+                            analysis = analysis
+                        )
+                    }
+                )
+            }
+
+            item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Rendu léger / économe (économie batterie & RAM)", style = MaterialTheme.typography.bodySmall)
+                    Text("Rendu léger / économe (économie batterie & RAM)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(
                         checked = lightMode,
                         onCheckedChange = { lightMode = it },
@@ -231,6 +258,20 @@ fun VisualizerStudioScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.VISUALIZER_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Interpréter le spectre FFT et la phase",
+                        "Pourquoi la corrélation stéréo baisse ?",
+                        "Vérifier la compatibilité mono"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

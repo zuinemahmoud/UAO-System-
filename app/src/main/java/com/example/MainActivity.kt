@@ -5,26 +5,34 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.models.MiniPlayerStyle
 import com.example.core.models.ModuleType
 import com.example.core.models.PlayerPresentationMode
+import com.example.core.playback.FloatingOverlayService
 import com.example.ui.UaoViewModel
 import com.example.ui.components.ActiveJobOverlayBanner
 import com.example.ui.components.FloatingSmartMenu
-import com.example.ui.components.FloatingSmartPlayer
 import com.example.ui.components.ProcessingPlanDialog
+import com.example.ui.components.SmartFloatingPlayerButton
+import com.example.ui.components.UaoFullscreenPlayer
 import com.example.ui.components.UaoUnifiedPlayer
 import com.example.ui.screens.*
 import com.example.ui.theme.UaoSystemTheme
@@ -49,12 +57,16 @@ class MainActivity : ComponentActivity() {
             )
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val expMode = com.example.data.prefs.UiExperienceMode.fromId(prefs.uiExperienceMode)
+            val activeTheme = com.example.ui.theme.UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
             UaoSystemTheme(
                 darkTheme = prefs.darkTheme,
-                themeId = com.example.ui.theme.UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
+                themeId = activeTheme
             ) {
                 androidx.compose.runtime.CompositionLocalProvider(
-                    com.example.ui.theme.LocalExperienceMode provides expMode
+                    com.example.ui.theme.LocalExperienceMode provides expMode,
+                    com.example.ui.components.LocalAnimatedIconsEnabled provides prefs.animatedIconsEnabled,
+                    com.example.ui.components.LocalVariedIconColors provides prefs.variedIconColors,
+                    com.example.ui.components.LocalActiveThemeId provides activeTheme
                 ) {
                     UaoSystemApp(viewModel = viewModel, darkTheme = prefs.darkTheme)
                 }
@@ -76,15 +88,32 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
     val artistProfiles by viewModel.artistProfiles.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val unifiedPlayerState by viewModel.unifiedPlayerState.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(TopTab.DASHBOARD) }
     var activeModule by remember { mutableStateOf<ModuleType?>(null) }
     var creativeInitialTab by remember { mutableIntStateOf(3) }
     var modelManagerInitialTab by remember { mutableIntStateOf(0) }
     var showAutopilot by remember { mutableStateOf(false) }
-    var floatingPlayerVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(prefs.floatingPlayerDefaultVisible) {
-        floatingPlayerVisible = prefs.floatingPlayerDefaultVisible
+    var showFullscreenPlayer by remember { mutableStateOf(false) }
+    var miniPlayerHidden by remember { mutableStateOf(false) }
+    var showQuickAccessPopup by remember { mutableStateOf(false) }
+    var showAiLauncherPopup by remember { mutableStateOf(false) }
+    var showSmartPopup by remember { mutableStateOf(false) }
+
+    // Keep optional system overlay service synced strictly with explicit opt-in preference and OS permission
+    LaunchedEffect(prefs.floatingOverlayEnabled) {
+        if (prefs.floatingOverlayEnabled && FloatingOverlayService.canDrawOverlays(context)) {
+            FloatingOverlayService.start(context)
+        } else {
+            FloatingOverlayService.stop(context)
+        }
+    }
+    // Automatically un-hide when user actively starts a new track
+    LaunchedEffect(unifiedPlayerState.activeTrack?.id, unifiedPlayerState.isPlaying) {
+        if (unifiedPlayerState.isPlaying && miniPlayerHidden) {
+            miniPlayerHidden = false
+        }
     }
     val activeThemeId = UaoThemeId.fromId(prefs.themeId, prefs.darkTheme)
     val experienceTier = com.example.data.prefs.AppExperienceTier.fromId(prefs.appExperienceTier)
@@ -104,12 +133,28 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
         }
     }
 
-    // Back handling for Autopilot & secondary module screens
-    BackHandler(enabled = showAutopilot || activeModule != null) {
-        if (showAutopilot) showAutopilot = false else activeModule = null
+    // Back handling for fullscreen player, Autopilot & secondary module screens
+    BackHandler(enabled = showFullscreenPlayer || showAutopilot || activeModule != null) {
+        when {
+            showFullscreenPlayer -> showFullscreenPlayer = false
+            showAutopilot -> showAutopilot = false
+            else -> activeModule = null
+        }
     }
 
-    val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+    val activeTrack = unifiedPlayerState.activeTrack
+        ?: tracks.firstOrNull { it.id == uiState.selectedTrackId }
+        ?: tracks.firstOrNull()
+    val effectiveMiniStyle = MiniPlayerStyle.fromId(prefs.miniPlayerStyle)
+    val inStudioScreen = showAutopilot || activeModule != null || currentTab == TopTab.MODULES
+    val showSmartFloatingButton = !showFullscreenPlayer &&
+        !miniPlayerHidden &&
+        unifiedPlayerState.hasActiveTrack &&
+        (effectiveMiniStyle == MiniPlayerStyle.BUTTON ||
+            (effectiveMiniStyle == MiniPlayerStyle.AUTO && inStudioScreen))
+    val showMiniBar = !showFullscreenPlayer &&
+        !miniPlayerHidden &&
+        !showSmartFloatingButton
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -170,7 +215,7 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Top Experience Tier Switcher: Mode Simple (guidé IA) vs Mode Expert (studio complet)
+                    // Top Experience Tier Switcher (icon-only): Mode Simple (IA) vs Mode Expert (Studio)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 2.dp,
@@ -180,38 +225,106 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilterChip(
-                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE,
-                                onClick = {
-                                    showAutopilot = false
-                                    activeModule = null
-                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Mode Simple · IA", maxLines = 1) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("experience_tier_simple")
-                            )
-                            FilterChip(
-                                selected = experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT,
-                                onClick = {
-                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("Mode Expert · Studio", maxLines = 1) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("experience_tier_expert")
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val simpleSelected = experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE
+                                    FilledIconToggleButton(
+                                        checked = simpleSelected,
+                                        onCheckedChange = {
+                                            showAutopilot = false
+                                            activeModule = null
+                                            viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
+                                        },
+                                        colors = IconButtonDefaults.filledIconToggleButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .semantics { stateDescription = if (simpleSelected) "Sélectionné" else "Non sélectionné" }
+                                            .testTag("experience_tier_simple")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "Mode Simple · IA",
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    val expertSelected = experienceTier == com.example.data.prefs.AppExperienceTier.EXPERT
+                                    FilledIconToggleButton(
+                                        checked = expertSelected,
+                                        onCheckedChange = {
+                                            viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
+                                        },
+                                        colors = IconButtonDefaults.filledIconToggleButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .semantics { stateDescription = if (expertSelected) "Sélectionné" else "Non sélectionné" }
+                                            .testTag("experience_tier_expert")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Tune,
+                                            contentDescription = "Mode Expert · Studio",
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { showSmartPopup = true },
+                                    modifier = Modifier.size(48.dp).testTag("top_smart_popup_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoFixHigh,
+                                        contentDescription = "Popup intelligent et confort audio",
+                                        tint = if (playback.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showQuickAccessPopup = true },
+                                    modifier = Modifier.size(48.dp).testTag("top_quick_access_button")
+                                ) {
+                                    com.example.ui.components.AnimatedBoltIcon(
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        size = 20.dp,
+                                        contentDescription = "Accès rapide et thèmes"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showAiLauncherPopup = true },
+                                    modifier = Modifier.size(48.dp).testTag("top_ai_launcher_button")
+                                ) {
+                                    com.example.ui.components.AnimatedAiSparkleIcon(
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        size = 20.dp,
+                                        contentDescription = "Lanceur IA UAO"
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -364,7 +477,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
-                                    onUndoAiAction = viewModel::undoLastAiAction
+                                    onUndoAiAction = viewModel::undoLastAiAction,
+                                    onSuggestCleanSetup = { goal -> viewModel.suggestAiCleanSetup(goal, ModuleType.ANALYZE.id) },
+                                    onApplyCleanSuggestion = viewModel::applyAiSuggestedClean,
+                                    onSuggestMasterSetup = viewModel::suggestAiMasterSetup,
+                                    onApplyMasterSuggestion = viewModel::applyAiSuggestedMaster
                                 )
                                 ModuleType.CLEANING -> CleanScreen(
                                     track = activeTrack,
@@ -389,7 +506,13 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
-                                    onUndoAiAction = viewModel::undoLastAiAction
+                                    onUndoAiAction = viewModel::undoLastAiAction,
+                                    analysis = uiState.latestAnalysis,
+                                    onRunAnalyze = { viewModel.analyzeSelected(activeTrack) },
+                                    onSuggestCleanSetup = { goal -> viewModel.suggestAiCleanSetup(goal, ModuleType.CLEANING.id) },
+                                    onApplyCleanSuggestion = viewModel::applyAiSuggestedClean,
+                                    onApplyCleanProfile = viewModel::applyCleaningProfilePreset,
+                                    onOpenNextModule = openModule
                                 )
                                 ModuleType.MASTER -> MasterScreen(
                                     track = activeTrack,
@@ -568,33 +691,51 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                 ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
                                     track = activeTrack,
                                     allTracks = tracks,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.AUDIO_EDITOR, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.VOCAL_STUDIO -> VocalStudioScreen(
                                     track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.VOCAL_STUDIO, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.SAMPLE_STUDIO -> SampleStudioScreen(
                                     track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.SAMPLE_STUDIO, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.FX_RACK -> FxRackScreen(
+                                    track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     onOpenModule = openModule,
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.FX_RACK, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onBack = { activeModule = null }
                                 )
                                 ModuleType.AI_CREATIVE -> CreativeAiStudioScreen(
@@ -619,45 +760,73 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenAiCenter = openAiCenter
                                 )
                                 ModuleType.SOUNDCLOUD -> SoundCloudScreen(
+                                    track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
+                                    onOpenModule = openModule,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.SOUNDCLOUD, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onBack = { activeModule = null },
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.HELP_ABOUT -> HelpWikiAboutScreen(
+                                    onOpenModule = openModule,
                                     onBack = { activeModule = null }
                                 )
                                 ModuleType.MIDI_STUDIO -> MidiStudioScreen(
                                     track = activeTrack,
+                                    audioAnalysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.MIDI_STUDIO, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.PROJECT_MANAGER -> ProjectManagerScreen(
                                     activeTrack = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
+                                    onOpenModule = openModule,
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.PROJECT_MANAGER, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onBack = { activeModule = null },
                                     onMessage = viewModel::showMessage
                                 )
                                 ModuleType.LIVE_CONSOLE -> LiveConsoleScreen(
                                     track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.LIVE_CONSOLE, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage,
                                     onIndexOutputFile = viewModel::indexOutputFile
                                 )
                                 ModuleType.VISUALIZER_STUDIO -> VisualizerStudioScreen(
                                     track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     onBack = { activeModule = null },
-                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY }
+                                    onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.VISUALIZER_STUDIO, q) },
+                                    onClearAi = viewModel::clearAiState
                                 )
                                 ModuleType.COVER_STUDIO -> CoverStudioScreen(
                                     track = activeTrack,
+                                    analysis = uiState.latestAnalysis,
+                                    aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
+                                    onAskAi = { q -> viewModel.askModuleAi(ModuleType.COVER_STUDIO, q) },
+                                    onClearAi = viewModel::clearAiState,
                                     onMessage = viewModel::showMessage,
                                     defaultProfile = artistProfiles.firstOrNull { it.isDefault } ?: artistProfiles.firstOrNull()
                                 )
@@ -754,7 +923,11 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                             viewModel.buildBatchQueueFromSelection()
                                             activeModule = ModuleType.BATCH
                                         },
-                                        onPlayTrack = { t -> viewModel.playFile(t.filePath, t.displayName, "A") },
+                                        onPlayTrack = { t -> viewModel.playTrackWithQueue(t) },
+                                        onPlayNext = viewModel::playNextInQueue,
+                                        onAddToQueue = viewModel::addToQueue,
+                                        onOpenFullscreenPlayer = { showFullscreenPlayer = true },
+                                        onResumeLastTrack = viewModel::resumeLastTrack,
                                         onDeleteTrack = viewModel::deleteTrack,
                                         onToggleTheme = viewModel::toggleDarkTheme,
                                         darkTheme = darkTheme,
@@ -798,27 +971,12 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                         integratedPlayerSlot = if (integrated) {
                                             {
                                                 UaoUnifiedPlayer(
-                                                    playback = playback,
-                                                    mode = playerMode,
-                                                    tracks = tracks,
-                                                    queueTrackIds = uiState.queueTrackIds,
-                                                    queueCurrentIndex = uiState.queueCurrentIndex,
-                                                    repeatMode = uiState.repeatMode,
-                                                    shuffleEnabled = uiState.shuffleEnabled,
-                                                    volume = prefs.playerVolume,
+                                                    unifiedState = unifiedPlayerState,
                                                     onTogglePause = viewModel::togglePause,
-                                                    onStop = viewModel::stopPlayback,
-                                                    onSeek = viewModel::seekPlayback,
                                                     onPrev = viewModel::skipPreviousInQueue,
                                                     onNext = viewModel::skipNextInQueue,
-                                                    onToggleShuffle = viewModel::toggleQueueShuffle,
-                                                    onCycleRepeat = viewModel::cycleQueueRepeatMode,
-                                                    onCycleSpeed = viewModel::cyclePlaybackSpeed,
-                                                    onVolumeChange = viewModel::setPlayerVolume,
-                                                    onChangeMode = viewModel::setPlayerMode,
-                                                    onPlayQueueIndex = viewModel::playQueueIndex,
-                                                    onMoveQueueItem = viewModel::moveQueueItem,
-                                                    onRemoveFromQueue = viewModel::removeFromQueue
+                                                    onOpenFullscreen = { showFullscreenPlayer = true },
+                                                    onHideMiniPlayer = { miniPlayerHidden = true }
                                                 )
                                             }
                                         } else null
@@ -834,7 +992,9 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                         activeModule = null
                                         currentTab = TopTab.SETTINGS
                                         viewModel.refreshStorageUsage()
-                                    }
+                                    },
+                                    onOpenQuickAccess = { showQuickAccessPopup = true },
+                                    onOpenAiLauncher = { showAiLauncherPopup = true }
                                 )
                                 TopTab.REPORTS -> ReportsScreen(
                                     reports = reports,
@@ -870,6 +1030,22 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                                     onOpenAiCenter = { creativeInitialTab = 4; activeModule = ModuleType.AI_CREATIVE },
                                     onOpenLlmCenter = { modelManagerInitialTab = 1; activeModule = ModuleType.MODEL_MANAGER },
                                     onSelectExperienceTier = viewModel::setAppExperienceTier,
+                                    onSetFullscreenPlayerMode = viewModel::setFullscreenPlayerMode,
+                                    onSetMiniPlayerStyle = viewModel::setMiniPlayerStyle,
+                                    onSetFloatingOverlayEnabled = { enabled ->
+                                        if (enabled && FloatingOverlayService.canDrawOverlays(context)) {
+                                            viewModel.setFloatingOverlayEnabled(true)
+                                            FloatingOverlayService.start(context)
+                                        } else {
+                                            viewModel.setFloatingOverlayEnabled(false)
+                                            FloatingOverlayService.stop(context)
+                                        }
+                                    },
+                                    onSetAnimatedIconsEnabled = viewModel::setAnimatedIconsEnabled,
+                                    onSetVariedIconColors = viewModel::setVariedIconColors,
+                                    onResetFloatingButtonPosition = viewModel::resetFloatingButtonPosition,
+                                    onClearPlaybackCompatCache = viewModel::clearPlaybackCompatCache,
+                                    onOpenQuickAccess = { showQuickAccessPopup = true },
                                     onMessage = viewModel::showMessage
                                 )
                             }
@@ -881,74 +1057,83 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                         currentTab == TopTab.LIBRARY &&
                         activeModule == null &&
                         !showAutopilot
-                    if (!isIntegratedInLibrary && !floatingPlayerVisible) {
+                    if (showMiniBar && !isIntegratedInLibrary) {
                         UaoUnifiedPlayer(
-                            playback = playback,
-                            mode = currentPlayerMode,
-                            tracks = tracks,
-                            queueTrackIds = uiState.queueTrackIds,
-                            queueCurrentIndex = uiState.queueCurrentIndex,
-                            repeatMode = uiState.repeatMode,
-                            shuffleEnabled = uiState.shuffleEnabled,
-                            volume = prefs.playerVolume,
+                            unifiedState = unifiedPlayerState,
                             onTogglePause = viewModel::togglePause,
-                            onStop = viewModel::stopPlayback,
-                            onSeek = viewModel::seekPlayback,
                             onPrev = viewModel::skipPreviousInQueue,
                             onNext = viewModel::skipNextInQueue,
-                            onToggleShuffle = viewModel::toggleQueueShuffle,
-                            onCycleRepeat = viewModel::cycleQueueRepeatMode,
-                            onCycleSpeed = viewModel::cyclePlaybackSpeed,
-                            onVolumeChange = viewModel::setPlayerVolume,
-                            onChangeMode = viewModel::setPlayerMode,
-                            onPlayQueueIndex = viewModel::playQueueIndex,
-                            onMoveQueueItem = viewModel::moveQueueItem,
-                            onRemoveFromQueue = viewModel::removeFromQueue,
+                            onOpenFullscreen = { showFullscreenPlayer = true },
+                            onHideMiniPlayer = { miniPlayerHidden = true },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
+                    } else if (miniPlayerHidden && !showFullscreenPlayer && unifiedPlayerState.hasActiveTrack) {
+                        // Accessible non-gesture restore button when user hid the mini-player or floating button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            FilledTonalButton(
+                                onClick = { miniPlayerHidden = false },
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("restore_mini_player_button")
+                            ) {
+                                Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.player_show_player), maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Global Floating Smart Player (backed by the single shared AbAudioPlayer)
-        if (floatingPlayerVisible) {
-            val nextId = uiState.queueTrackIds.getOrNull(uiState.queueCurrentIndex + 1)
-            val nextTrackTitle = tracks.firstOrNull { it.id == nextId }?.displayName
-            FloatingSmartPlayer(
-                playback = playback,
-                activeTrack = activeTrack,
-                latestAnalysis = uiState.latestAnalysis,
-                repeatMode = uiState.repeatMode,
-                shuffleEnabled = uiState.shuffleEnabled,
+        // Smart In-App Floating Player Button (Phase 4 — single source of truth)
+        if (showSmartFloatingButton) {
+            SmartFloatingPlayerButton(
+                state = unifiedPlayerState,
+                initialNormX = prefs.floatingButtonX,
+                initialNormY = prefs.floatingButtonY,
+                onPositionSaved = viewModel::saveFloatingButtonPosition,
                 onTogglePause = viewModel::togglePause,
-                onSeek = viewModel::seekPlayback,
                 onPrev = viewModel::skipPreviousInQueue,
                 onNext = viewModel::skipNextInQueue,
-                onCycleSpeed = viewModel::cyclePlaybackSpeed,
-                onToggleShuffle = viewModel::toggleQueueShuffle,
-                onCycleRepeat = viewModel::cycleQueueRepeatMode,
-                onOpenModule = { mod ->
+                onSkipDelta = viewModel::skipByDelta,
+                onToggleFavorite = viewModel::toggleTrackFavorite,
+                onOpenFullscreen = { showFullscreenPlayer = true },
+                onOpenModule = { mod, tr ->
+                    if (tr != null) viewModel.selectTrack(tr)
                     showAutopilot = false
-                    activeModule = mod
+                    if (mod == ModuleType.REPORTS) {
+                        activeModule = null
+                        currentTab = TopTab.REPORTS
+                    } else {
+                        if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                        if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                        activeModule = mod
+                    }
                 },
-                onDismiss = { floatingPlayerVisible = false },
-                volume = prefs.playerVolume,
-                onVolumeChange = viewModel::setPlayerVolume,
-                nextTrackTitle = nextTrackTitle
+                onHide = { miniPlayerHidden = true }
             )
         }
 
         // Global Draggable Floating Smart Menu (active job jump, all 26 modules, Léa, Quick Actions, Themes)
-        if (prefs.floatingMenuEnabled) {
+        if (prefs.floatingMenuEnabled && !showFullscreenPlayer) {
             FloatingSmartMenu(
                 activeTrack = activeTrack,
                 latestAnalysis = uiState.latestAnalysis,
                 activeJob = uiState.activeJob,
                 playback = playback,
                 selectedTheme = activeThemeId,
-                floatingPlayerVisible = floatingPlayerVisible,
-                onToggleFloatingPlayer = { floatingPlayerVisible = !floatingPlayerVisible },
+                floatingPlayerVisible = showFullscreenPlayer,
+                onToggleFloatingPlayer = {
+                    miniPlayerHidden = false
+                    showFullscreenPlayer = !showFullscreenPlayer
+                },
                 onOpenModule = { mod ->
                     showAutopilot = false
                     if (mod == ModuleType.REPORTS) {
@@ -984,9 +1169,76 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
                     activeModule = null
                     currentTab = TopTab.SETTINGS
                     viewModel.refreshStorageUsage()
-                }
+                },
+                onTogglePause = viewModel::togglePause,
+                onPrev = viewModel::skipPreviousInQueue,
+                onNext = viewModel::skipNextInQueue,
+                onRunAnalyze = {
+                    showAutopilot = false
+                    activeModule = ModuleType.ANALYZE
+                    viewModel.analyzeSelected(activeTrack)
+                },
+                onRunAutoClean = {
+                    showAutopilot = false
+                    activeModule = ModuleType.CLEANING
+                    viewModel.suggestAiCleanSetup("Nettoyage intelligent selon les défauts mesurés", ModuleType.CLEANING.id)
+                },
+                onRunAutoMaster = {
+                    showAutopilot = false
+                    activeModule = ModuleType.MASTER
+                    viewModel.suggestAiMasterSetup("Équilibre streaming moderne, chaud et dynamique")
+                },
+                onOpenQuickAccess = { showQuickAccessPopup = true },
+                onOpenAiLauncher = { showAiLauncherPopup = true },
+                onOpenSmartPopup = { showSmartPopup = true }
             )
         }
+    }
+
+    // Unified 3-Mode Fullscreen Player (COVER / LIST / DETAIL)
+    if (showFullscreenPlayer) {
+        UaoFullscreenPlayer(
+            state = unifiedPlayerState,
+            tracks = tracks,
+            onChangeMode = viewModel::setFullscreenPlayerMode,
+            onTogglePause = viewModel::togglePause,
+            onSeek = viewModel::seekPlayback,
+            onSkipDelta = viewModel::skipByDelta,
+            onPrev = viewModel::skipPreviousInQueue,
+            onNext = viewModel::skipNextInQueue,
+            onToggleShuffle = viewModel::toggleQueueShuffle,
+            onCycleRepeat = viewModel::cycleQueueRepeatMode,
+            onSelectSpeed = viewModel::setPlaybackSpeed,
+            onVolumeChange = viewModel::setPlayerVolume,
+            onToggleFavorite = viewModel::toggleTrackFavorite,
+            onSetSleepTimer = viewModel::setSleepTimer,
+            onPlayQueueIndex = viewModel::playQueueIndex,
+            onMoveQueueItem = viewModel::moveQueueItem,
+            onRemoveFromQueue = viewModel::removeFromQueue,
+            onUndoRemoveFromQueue = viewModel::undoLastQueueRemove,
+            onDismissQueueUndo = viewModel::dismissQueueUndoBanner,
+            onSaveQueueAsPlaylist = viewModel::saveQueueAsPlaylist,
+            onOpenModule = { mod, tr ->
+                showFullscreenPlayer = false
+                if (tr != null) viewModel.selectTrack(tr)
+                showAutopilot = false
+                if (mod == ModuleType.REPORTS) {
+                    activeModule = null
+                    currentTab = TopTab.REPORTS
+                } else {
+                    if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                    if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                    activeModule = mod
+                }
+            },
+            onOpenLibrary = {
+                showFullscreenPlayer = false
+                showAutopilot = false
+                activeModule = null
+                currentTab = TopTab.LIBRARY
+            },
+            onDismiss = { showFullscreenPlayer = false }
+        )
     }
 
     uiState.pendingPlan?.let { plan ->
@@ -994,6 +1246,163 @@ fun UaoSystemApp(viewModel: UaoViewModel, darkTheme: Boolean) {
             plan = plan,
             onDismiss = viewModel::dismissPendingPlan,
             onConfirm = viewModel::confirmPendingPlan
+        )
+    }
+
+    if (showQuickAccessPopup) {
+        com.example.ui.components.QuickAccessHubDialog(
+            activeTrack = activeTrack,
+            latestAnalysis = uiState.latestAnalysis,
+            playback = playback,
+            selectedTheme = activeThemeId,
+            animatedIconsEnabled = prefs.animatedIconsEnabled,
+            variedIconColors = prefs.variedIconColors,
+            onDismiss = { showQuickAccessPopup = false },
+            onTogglePause = viewModel::togglePause,
+            onOpenFullscreenPlayer = { showFullscreenPlayer = true },
+            onOpenModule = { mod ->
+                showAutopilot = false
+                if (mod == ModuleType.REPORTS) {
+                    activeModule = null
+                    currentTab = TopTab.REPORTS
+                } else {
+                    if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                    if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                    activeModule = mod
+                }
+            },
+            onRunAnalyze = {
+                showAutopilot = false
+                activeModule = ModuleType.ANALYZE
+                viewModel.analyzeSelected(activeTrack)
+            },
+            onRunAutoClean = {
+                showAutopilot = false
+                activeModule = ModuleType.CLEANING
+                viewModel.suggestAiCleanSetup("Nettoyage intelligent selon les défauts mesurés", ModuleType.CLEANING.id)
+            },
+            onRunAutoMaster = {
+                showAutopilot = false
+                activeModule = ModuleType.MASTER
+                viewModel.suggestAiMasterSetup("Équilibre streaming moderne, chaud et dynamique")
+            },
+            onOpenAutopilot = { showAutopilot = true },
+            onOpenAiLauncher = { showAiLauncherPopup = true },
+            onOpenOptions = {
+                showAutopilot = false
+                activeModule = null
+                currentTab = TopTab.SETTINGS
+                viewModel.refreshStorageUsage()
+            },
+            onSelectTheme = { tid -> viewModel.setThemeId(tid) },
+            onSetAnimatedIcons = viewModel::setAnimatedIconsEnabled,
+            onSetVariedIconColors = viewModel::setVariedIconColors
+        )
+    }
+
+    if (showAiLauncherPopup) {
+        com.example.ui.components.AiQuickLauncherDialog(
+            activeTrack = activeTrack,
+            latestAnalysis = uiState.latestAnalysis,
+            selectedTheme = activeThemeId,
+            onDismiss = { showAiLauncherPopup = false },
+            onRunAnalyze = {
+                showAutopilot = false
+                activeModule = ModuleType.ANALYZE
+                viewModel.analyzeSelected(activeTrack)
+            },
+            onRunAutoClean = {
+                showAutopilot = false
+                activeModule = ModuleType.CLEANING
+                viewModel.suggestAiCleanSetup("Nettoyage intelligent selon les défauts mesurés", ModuleType.CLEANING.id)
+            },
+            onRunAutoMaster = {
+                showAutopilot = false
+                activeModule = ModuleType.MASTER
+                viewModel.suggestAiMasterSetup("Équilibre streaming moderne, chaud et dynamique")
+            },
+            onOpenAutopilot = { showAutopilot = true },
+            onOpenAiCenter = {
+                showAutopilot = false
+                creativeInitialTab = 4
+                activeModule = ModuleType.AI_CREATIVE
+            },
+            onOpenLlmCenter = {
+                showAutopilot = false
+                modelManagerInitialTab = 1
+                activeModule = ModuleType.MODEL_MANAGER
+            },
+            onApplyLeaWorkflow = { plan ->
+                viewModel.applyLeaWorkflow(plan) { target ->
+                    showAutopilot = false
+                    activeModule = target
+                }
+            }
+        )
+    }
+
+    if (showSmartPopup) {
+        com.example.ui.components.SmartContextPopupDialog(
+            activeModule = activeModule,
+            activeTrack = activeTrack,
+            latestAnalysis = uiState.latestAnalysis,
+            playback = playback,
+            activeJob = uiState.activeJob,
+            selectedTheme = activeThemeId,
+            animatedIconsEnabled = prefs.animatedIconsEnabled,
+            onDismiss = { showSmartPopup = false },
+            onTogglePause = viewModel::togglePause,
+            onSkipDelta = viewModel::skipByDelta,
+            onVolumeChange = viewModel::setPlayerVolume,
+            onSelectSpeed = viewModel::setPlaybackSpeed,
+            onRetryPlayback = viewModel::retryPlayback,
+            onCancelJob = viewModel::cancelActiveJob,
+            onRunAnalyze = {
+                showAutopilot = false
+                activeModule = ModuleType.ANALYZE
+                viewModel.analyzeSelected(activeTrack)
+            },
+            onRunAutoClean = {
+                showAutopilot = false
+                activeModule = ModuleType.CLEANING
+                viewModel.suggestAiCleanSetup("Nettoyage intelligent selon les défauts mesurés", ModuleType.CLEANING.id)
+            },
+            onRunAutoMaster = {
+                showAutopilot = false
+                activeModule = ModuleType.MASTER
+                viewModel.suggestAiMasterSetup("Équilibre streaming moderne, chaud et dynamique")
+            },
+            onOpenModule = { mod ->
+                showAutopilot = false
+                if (mod == ModuleType.REPORTS) {
+                    activeModule = null
+                    currentTab = TopTab.REPORTS
+                } else {
+                    if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                    if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                    activeModule = mod
+                }
+            },
+            onOpenAutopilot = { showAutopilot = true },
+            onOpenAiCenter = {
+                showAutopilot = false
+                creativeInitialTab = 4
+                activeModule = ModuleType.AI_CREATIVE
+            },
+            onOpenLlmCenter = {
+                showAutopilot = false
+                modelManagerInitialTab = 1
+                activeModule = ModuleType.MODEL_MANAGER
+            },
+            onOpenFullscreenPlayer = { showFullscreenPlayer = true },
+            onOpenOptions = {
+                showAutopilot = false
+                activeModule = null
+                currentTab = TopTab.SETTINGS
+                viewModel.refreshStorageUsage()
+            },
+            onSelectTheme = { tid -> viewModel.setThemeId(tid) },
+            onSetAnimatedIcons = viewModel::setAnimatedIconsEnabled
         )
     }
 }

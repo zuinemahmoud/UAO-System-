@@ -43,11 +43,31 @@ fun CleanScreen(
     onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
     onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
     canUndoAiAction: Boolean = false,
-    onUndoAiAction: () -> Unit = {}
+    onUndoAiAction: () -> Unit = {},
+    analysis: AnalysisResult? = null,
+    onRunAnalyze: () -> Unit = {},
+    onSuggestCleanSetup: (String) -> Unit = {},
+    onApplyCleanSuggestion: () -> Unit = {},
+    onApplyCleanProfile: (String) -> Unit = {},
+    onOpenNextModule: (ModuleType) -> Unit = {}
 ) {
     val isExpert = isExpertExperience()
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Réglages, 1 = Diagnostic, 2 = IA & Actions
+
+    val activeStages = remember(params) {
+        buildList {
+            if (params.removeDcOffset) add("DC")
+            if (params.highPassEnabled) add("HPF ${params.highPassHz.toInt()} Hz")
+            if (params.deHumEnabled) add("De-Hum ${params.deHumHz} Hz")
+            if (params.deClipEnabled) add("De-Clip")
+            if (params.clickRepairEnabled) add("Click ${(params.clickSensitivity * 100).toInt()}%")
+            if (params.noiseGateEnabled) add("Gate ${params.noiseGateThresholdDb.toInt()} dB")
+            if (params.trimEdges) add("Trim Silences")
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "02 · Cleaning", subtitle = "NON-DESTRUCTIVE RESTORATION & DEFECT REPAIR", onBack = onBack)
+        StudioTopHeader(title = "02 · Cleaning", subtitle = "RESTAURATION NON DESTRUCTIVE & IA DSP", onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
@@ -61,115 +81,425 @@ fun CleanScreen(
                     onRunAuto = onContextualAuto
                 )
             }
+
+            // 3-View Segmented Selector
             item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ToggleRow("Remove DC Offset", "Subtract measured mean offset", params.removeDcOffset) {
-                            onParamsChange(params.copy(removeDcOffset = it))
-                        }
-                        ToggleRow("Sub-Rumble High-Pass", "Butterworth filter below cutoff", params.highPassEnabled) {
-                            onParamsChange(params.copy(highPassEnabled = it))
-                        }
-                        if (params.highPassEnabled) {
-                            LabeledSlider("HPF Cutoff", "${params.highPassHz.toInt()} Hz", params.highPassHz, 20f..120f) {
-                                onParamsChange(params.copy(highPassHz = it))
-                            }
-                        }
-                        if (isExpert) {
-                            ToggleRow("De-Hum Notch Filter", "Remove 50/60 Hz mains hum + 2nd harmonic", params.deHumEnabled) {
-                                onParamsChange(params.copy(deHumEnabled = it))
-                            }
-                            if (params.deHumEnabled) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(
-                                        selected = params.deHumHz == 50,
-                                        onClick = { onParamsChange(params.copy(deHumHz = 50)) },
-                                        label = { Text("50 Hz (EU)") },
-                                        modifier = Modifier.weight(1f)
+                    FilterChip(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        label = { Text("Réglages", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_tab_controls")
+                    )
+                    FilterChip(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        label = { Text("Diagnostic", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_tab_diagnostic")
+                    )
+                    FilterChip(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        label = { Text("IA & Actions", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).testTag("clean_tab_ai")
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                0 -> {
+                    // 4 One-Tap AI Cleaning Profiles + Active stage counter
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("PROFILS CLEANING RAPIDES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    Text("${activeStages.size}/7 étapes actives", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val profiles = listOf(
+                                        "gentle" to "Doux",
+                                        "voice" to "Voix / Podcast",
+                                        "repair" to "Clips / Vinyle",
+                                        "studio" to "Studio"
                                     )
-                                    FilterChip(
-                                        selected = params.deHumHz == 60,
-                                        onClick = { onParamsChange(params.copy(deHumHz = 60)) },
-                                        label = { Text("60 Hz (US)") },
-                                        modifier = Modifier.weight(1f)
+                                    items(profiles) { (id, label) ->
+                                        AssistChip(
+                                            onClick = { onApplyCleanProfile(id) },
+                                            label = { Text(label, maxLines = 1) },
+                                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("clean_profile_$id")
+                                        )
+                                    }
+                                }
+                                if (canUndoAiAction) {
+                                    TextButton(
+                                        onClick = onUndoAiAction,
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("clean_undo_profile")
+                                    ) {
+                                        Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Annuler le dernier réglage IA/profil")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ToggleRow("Remove DC Offset", "Subtract measured mean offset", params.removeDcOffset) {
+                                    onParamsChange(params.copy(removeDcOffset = it))
+                                }
+                                ToggleRow("Sub-Rumble High-Pass", "Butterworth filter below cutoff", params.highPassEnabled) {
+                                    onParamsChange(params.copy(highPassEnabled = it))
+                                }
+                                if (params.highPassEnabled) {
+                                    LabeledSlider("HPF Cutoff", "${params.highPassHz.toInt()} Hz", params.highPassHz, 20f..120f) {
+                                        onParamsChange(params.copy(highPassHz = it))
+                                    }
+                                }
+                                if (isExpert) {
+                                    ToggleRow("De-Hum Notch Filter", "Remove 50/60 Hz mains hum + 2nd harmonic", params.deHumEnabled) {
+                                        onParamsChange(params.copy(deHumEnabled = it))
+                                    }
+                                    if (params.deHumEnabled) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilterChip(
+                                                selected = params.deHumHz == 50,
+                                                onClick = { onParamsChange(params.copy(deHumHz = 50)) },
+                                                label = { Text("50 Hz (EU)") },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            )
+                                            FilterChip(
+                                                selected = params.deHumHz == 60,
+                                                onClick = { onParamsChange(params.copy(deHumHz = 60)) },
+                                                label = { Text("60 Hz (US)") },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                ToggleRow("Soft De-Clip", "Headroom recovery on flat-topped peaks", params.deClipEnabled) {
+                                    onParamsChange(params.copy(deClipEnabled = it))
+                                }
+                                if (isExpert) {
+                                    ToggleRow("Impulse Click Repair", "Interpolate isolated pops & spikes", params.clickRepairEnabled) {
+                                        onParamsChange(params.copy(clickRepairEnabled = it))
+                                    }
+                                    if (params.clickRepairEnabled) {
+                                        LabeledSlider("Click Sensitivity", "${(params.clickSensitivity * 100).toInt()}%", params.clickSensitivity, 0.2f..0.95f) {
+                                            onParamsChange(params.copy(clickSensitivity = it))
+                                        }
+                                    }
+                                    ToggleRow("Soft Noise Gate", "Gentle -18 dB floor reduction", params.noiseGateEnabled) {
+                                        onParamsChange(params.copy(noiseGateEnabled = it))
+                                    }
+                                    if (params.noiseGateEnabled) {
+                                        LabeledSlider("Gate Threshold", "${params.noiseGateThresholdDb.toInt()} dB", params.noiseGateThresholdDb, -70f..-28f) {
+                                            onParamsChange(params.copy(noiseGateThresholdDb = it))
+                                        }
+                                    }
+                                }
+                                ToggleRow("Trim Leading/Trailing Silence", "Uses silence threshold", params.trimEdges) {
+                                    onParamsChange(params.copy(trimEdges = it))
+                                }
+                                if (isExpert) {
+                                    LabeledSlider("Silence Detection Threshold", "${params.silenceDetectThresholdDb.toInt()} dB", params.silenceDetectThresholdDb, -66f..-30f) {
+                                        onParamsChange(params.copy(silenceDetectThresholdDb = it))
+                                    }
+                                } else {
+                                    Text(
+                                        "Mode Normal : contrôles essentiels affichés. Passez en Expert dans Options pour De-Hum, Click Repair, Noise Gate et seuils fins (les valeurs réglées par l'IA restent actives).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
-                        ToggleRow("Soft De-Clip", "Headroom recovery on flat-topped peaks", params.deClipEnabled) {
-                            onParamsChange(params.copy(deClipEnabled = it))
+                    }
+
+                    item {
+                        Button(
+                            onClick = { track?.let(onPreviewAndRun) },
+                            enabled = track != null,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clean_preview_button")
+                        ) {
+                            Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Preview Plan & Clean")
                         }
-                        if (isExpert) {
-                            ToggleRow("Impulse Click Repair", "Interpolate isolated pops & spikes", params.clickRepairEnabled) {
-                                onParamsChange(params.copy(clickRepairEnabled = it))
-                            }
-                            if (params.clickRepairEnabled) {
-                                LabeledSlider("Click Sensitivity", "${(params.clickSensitivity * 100).toInt()}%", params.clickSensitivity, 0.2f..0.95f) {
-                                    onParamsChange(params.copy(clickSensitivity = it))
-                                }
-                            }
-                            ToggleRow("Soft Noise Gate", "Gentle -18 dB floor reduction", params.noiseGateEnabled) {
-                                onParamsChange(params.copy(noiseGateEnabled = it))
-                            }
-                            if (params.noiseGateEnabled) {
-                                LabeledSlider("Gate Threshold", "${params.noiseGateThresholdDb.toInt()} dB", params.noiseGateThresholdDb, -70f..-28f) {
-                                    onParamsChange(params.copy(noiseGateThresholdDb = it))
-                                }
-                            }
-                        }
-                        ToggleRow("Trim Leading/Trailing Silence", "Uses silence threshold", params.trimEdges) {
-                            onParamsChange(params.copy(trimEdges = it))
-                        }
-                        if (isExpert) {
-                            LabeledSlider("Silence Detection Threshold", "${params.silenceDetectThresholdDb.toInt()} dB", params.silenceDetectThresholdDb, -66f..-30f) {
-                                onParamsChange(params.copy(silenceDetectThresholdDb = it))
-                            }
-                        } else {
-                            Text(
-                                "Normal mode shows essential restoration toggles. Switch to Expert in Settings for De-Hum, Click Repair, Noise Gate & thresholds (saved values stay active).",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
+                    if (outcome != null) {
+                        item { OutcomeVerificationCard(outcome, onPlayOutput) }
+                    }
+                }
+
+                1 -> {
+                    // Tab 1: Real Defect Diagnostic & Active DSP Chain
+                    item {
+                        if (analysis == null) {
+                            EmptyStatePanel(
+                                icon = Icons.Default.Analytics,
+                                title = "Diagnostic non analysé",
+                                subtitle = "Lancez une analyse locale pour détecter automatiquement l'offset DC, l'écrêtage, les silences, les infra-graves, le souffle et la phase stéréo.",
+                                actionLabel = "Lancer l'analyse",
+                                onAction = onRunAnalyze
                             )
+                        } else {
+                            val score = remember(analysis) {
+                                com.example.core.intelligence.SmartIntelligenceOrchestrator.score(analysis)
+                            }
+                            val subBand = analysis.spectrumBandsDb.getOrNull(0) ?: -40.0
+                            val hissBand = analysis.spectrumBandsDb.getOrNull(9) ?: -48.0
+                            val totalSilenceMs = analysis.silenceRegions.sumOf { it.durationMs }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("DÉFAUTS MESURÉS (RÉEL)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text("Score ${score.overallScore}/100", style = MaterialTheme.typography.labelMedium, color = if (score.overallScore >= 85) NominalGreen else PeakAmber)
+                                    }
+                                    DefectStatusRow(
+                                        label = "Offset DC",
+                                        value = "${"%.4f".format(analysis.dcOffsetLinear)} (${formatDb(analysis.dcOffsetDb, "dBFS")})",
+                                        needsFix = kotlin.math.abs(analysis.dcOffsetLinear) > 0.004
+                                    )
+                                    DefectStatusRow(
+                                        label = "Écrêtage / Clips",
+                                        value = "${analysis.clippingSamples} éch. · ${analysis.clippingEvents} évén.",
+                                        needsFix = analysis.clippingSamples > 0L,
+                                        critical = analysis.clippingSamples > 0L
+                                    )
+                                    DefectStatusRow(
+                                        label = "Silences détectés",
+                                        value = if (analysis.silenceRegions.isEmpty()) "Aucun" else "${analysis.silenceRegions.size} (${totalSilenceMs} ms)",
+                                        needsFix = analysis.silenceRegions.isNotEmpty()
+                                    )
+                                    DefectStatusRow(
+                                        label = "Infra-graves (Bande 0)",
+                                        value = "${"%.1f".format(subBand)} dB",
+                                        needsFix = subBand > -22.0
+                                    )
+                                    DefectStatusRow(
+                                        label = "Aigus / Souffle (Bande 9)",
+                                        value = "${"%.1f".format(hissBand)} dB",
+                                        needsFix = hissBand > -26.0
+                                    )
+                                    DefectStatusRow(
+                                        label = "Corrélation stéréo",
+                                        value = "%.2f".format(analysis.stereoCorrelation),
+                                        needsFix = analysis.channels >= 2 && analysis.stereoCorrelation < 0.25,
+                                        critical = analysis.channels >= 2 && analysis.stereoCorrelation < 0.0
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedTab = 2
+                                            onSuggestCleanSetup("Nettoyage intelligent selon les défauts mesurés")
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clean_diag_auto_ai_button")
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Corriger automatiquement via Cleaning IA")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active DSP Chain Preview
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CHAÎNE DSP ACTIVE (${activeStages.size} ÉTAPES)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                if (activeStages.isEmpty()) {
+                                    Text("Aucune étape active — la piste serait copiée intacte.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(activeStages) { stage ->
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    stage,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "Garantie non destructive : écriture atomique dans UAO-DATA/OUTPUT/ sans modifier l'original.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NominalGreen
+                                )
+                            }
+                        }
+                    }
+
+                    // Next-step shortcuts
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onOpenNextModule(ModuleType.ANALYZE) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Text("Analyse", maxLines = 1)
+                            }
+                            FilledTonalButton(onClick = { onOpenNextModule(ModuleType.MASTER) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Text("Master V9", maxLines = 1)
+                            }
+                            OutlinedButton(onClick = { onOpenNextModule(ModuleType.COMPARE) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Text("Comparer", maxLines = 1)
+                            }
                         }
                     }
                 }
-            }
-            item {
-                Button(
-                    onClick = { track?.let(onPreviewAndRun) },
-                    enabled = track != null,
-                    modifier = Modifier.fillMaxWidth().testTag("clean_preview_button")
-                ) {
-                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Preview Plan & Clean")
+
+                else -> {
+                    // Tab 2: IA & Actions
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("ACTIONS IA CLEANING EN 1 APPUI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onSuggestCleanSetup("Nettoyage doux adapté aux défauts mesurés") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_ai_auto_button")
+                                    ) {
+                                        Text("Auto-Clean", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onSuggestCleanSetup("Auto-Clean voix & podcast anti-bruit") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_ai_voice_button")
+                                    ) {
+                                        Text("Voix", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onSuggestCleanSetup("Auto-Clean vinyle clics pops clips") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_ai_vinyl_button")
+                                    ) {
+                                        Text("Clips / Vinyle", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onSuggestCleanSetup("Auto-Clean ronflement secteur hum 50 Hz") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_ai_hum_button")
+                                    ) {
+                                        Text("Hum 50 Hz", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        UaoAiAssistantCard(
+                            module = ModuleType.CLEANING,
+                            aiState = aiState,
+                            quickPrompts = listOf(
+                                "Auto-Clean adapté",
+                                "Nettoyage doux recommandé",
+                                "Réglage anti-bruit voix",
+                                "Supprimer clics & écrêtage",
+                                "Éliminer hum 50/60 Hz"
+                            ),
+                            onAsk = onAskAi,
+                            onClear = onClearAi,
+                            onSuggestCleanSetup = onSuggestCleanSetup,
+                            onApplyCleanSuggestion = onApplyCleanSuggestion,
+                            onUpdateActionParam = onUpdateActionParam,
+                            onPreviewAction = onPreviewAction,
+                            onApplyAction = onApplyAction,
+                            onApplyAllActions = onApplyAllActions,
+                            canUndoAiAction = canUndoAiAction,
+                            onUndoAiAction = onUndoAiAction
+                        )
+                    }
                 }
-            }
-            if (outcome != null) {
-                item { OutcomeVerificationCard(outcome, onPlayOutput) }
-            }
-            item {
-                UaoAiAssistantCard(
-                    module = ModuleType.CLEANING,
-                    aiState = aiState,
-                    quickPrompts = listOf("Nettoyage doux recommandé", "Réglage anti-bruit voix"),
-                    onAsk = onAskAi,
-                    onClear = onClearAi,
-                    onUpdateActionParam = onUpdateActionParam,
-                    onPreviewAction = onPreviewAction,
-                    onApplyAction = onApplyAction,
-                    onApplyAllActions = onApplyAllActions,
-                    canUndoAiAction = canUndoAiAction,
-                    onUndoAiAction = onUndoAiAction
-                )
             }
         }
     }
 }
+
+@Composable
+private fun DefectStatusRow(
+    label: String,
+    value: String,
+    needsFix: Boolean,
+    critical: Boolean = false
+) {
+    val badgeColor = when {
+        critical -> MaterialTheme.colorScheme.error
+        needsFix -> PeakAmber
+        else -> NominalGreen
+    }
+    val badgeText = when {
+        critical -> "CRITIQUE"
+        needsFix -> "À CORRIGER"
+        else -> "OK"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Surface(
+            color = badgeColor.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+        ) {
+            Text(
+                badgeText,
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeColor,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
 
 @Composable
 fun MasterScreen(
