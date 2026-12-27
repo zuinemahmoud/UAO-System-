@@ -124,7 +124,7 @@ fun HelpWikiAboutScreen(onBack: () -> Unit) {
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("OPEN-SOURCE ACKNOWLEDGMENTS & PRIVACY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            Text("Built with Kotlin, Jetpack Compose Material 3, AndroidX Room/DataStore/Navigation, Kotlin Coroutines, Moshi, and Firebase AI Logic (opt-in).", style = MaterialTheme.typography.bodySmall)
+                            Text("Built with Kotlin, Jetpack Compose Material 3, AndroidX Room/DataStore/Navigation, Kotlin Coroutines, Coil, and Moshi. 100% local-first with zero cloud telemetry.", style = MaterialTheme.typography.bodySmall)
                             Text("MFTH Studio does not claim ownership of third-party open-source libraries, external models (Gemma, Llama, Qwen, Phi, Demucs, Basic Pitch, YourMT3), or online platforms (SoundCloud).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Originals are never overwritten. Local audio is never uploaded automatically.", style = MaterialTheme.typography.bodySmall, color = NominalGreen)
                         }

@@ -19,6 +19,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.*
+import com.example.ui.components.AnimatedAiSparkleIcon
+import com.example.ui.components.AnimatedPulseDot
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.launch
@@ -97,17 +99,37 @@ fun AiCenterPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Centre IA · Routage, API Perso & PrivateLM",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                "Requêtes session : ${usage.requestCount} · In ${usage.inputChars} / Out ${usage.outputChars} · GGUF : ${activeGguf?.spec?.name ?: "Aucun chargé"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AnimatedAiSparkleIcon(
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    size = 18.dp
+                                )
+                                Text(
+                                    "Centre IA · Routage, API Perso & PrivateLM",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AnimatedPulseDot(
+                                    color = if (globalCfg.strictOfflineMode) MaterialTheme.colorScheme.primary else NominalGreen,
+                                    size = 7.dp
+                                )
+                                Text(
+                                    "Requêtes : ${usage.requestCount} · In ${usage.inputChars} / Out ${usage.outputChars} · GGUF : ${activeGguf?.spec?.name ?: "Aucun"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         FilledTonalButton(
                             onClick = onOpenLlmCenter,
@@ -116,6 +138,52 @@ fun AiCenterPanel(
                             Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Centre LLM")
+                        }
+                    }
+
+                    // Quick 1-tap AI Routing Presets
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = globalCfg.strictOfflineMode,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(strictOfflineMode = true, useLoadedLocalGgufFirst = true)
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Profil Hors-Ligne Strict actif : 0 appel cloud."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Hors-Ligne Strict", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_offline")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = !globalCfg.strictOfflineMode && globalCfg.useLoadedLocalGgufFirst,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(strictOfflineMode = false, useLoadedLocalGgufFirst = true)
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Profil GGUF Prioritaire actif : local d'abord, API ensuite."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("GGUF Prioritaire", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_gguf")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = !globalCfg.strictOfflineMode && !globalCfg.useLoadedLocalGgufFirst,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(strictOfflineMode = false, useLoadedLocalGgufFirst = false)
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Profil Hybride API actif (selon vos consentements)."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Hybride API", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_hybrid")
+                            )
                         }
                     }
 

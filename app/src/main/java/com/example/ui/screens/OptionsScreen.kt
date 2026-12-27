@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,15 +20,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.core.ai.AIProviderManager
 import com.example.core.ai.LocalLlmRuntimeEngine
 import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ExportFormat
+import com.example.core.models.FullscreenPlayerMode
 import com.example.core.models.LibraryDisplayStyle
+import com.example.core.models.MiniPlayerStyle
 import com.example.core.models.PlayerPresentationMode
+import com.example.core.playback.FloatingOverlayService
 import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.core.runtime.PerformanceMode
 import com.example.core.storage.UaoStorageManager
@@ -89,13 +100,39 @@ fun OptionsScreen(
     onOpenAiCenter: () -> Unit = {},
     onOpenLlmCenter: () -> Unit = {},
     onSelectExperienceTier: (AppExperienceTier) -> Unit = {},
+    onSetFullscreenPlayerMode: (FullscreenPlayerMode) -> Unit = {},
+    onSetMiniPlayerStyle: (MiniPlayerStyle) -> Unit = {},
+    onSetFloatingOverlayEnabled: (Boolean) -> Unit = {},
+    onSetAnimatedIconsEnabled: (Boolean) -> Unit = {},
+    onSetVariedIconColors: (Boolean) -> Unit = {},
+    onOpenQuickAccess: () -> Unit = {},
     onMessage: (String) -> Unit = {},
     onNavigateBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val hwProfile = remember { HardwareAdaptationEngine.detect(context) }
     val activeGgufModel by LocalLlmRuntimeEngine.activeModel.collectAsState()
     var aiGlobalCfg by remember { mutableStateOf(AIProviderManager.getGlobalConfig(context)) }
+    var showOverlayPermissionDialog by remember { mutableStateOf(false) }
+    var awaitingOverlayResult by remember { mutableStateOf(false) }
+    val overlayDeniedMsg = stringResource(R.string.floating_overlay_denied)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingOverlayResult) {
+                awaitingOverlayResult = false
+                if (FloatingOverlayService.canDrawOverlays(context)) {
+                    onSetFloatingOverlayEnabled(true)
+                } else {
+                    onSetFloatingOverlayEnabled(false)
+                    onMessage(overlayDeniedMsg)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val activeProvider = remember(aiGlobalCfg) {
         val providers = AIProviderManager.listProviders(context)
         providers.firstOrNull { it.isDefault && it.enabled } ?: providers.firstOrNull { it.enabled }
@@ -125,6 +162,15 @@ fun OptionsScreen(
     var autoCleanTemp by remember(prefs.autoCleanTempOnExit) { mutableStateOf(prefs.autoCleanTempOnExit) }
     var unloadIdleModels by remember(prefs.unloadIdleModels) { mutableStateOf(prefs.unloadIdleModels) }
     var playerMode by remember(prefs.playerMode) { mutableStateOf(PlayerPresentationMode.fromId(prefs.playerMode)) }
+    var fullscreenPlayerMode by remember(prefs.fullscreenPlayerMode, prefs.playerMode) {
+        mutableStateOf(FullscreenPlayerMode.fromId(prefs.fullscreenPlayerMode.ifBlank { prefs.playerMode }))
+    }
+    var miniPlayerStyle by remember(prefs.miniPlayerStyle) {
+        mutableStateOf(MiniPlayerStyle.fromId(prefs.miniPlayerStyle))
+    }
+    var floatingOverlayEnabled by remember(prefs.floatingOverlayEnabled) {
+        mutableStateOf(prefs.floatingOverlayEnabled && FloatingOverlayService.canDrawOverlays(context))
+    }
     var playerVolume by remember(prefs.playerVolume) { mutableFloatStateOf(prefs.playerVolume) }
     var defaultPlaybackSpeed by remember(prefs.defaultPlaybackSpeed) { mutableFloatStateOf(prefs.defaultPlaybackSpeed) }
     var playerAutoPlayNext by remember(prefs.playerAutoPlayNext) { mutableStateOf(prefs.playerAutoPlayNext) }
@@ -204,6 +250,48 @@ fun OptionsScreen(
                             com.example.ui.components.ThemeSwatchPicker(
                                 selectedTheme = selectedTheme,
                                 onSelectTheme = { tid -> selectedTheme = tid }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedTheme.isMonochrome,
+                                    onClick = {
+                                        selectedTheme = when {
+                                            !selectedTheme.isMonochrome && selectedTheme.isDark -> UaoThemeId.MONOCHROME_OLED
+                                            !selectedTheme.isMonochrome -> UaoThemeId.MONOCHROME_LIGHT
+                                            selectedTheme.isDark -> UaoThemeId.DARK_STUDIO
+                                            else -> UaoThemeId.LIGHT_STUDIO
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Contrast, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text(if (selectedTheme.isMonochrome) "Mono actif" else "Thème Monochrome", maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_quick_mono_chip")
+                                )
+                                FilledTonalButton(
+                                    onClick = onOpenQuickAccess,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_open_quick_access")
+                                ) {
+                                    com.example.ui.components.AnimatedBoltIcon(
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        size = 16.dp
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Accès rapide", maxLines = 1)
+                                }
+                            }
+                            OptionsSwitchRow(
+                                label = "Icônes animées (respecte Réduire les animations)",
+                                checked = prefs.animatedIconsEnabled,
+                                onCheckedChange = onSetAnimatedIconsEnabled,
+                                testTag = "options_switch_animated_icons"
+                            )
+                            OptionsSwitchRow(
+                                label = "Couleurs d'icônes variées par module",
+                                checked = prefs.variedIconColors,
+                                onCheckedChange = onSetVariedIconColors,
+                                testTag = "options_switch_varied_icon_colors"
                             )
                             val currentTier = remember(prefs.appExperienceTier) {
                                 AppExperienceTier.fromId(prefs.appExperienceTier)
@@ -488,6 +576,77 @@ fun OptionsScreen(
                                     )
                                 }
                             }
+                            Text(stringResource(R.string.player_open_fullscreen), style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FullscreenPlayerMode.entries.forEach { fm ->
+                                    val fmLabel = when (fm) {
+                                        FullscreenPlayerMode.COVER -> stringResource(R.string.player_mode_cover)
+                                        FullscreenPlayerMode.LIST -> stringResource(R.string.player_mode_list)
+                                        FullscreenPlayerMode.DETAIL -> stringResource(R.string.player_mode_detail)
+                                    }
+                                    FilterChip(
+                                        selected = fullscreenPlayerMode == fm,
+                                        onClick = {
+                                            fullscreenPlayerMode = fm
+                                            onSetFullscreenPlayerMode(fm)
+                                        },
+                                        label = { Text(fmLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_fullscreen_mode_${fm.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(stringResource(R.string.player_mini_style_label), style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MiniPlayerStyle.entries.forEach { style ->
+                                    val styleLabel = when (style) {
+                                        MiniPlayerStyle.BAR -> stringResource(R.string.player_mini_style_bar)
+                                        MiniPlayerStyle.BUTTON -> stringResource(R.string.player_mini_style_button)
+                                        MiniPlayerStyle.AUTO -> stringResource(R.string.player_mini_style_auto)
+                                    }
+                                    FilterChip(
+                                        selected = miniPlayerStyle == style,
+                                        onClick = {
+                                            miniPlayerStyle = style
+                                            onSetMiniPlayerStyle(style)
+                                        },
+                                        label = { Text(styleLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_mini_style_${style.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            OptionsSwitchRow(
+                                label = stringResource(R.string.floating_overlay_title),
+                                checked = floatingOverlayEnabled,
+                                onCheckedChange = { enable ->
+                                    if (!enable) {
+                                        floatingOverlayEnabled = false
+                                        onSetFloatingOverlayEnabled(false)
+                                    } else if (FloatingOverlayService.canDrawOverlays(context)) {
+                                        floatingOverlayEnabled = true
+                                        onSetFloatingOverlayEnabled(true)
+                                    } else {
+                                        showOverlayPermissionDialog = true
+                                    }
+                                },
+                                testTag = "options_switch_floating_overlay"
+                            )
+                            Text(
+                                text = stringResource(R.string.floating_overlay_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             OptionsSwitchRow(
                                 label = "Enchaîner automatiquement la file d'attente",
                                 checked = playerAutoPlayNext,
@@ -662,6 +821,53 @@ fun OptionsScreen(
                 }
             }
         }
+    }
+
+    if (showOverlayPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showOverlayPermissionDialog = false
+                floatingOverlayEnabled = false
+            },
+            title = { Text(stringResource(R.string.floating_overlay_dialog_title)) },
+            text = { Text(stringResource(R.string.floating_overlay_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showOverlayPermissionDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !FloatingOverlayService.canDrawOverlays(context)) {
+                            awaitingOverlayResult = true
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching { context.startActivity(intent) }.onFailure {
+                                awaitingOverlayResult = false
+                                floatingOverlayEnabled = false
+                                onMessage(overlayDeniedMsg)
+                            }
+                        } else {
+                            floatingOverlayEnabled = true
+                            onSetFloatingOverlayEnabled(true)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("floating_overlay_confirm_button")
+                ) {
+                    Text(stringResource(R.string.floating_overlay_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showOverlayPermissionDialog = false
+                        floatingOverlayEnabled = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        )
     }
 }
 

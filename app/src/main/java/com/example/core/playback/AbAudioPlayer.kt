@@ -19,8 +19,12 @@ import kotlin.math.pow
 data class PlaybackState(
     val isPlaying: Boolean = false,
     val activeSlot: String = "A", // "A", "B", or "C"
+    val activeTrackId: Long? = null,
     val activePath: String? = null,
     val activeLabel: String = "",
+    val activeArtist: String = "",
+    val activeAlbum: String = "",
+    val artworkPath: String? = null,
     val positionMs: Int = 0,
     val durationMs: Int = 0,
     val playbackSpeed: Float = 1.0f,
@@ -158,7 +162,11 @@ class AbAudioPlayer(private val context: Context? = null) {
         label: String,
         slot: String = "A",
         seekToMs: Int = 0,
-        gainDb: Float = 0f
+        gainDb: Float = 0f,
+        trackId: Long? = null,
+        artist: String = "",
+        album: String = "",
+        artworkPath: String? = null
     ) {
         val file = File(filePath)
         if (!file.exists()) {
@@ -191,8 +199,12 @@ class AbAudioPlayer(private val context: Context? = null) {
             _state.value = PlaybackState(
                 isPlaying = false,
                 activeSlot = slot,
+                activeTrackId = trackId,
                 activePath = filePath,
                 activeLabel = label,
+                activeArtist = artist,
+                activeAlbum = album,
+                artworkPath = artworkPath,
                 positionMs = seekToMs,
                 durationMs = 0,
                 playbackSpeed = currentSpeed,
@@ -222,14 +234,26 @@ class AbAudioPlayer(private val context: Context? = null) {
                         error = null
                     )
                     UaoPlaybackService.syncPlayback(
-                        context, label, isPlaying = true, isPaused = false,
-                        positionMs = seekToMs.toLong(), durationMs = ready.duration.coerceAtLeast(0).toLong(), isLiveEngine = false
+                        context = context,
+                        title = label,
+                        isPlaying = true,
+                        isPaused = false,
+                        positionMs = seekToMs.toLong(),
+                        durationMs = ready.duration.coerceAtLeast(0).toLong(),
+                        isLiveEngine = false,
+                        artist = artist,
+                        album = album,
+                        artworkPath = artworkPath,
+                        playbackSpeed = currentSpeed
                     )
                 }
                 setOnErrorListener { errMp, what, extra ->
                     if (player === errMp) {
                         _state.value = _state.value.copy(isPlaying = false, error = "MediaPlayer error ($what/$extra)")
-                        UaoPlaybackService.syncPlayback(context, label, false, false, 0L, 0L, isLiveEngine = false)
+                        UaoPlaybackService.syncPlayback(
+                            context, label, false, false, 0L, 0L, isLiveEngine = false,
+                            artist = artist, album = album, artworkPath = artworkPath, playbackSpeed = currentSpeed
+                        )
                     }
                     true
                 }
@@ -237,7 +261,10 @@ class AbAudioPlayer(private val context: Context? = null) {
                     if (!isLooping && player === mp) {
                         _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
                         abandonFocus()
-                        UaoPlaybackService.syncPlayback(context, label, false, false, 0L, 0L, isLiveEngine = false)
+                        UaoPlaybackService.syncPlayback(
+                            context, label, false, false, 0L, 0L, isLiveEngine = false,
+                            artist = artist, album = album, artworkPath = artworkPath, playbackSpeed = currentSpeed
+                        )
                         onTrackCompleted?.invoke()
                     }
                 }
@@ -245,6 +272,28 @@ class AbAudioPlayer(private val context: Context? = null) {
             }
         } catch (e: Exception) {
             _state.value = _state.value.copy(isPlaying = false, error = e.message ?: "Playback failed")
+        }
+    }
+
+    fun updateActiveMetadata(artist: String, album: String, artworkPath: String?) {
+        val cur = _state.value
+        if (cur.activeArtist == artist && cur.activeAlbum == album && cur.artworkPath == artworkPath) return
+        val next = cur.copy(activeArtist = artist, activeAlbum = album, artworkPath = artworkPath)
+        _state.value = next
+        if (next.isPlaying || (next.activePath != null && next.durationMs > 0)) {
+            UaoPlaybackService.syncPlayback(
+                context = context,
+                title = next.activeLabel,
+                isPlaying = next.isPlaying,
+                isPaused = !next.isPlaying && next.activePath != null,
+                positionMs = next.positionMs.toLong(),
+                durationMs = next.durationMs.toLong(),
+                isLiveEngine = false,
+                artist = artist,
+                album = album,
+                artworkPath = artworkPath,
+                playbackSpeed = next.playbackSpeed
+            )
         }
     }
 
@@ -304,6 +353,22 @@ class AbAudioPlayer(private val context: Context? = null) {
         setPlaybackSpeed(next)
     }
 
+    fun pauseIfPlaying() {
+        val mp = player ?: return
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                val st = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+                _state.value = st
+                UaoPlaybackService.syncPlayback(
+                    context, st.activeLabel, false, true, st.positionMs.toLong(), st.durationMs.toLong(),
+                    isLiveEngine = false, artist = st.activeArtist, album = st.activeAlbum,
+                    artworkPath = st.artworkPath, playbackSpeed = st.playbackSpeed
+                )
+            }
+        }
+    }
+
     fun togglePause() {
         val mp = player ?: return
         runCatching {
@@ -311,14 +376,22 @@ class AbAudioPlayer(private val context: Context? = null) {
                 mp.pause()
                 val st = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
                 _state.value = st
-                UaoPlaybackService.syncPlayback(context, st.activeLabel, false, true, st.positionMs.toLong(), st.durationMs.toLong(), isLiveEngine = false)
+                UaoPlaybackService.syncPlayback(
+                    context, st.activeLabel, false, true, st.positionMs.toLong(), st.durationMs.toLong(),
+                    isLiveEngine = false, artist = st.activeArtist, album = st.activeAlbum,
+                    artworkPath = st.artworkPath, playbackSpeed = st.playbackSpeed
+                )
             } else {
                 if (requestFocus()) {
                     LiveAudioPlayer.stop()
                     mp.start()
                     val st = _state.value.copy(isPlaying = true, positionMs = mp.currentPosition)
                     _state.value = st
-                    UaoPlaybackService.syncPlayback(context, st.activeLabel, true, false, st.positionMs.toLong(), st.durationMs.toLong(), isLiveEngine = false)
+                    UaoPlaybackService.syncPlayback(
+                        context, st.activeLabel, true, false, st.positionMs.toLong(), st.durationMs.toLong(),
+                        isLiveEngine = false, artist = st.activeArtist, album = st.activeAlbum,
+                        artworkPath = st.artworkPath, playbackSpeed = st.playbackSpeed
+                    )
                 }
             }
         }
@@ -331,6 +404,13 @@ class AbAudioPlayer(private val context: Context? = null) {
             mp.seekTo(safe)
             _state.value = _state.value.copy(positionMs = safe)
         }
+    }
+
+    fun seekByDelta(deltaMs: Int) {
+        val cur = currentPositionMs()
+        val dur = _state.value.durationMs.coerceAtLeast(0)
+        val target = if (dur > 0) (cur + deltaMs).coerceIn(0, dur) else (cur + deltaMs).coerceAtLeast(0)
+        seekTo(target)
     }
 
     fun currentPositionMs(): Int = runCatching {
