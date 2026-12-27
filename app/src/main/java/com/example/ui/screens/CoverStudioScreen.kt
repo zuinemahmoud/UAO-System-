@@ -33,11 +33,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.cover.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,8 +61,12 @@ import java.io.FileOutputStream
 @Composable
 fun CoverStudioScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit,
     defaultProfile: com.example.core.models.ArtistProfile? = null
 ) {
@@ -64,6 +74,7 @@ fun CoverStudioScreen(
     val scope = rememberCoroutineScope()
     val bitmapLock = remember { Any() }
     val undoStack = remember { CoverUndoStack() }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
 
     var project by remember(track?.id) {
         mutableStateOf(
@@ -627,14 +638,43 @@ fun CoverStudioScreen(
 
             item {
                 ContextualAutoModuleCard(
-                    moduleTitle = "Cover Studio",
+                    moduleTitle = "Cover Studio IA",
+                    suggestion = autoSuggestion,
                     onRunAuto = {
-                        val (t, a, s) = com.example.core.autopilot.ContextualAutoEngine.suggestCoverFields(
+                        val (t, a, s) = ContextualAutoEngine.suggestCoverFields(
                             track, project.title, project.artist, defaultProfile
                         )
-                        mutateProject { it.copy(title = t, artist = a, subtitle = s) }
-                        onMessage("Typographie auto proposée (artwork conservé)")
+                        val styleSug = ContextualAutoEngine.suggestForCoverStyle(track, analysis)
+                        autoSuggestion = styleSug
+                        val pal = CoverProjectStore.curatedPalettes.firstOrNull { it.id == styleSug.coverSuggestedPaletteId }
+                        mutateProject { cur ->
+                            cur.copy(
+                                title = t,
+                                artist = a,
+                                subtitle = s,
+                                patternType = styleSug.coverSuggestedPattern ?: cur.patternType,
+                                primaryColorArgb = pal?.primaryArgb ?: cur.primaryColorArgb,
+                                secondaryColorArgb = pal?.secondaryArgb ?: cur.secondaryColorArgb,
+                                accentColorArgb = pal?.accentArgb ?: cur.accentColorArgb,
+                                textColorArgb = pal?.textArgb ?: cur.textColorArgb
+                            )
+                        }
+                        onMessage(styleSug.title)
                     }
+                )
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.COVER_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Palette & style adaptés à l'ambiance",
+                        "Texte & sous-titre percutants",
+                        "Vérifier contraste et lisibilité 1080px"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
                 )
             }
 

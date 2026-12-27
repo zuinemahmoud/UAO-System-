@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,15 +20,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.core.ai.AIProviderManager
+import com.example.core.ai.AiUsageTracker
 import com.example.core.ai.LocalLlmRuntimeEngine
+import com.example.core.ai.SecureKeyVault
 import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ExportFormat
+import com.example.core.models.FullscreenPlayerMode
 import com.example.core.models.LibraryDisplayStyle
+import com.example.core.models.MiniPlayerStyle
 import com.example.core.models.PlayerPresentationMode
+import com.example.core.playback.FloatingOverlayService
 import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.core.runtime.PerformanceMode
 import com.example.core.storage.UaoStorageManager
@@ -33,8 +46,20 @@ import com.example.data.db.WatchedFolderEntity
 import com.example.data.prefs.AppExperienceTier
 import com.example.data.prefs.UaoPreferences
 import com.example.data.prefs.UiExperienceMode
+import com.example.ui.components.formatDuration
 import com.example.ui.theme.UaoThemeId
+import java.io.File
 import java.util.Locale
+
+private enum class OptionsSection(val label: String) {
+    ALL("Tout"),
+    INTERFACE("Interface"),
+    AI("IA & Modèles"),
+    AUDIO("Audio & Export"),
+    PLAYER("Lecteur"),
+    STORAGE("Stockage & SAF"),
+    PROFILES("Studio & Profils")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,13 +114,48 @@ fun OptionsScreen(
     onOpenAiCenter: () -> Unit = {},
     onOpenLlmCenter: () -> Unit = {},
     onSelectExperienceTier: (AppExperienceTier) -> Unit = {},
+    onSetFullscreenPlayerMode: (FullscreenPlayerMode) -> Unit = {},
+    onSetMiniPlayerStyle: (MiniPlayerStyle) -> Unit = {},
+    onSetFloatingOverlayEnabled: (Boolean) -> Unit = {},
+    onSetAnimatedIconsEnabled: (Boolean) -> Unit = {},
+    onSetVariedIconColors: (Boolean) -> Unit = {},
+    onResetFloatingButtonPosition: () -> Unit = {},
+    onClearPlaybackCompatCache: () -> Unit = {},
+    onOpenQuickAccess: () -> Unit = {},
     onMessage: (String) -> Unit = {},
     onNavigateBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val hwProfile = remember { HardwareAdaptationEngine.detect(context) }
     val activeGgufModel by LocalLlmRuntimeEngine.activeModel.collectAsState()
     var aiGlobalCfg by remember { mutableStateOf(AIProviderManager.getGlobalConfig(context)) }
+    var aiUsage by remember { mutableStateOf(AiUsageTracker.snapshot(context)) }
+    var playbackCompatCacheBytes by remember {
+        val dir = File(context.cacheDir, "uao_playback_cache")
+        val size = if (dir.exists()) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+        mutableLongStateOf(size)
+    }
+    var selectedSection by remember { mutableStateOf(OptionsSection.ALL) }
+    var showOverlayPermissionDialog by remember { mutableStateOf(false) }
+    var awaitingOverlayResult by remember { mutableStateOf(false) }
+    val overlayDeniedMsg = stringResource(R.string.floating_overlay_denied)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingOverlayResult) {
+                awaitingOverlayResult = false
+                if (FloatingOverlayService.canDrawOverlays(context)) {
+                    onSetFloatingOverlayEnabled(true)
+                } else {
+                    onSetFloatingOverlayEnabled(false)
+                    onMessage(overlayDeniedMsg)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val activeProvider = remember(aiGlobalCfg) {
         val providers = AIProviderManager.listProviders(context)
         providers.firstOrNull { it.isDefault && it.enabled } ?: providers.firstOrNull { it.enabled }
@@ -125,6 +185,15 @@ fun OptionsScreen(
     var autoCleanTemp by remember(prefs.autoCleanTempOnExit) { mutableStateOf(prefs.autoCleanTempOnExit) }
     var unloadIdleModels by remember(prefs.unloadIdleModels) { mutableStateOf(prefs.unloadIdleModels) }
     var playerMode by remember(prefs.playerMode) { mutableStateOf(PlayerPresentationMode.fromId(prefs.playerMode)) }
+    var fullscreenPlayerMode by remember(prefs.fullscreenPlayerMode, prefs.playerMode) {
+        mutableStateOf(FullscreenPlayerMode.fromId(prefs.fullscreenPlayerMode.ifBlank { prefs.playerMode }))
+    }
+    var miniPlayerStyle by remember(prefs.miniPlayerStyle) {
+        mutableStateOf(MiniPlayerStyle.fromId(prefs.miniPlayerStyle))
+    }
+    var floatingOverlayEnabled by remember(prefs.floatingOverlayEnabled) {
+        mutableStateOf(prefs.floatingOverlayEnabled && FloatingOverlayService.canDrawOverlays(context))
+    }
     var playerVolume by remember(prefs.playerVolume) { mutableFloatStateOf(prefs.playerVolume) }
     var defaultPlaybackSpeed by remember(prefs.defaultPlaybackSpeed) { mutableFloatStateOf(prefs.defaultPlaybackSpeed) }
     var playerAutoPlayNext by remember(prefs.playerAutoPlayNext) { mutableStateOf(prefs.playerAutoPlayNext) }
@@ -143,7 +212,44 @@ fun OptionsScreen(
     var defaultDitherEnabled by remember(prefs.defaultDitherEnabled) { mutableStateOf(prefs.defaultDitherEnabled) }
 
     val q = searchQuery.trim().lowercase(Locale.ROOT)
-    fun matches(text: String): Boolean = q.isEmpty() || text.lowercase(Locale.ROOT).contains(q)
+    fun matches(section: OptionsSection, text: String): Boolean {
+        val secMatch = selectedSection == OptionsSection.ALL || selectedSection == section
+        val textMatch = q.isEmpty() || text.lowercase(Locale.ROOT).contains(q)
+        return secMatch && textMatch
+    }
+    val hasPendingChanges = remember(
+        selectedTheme, selectedExp, selectedPerf, manualChunkFrames, manualParallelWorkers, manualMaxRamMb,
+        targetLufs, ceilingDbtp, monoMakerHz, loudnessMatchAb, autoCleanTemp, unloadIdleModels,
+        playerMode, playerVolume, defaultPlaybackSpeed, playerAutoPlayNext, libraryDisplayStyle,
+        floatingMenuEnabled, floatingPlayerDefaultVisible, compactUiDensity, showTelemetryBadges,
+        defaultExportFormat, defaultExportBitDepth, defaultExportSampleRate, defaultDitherEnabled, prefs
+    ) {
+        selectedTheme != UaoThemeId.fromId(prefs.themeId, prefs.darkTheme) ||
+            selectedExp != UiExperienceMode.fromId(prefs.uiExperienceMode) ||
+            selectedPerf != (PerformanceMode.entries.firstOrNull { it.name == prefs.performanceMode } ?: PerformanceMode.AUTO) ||
+            manualChunkFrames != prefs.manualChunkFrames ||
+            manualParallelWorkers != prefs.manualParallelWorkers ||
+            manualMaxRamMb != prefs.manualMaxRamMb ||
+            kotlin.math.abs(targetLufs - prefs.defaultTargetLufs) > 0.01f ||
+            kotlin.math.abs(ceilingDbtp - prefs.defaultCeilingDbtp) > 0.01f ||
+            kotlin.math.abs(monoMakerHz - prefs.defaultMonoMakerHz) > 0.5f ||
+            loudnessMatchAb != prefs.defaultLoudnessMatchAb ||
+            autoCleanTemp != prefs.autoCleanTempOnExit ||
+            unloadIdleModels != prefs.unloadIdleModels ||
+            playerMode != PlayerPresentationMode.fromId(prefs.playerMode) ||
+            kotlin.math.abs(playerVolume - prefs.playerVolume) > 0.01f ||
+            kotlin.math.abs(defaultPlaybackSpeed - prefs.defaultPlaybackSpeed) > 0.01f ||
+            playerAutoPlayNext != prefs.playerAutoPlayNext ||
+            libraryDisplayStyle != LibraryDisplayStyle.fromId(prefs.defaultLibraryDisplayStyle) ||
+            floatingMenuEnabled != prefs.floatingMenuEnabled ||
+            floatingPlayerDefaultVisible != prefs.floatingPlayerDefaultVisible ||
+            compactUiDensity != prefs.compactUiDensity ||
+            showTelemetryBadges != prefs.showTelemetryBadges ||
+            defaultExportFormat.name != prefs.defaultExportFormat ||
+            defaultExportBitDepth != prefs.defaultExportBitDepth ||
+            defaultExportSampleRate != prefs.defaultExportSampleRate ||
+            defaultDitherEnabled != prefs.defaultDitherEnabled
+    }
 
     Scaffold(
         topBar = {
@@ -182,14 +288,28 @@ fun OptionsScreen(
                             }
                         }
                     },
-                    placeholder = { Text("Rechercher un réglage (IA, LLM, PrivateLM, Export, Bibliothèque, RAM…)…") },
+                    placeholder = { Text("Rechercher un réglage (IA, LLM, SAF, Profils, Export, RAM…)…") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )
             }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(OptionsSection.entries, key = { it.name }) { section ->
+                        FilterChip(
+                            selected = selectedSection == section,
+                            onClick = { selectedSection = section },
+                            label = { Text(section.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("options_section_${section.name.lowercase()}")
+                        )
+                    }
+                }
+            }
 
             // 1. Themes, UI Experience & Floating Controls
-            if (matches("theme themes couleur apparence sombre clair palette flottant menu lecteur densite badges experience normal expert")) {
+            if (matches(OptionsSection.INTERFACE, "theme themes couleur apparence sombre clair palette monochrome flottant menu lecteur densite badges experience normal simple expert icones animees")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_theme_card")) {
                         Column(
@@ -204,6 +324,48 @@ fun OptionsScreen(
                             com.example.ui.components.ThemeSwatchPicker(
                                 selectedTheme = selectedTheme,
                                 onSelectTheme = { tid -> selectedTheme = tid }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedTheme.isMonochrome,
+                                    onClick = {
+                                        selectedTheme = when {
+                                            !selectedTheme.isMonochrome && selectedTheme.isDark -> UaoThemeId.MONOCHROME_OLED
+                                            !selectedTheme.isMonochrome -> UaoThemeId.MONOCHROME_LIGHT
+                                            selectedTheme.isDark -> UaoThemeId.DARK_STUDIO
+                                            else -> UaoThemeId.LIGHT_STUDIO
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Contrast, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text(if (selectedTheme.isMonochrome) "Mono actif" else "Thème Monochrome", maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_quick_mono_chip")
+                                )
+                                FilledTonalButton(
+                                    onClick = onOpenQuickAccess,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_open_quick_access")
+                                ) {
+                                    com.example.ui.components.AnimatedBoltIcon(
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        size = 16.dp
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Accès rapide", maxLines = 1)
+                                }
+                            }
+                            OptionsSwitchRow(
+                                label = "Icônes animées (respecte Réduire les animations)",
+                                checked = prefs.animatedIconsEnabled,
+                                onCheckedChange = onSetAnimatedIconsEnabled,
+                                testTag = "options_switch_animated_icons"
+                            )
+                            OptionsSwitchRow(
+                                label = "Couleurs d'icônes variées par module",
+                                checked = prefs.variedIconColors,
+                                onCheckedChange = onSetVariedIconColors,
+                                testTag = "options_switch_varied_icon_colors"
                             )
                             val currentTier = remember(prefs.appExperienceTier) {
                                 AppExperienceTier.fromId(prefs.appExperienceTier)
@@ -263,8 +425,14 @@ fun OptionsScreen(
             }
 
             // 2. AI Center, PrivateLM, Custom Endpoints & LLM Center
-            if (matches("ia llm privatelms privatelm api endpoint auto discovery gguf tflite offline hors ligne modeles intelligence")) {
+            if (matches(OptionsSection.AI, "ia llm privatelms privatelm api endpoint auto discovery gguf tflite offline hors ligne modeles intelligence keystore vault stats")) {
                 item {
+                    val configuredKeysCount = remember(aiGlobalCfg) {
+                        val providerKeys = AIProviderManager.listProviders(context).count { AIProviderManager.hasApiKey(context, it) }
+                        val extraKeys = listOf(AIProviderManager.ACOUSTID_SECRET_SLOT, AIProviderManager.WATERMARK_SECRET_SLOT)
+                            .count { SecureKeyVault.hasSecret(context, it) }
+                        providerKeys + extraKeys
+                    }
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_smart_intelligence_center")) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -280,6 +448,42 @@ fun OptionsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text("Profils rapides IA :", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = aiGlobalCfg.strictOfflineMode,
+                                    onClick = {
+                                        val updated = aiGlobalCfg.copy(strictOfflineMode = true, useLoadedLocalGgufFirst = true)
+                                        AIProviderManager.setGlobalConfig(context, updated)
+                                        aiGlobalCfg = updated
+                                    },
+                                    label = { Text("Hors-ligne", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_ai_preset_offline")
+                                )
+                                FilterChip(
+                                    selected = !aiGlobalCfg.strictOfflineMode && aiGlobalCfg.useLoadedLocalGgufFirst,
+                                    onClick = {
+                                        val updated = aiGlobalCfg.copy(strictOfflineMode = false, useLoadedLocalGgufFirst = true)
+                                        AIProviderManager.setGlobalConfig(context, updated)
+                                        aiGlobalCfg = updated
+                                    },
+                                    label = { Text("GGUF d'abord", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_ai_preset_gguf")
+                                )
+                                FilterChip(
+                                    selected = !aiGlobalCfg.strictOfflineMode && !aiGlobalCfg.useLoadedLocalGgufFirst,
+                                    onClick = {
+                                        val updated = aiGlobalCfg.copy(strictOfflineMode = false, useLoadedLocalGgufFirst = false)
+                                        AIProviderManager.setGlobalConfig(context, updated)
+                                        aiGlobalCfg = updated
+                                    },
+                                    label = { Text("API hybride", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_ai_preset_hybrid")
+                                )
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(10.dp),
@@ -295,6 +499,11 @@ fun OptionsScreen(
                                         "Fournisseur IA actif : ${activeProvider?.displayName ?: "Moteur natif hors ligne"} (${activeProvider?.modelName ?: "UAO DSP"})",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Coffre Keystore AES-256-GCM : $configuredKeysCount clé(s) · Requêtes IA : ${aiUsage.requestCount} (${aiUsage.outputChars} car. générés)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -339,13 +548,30 @@ fun OptionsScreen(
                                     Text("Centre LLM")
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onOpenModelManager,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("options_open_model_manager")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Catalogue & Import Modèles (GGUF / TFLite)")
+                                OutlinedButton(
+                                    onClick = onOpenModelManager,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_open_model_manager")
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Modèles GGUF", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        AiUsageTracker.reset(context)
+                                        aiUsage = AiUsageTracker.snapshot(context)
+                                        onMessage("Compteurs d'usage IA réinitialisés.")
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_reset_ai_stats")
+                                ) {
+                                    Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reset stats IA", maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -353,7 +579,7 @@ fun OptionsScreen(
             }
 
             // 3. Audio, Mastering & Default Export
-            if (matches("audio lufs mastering ceiling true peak mono maker export wav flac mp3 aac opus dither sample rate bit depth")) {
+            if (matches(OptionsSection.AUDIO, "audio lufs mastering ceiling true peak mono maker export wav flac mp3 aac opus dither sample rate bit depth")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_audio_mastering_card")) {
                         Column(
@@ -434,7 +660,7 @@ fun OptionsScreen(
             }
 
             // 4. Library & Player Preferences
-            if (matches("bibliotheque lecteur player volume vitesse speed cover liste details auto play suivant")) {
+            if (matches(OptionsSection.PLAYER, "bibliotheque lecteur player volume vitesse speed cover liste details auto play suivant bouton flottant overlay reprise")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_library_player_card")) {
                         Column(
@@ -460,7 +686,19 @@ fun OptionsScreen(
                                     )
                                 }
                             }
-                            Text("Volume lecteur : ${(playerVolume * 100).toInt()} %", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Volume lecteur : ${(playerVolume * 100).toInt()} %", style = MaterialTheme.typography.bodySmall)
+                                TextButton(
+                                    onClick = { playerVolume = if (playerVolume > 0.05f) 0f else 1f },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("options_toggle_mute")
+                                ) {
+                                    Text(if (playerVolume > 0.05f) "Muet" else "Rétablir 100%")
+                                }
+                            }
                             Slider(
                                 value = playerVolume,
                                 onValueChange = { playerVolume = it },
@@ -488,19 +726,108 @@ fun OptionsScreen(
                                     )
                                 }
                             }
+                            Text(stringResource(R.string.player_open_fullscreen), style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FullscreenPlayerMode.entries.forEach { fm ->
+                                    val fmLabel = when (fm) {
+                                        FullscreenPlayerMode.COVER -> stringResource(R.string.player_mode_cover)
+                                        FullscreenPlayerMode.LIST -> stringResource(R.string.player_mode_list)
+                                        FullscreenPlayerMode.DETAIL -> stringResource(R.string.player_mode_detail)
+                                    }
+                                    FilterChip(
+                                        selected = fullscreenPlayerMode == fm,
+                                        onClick = {
+                                            fullscreenPlayerMode = fm
+                                            onSetFullscreenPlayerMode(fm)
+                                        },
+                                        label = { Text(fmLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_fullscreen_mode_${fm.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(stringResource(R.string.player_mini_style_label), style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MiniPlayerStyle.entries.forEach { style ->
+                                    val styleLabel = when (style) {
+                                        MiniPlayerStyle.BAR -> stringResource(R.string.player_mini_style_bar)
+                                        MiniPlayerStyle.BUTTON -> stringResource(R.string.player_mini_style_button)
+                                        MiniPlayerStyle.AUTO -> stringResource(R.string.player_mini_style_auto)
+                                    }
+                                    FilterChip(
+                                        selected = miniPlayerStyle == style,
+                                        onClick = {
+                                            miniPlayerStyle = style
+                                            onSetMiniPlayerStyle(style)
+                                        },
+                                        label = { Text(styleLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_mini_style_${style.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            OptionsSwitchRow(
+                                label = stringResource(R.string.floating_overlay_title),
+                                checked = floatingOverlayEnabled,
+                                onCheckedChange = { enable ->
+                                    if (!enable) {
+                                        floatingOverlayEnabled = false
+                                        onSetFloatingOverlayEnabled(false)
+                                    } else if (FloatingOverlayService.canDrawOverlays(context)) {
+                                        floatingOverlayEnabled = true
+                                        onSetFloatingOverlayEnabled(true)
+                                    } else {
+                                        showOverlayPermissionDialog = true
+                                    }
+                                },
+                                testTag = "options_switch_floating_overlay"
+                            )
+                            Text(
+                                text = stringResource(R.string.floating_overlay_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             OptionsSwitchRow(
                                 label = "Enchaîner automatiquement la file d'attente",
                                 checked = playerAutoPlayNext,
                                 onCheckedChange = { playerAutoPlayNext = it },
                                 testTag = "options_switch_autoplay"
                             )
+                            val resumeInfo = if (prefs.lastTrackId > 0L) {
+                                "Reprise mémorisée : piste #${prefs.lastTrackId} à ${formatDuration(prefs.lastPositionMs.toLong())}"
+                            } else {
+                                "Aucune lecture interrompue mémorisée"
+                            }
+                            Text(
+                                "$resumeInfo · Bouton flottant (${(prefs.floatingButtonX * 100).toInt()} %, ${(prefs.floatingButtonY * 100).toInt()} %)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = onResetFloatingButtonPosition,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("options_reset_floating_pos")
+                            ) {
+                                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Réinitialiser la position du bouton flottant")
+                            }
                         }
                     }
                 }
             }
 
             // 5. Performance, DSP Chunks, RAM & Storage
-            if (matches("performance dsp ram chunk worker threads cache temp dossiers saf sante profils stockage")) {
+            if (matches(OptionsSection.STORAGE, "performance dsp ram chunk worker threads cache temp dossiers saf sante stockage 16 bit")) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth().testTag("options_perf_storage_card")) {
                         Column(
@@ -584,35 +911,62 @@ fun OptionsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = onClearTemp,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_clear_temp")
-                                ) {
-                                    Text("Vider cache")
-                                }
-                                OutlinedButton(
-                                    onClick = onRunHealthScan,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_health_scan")
-                                ) {
-                                    Text("Scan santé")
-                                }
-                                OutlinedButton(
-                                    onClick = { folderPicker.launch(null) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_add_saf_folder")
-                                ) {
-                                    Text("+ SAF")
-                                }
-                            }
                         }
                     }
+                }
+                item {
+                    OptionsWatchedFoldersAndStorageCard(
+                        storageUsage = storageUsage,
+                        playbackCompatCacheBytes = playbackCompatCacheBytes,
+                        watchedFolders = watchedFolders,
+                        onAddSafFolder = { folderPicker.launch(null) },
+                        onRescanWatchedFolder = onRescanWatchedFolder,
+                        onRemoveWatchedFolder = onRemoveWatchedFolder,
+                        onClearTemp = onClearTemp,
+                        onClearPlaybackCompatCache = {
+                            onClearPlaybackCompatCache()
+                            playbackCompatCacheBytes = 0L
+                        },
+                        onRunHealthScan = onRunHealthScan
+                    )
+                }
+            }
+
+            // 6. Studio Identity & Artist Profiles
+            if (matches(OptionsSection.PROFILES, "studio identite droits copyright pays langue profil artiste quick tag")) {
+                item {
+                    OptionsStudioIdentityCard(
+                        prefs = prefs,
+                        onSaveSetupConfig = onSaveSetupConfig
+                    )
+                }
+                item {
+                    OptionsArtistProfilesCard(
+                        artistProfiles = artistProfiles,
+                        onSaveArtistProfile = onSaveArtistProfile,
+                        onDuplicateArtistProfile = onDuplicateArtistProfile,
+                        onSetDefaultArtistProfile = onSetDefaultArtistProfile,
+                        onDeleteArtistProfile = onDeleteArtistProfile
+                    )
                 }
             }
 
             item {
+                if (hasPendingChanges) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("options_unsaved_banner")
+                    ) {
+                        Text(
+                            "Modifications locales en attente — appuyez sur Enregistrer pour appliquer.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -654,6 +1008,7 @@ fun OptionsScreen(
                                 defaultPlaybackSpeed,
                                 playerAutoPlayNext
                             )
+                            onMessage("Réglages UAO enregistrés.")
                         },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("options_save_button")
                     ) {
@@ -663,29 +1018,52 @@ fun OptionsScreen(
             }
         }
     }
-}
 
-@Composable
-private fun OptionsSwitchRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f).padding(end = 8.dp)
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
+    if (showOverlayPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showOverlayPermissionDialog = false
+                floatingOverlayEnabled = false
+            },
+            title = { Text(stringResource(R.string.floating_overlay_dialog_title)) },
+            text = { Text(stringResource(R.string.floating_overlay_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showOverlayPermissionDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !FloatingOverlayService.canDrawOverlays(context)) {
+                            awaitingOverlayResult = true
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching { context.startActivity(intent) }.onFailure {
+                                awaitingOverlayResult = false
+                                floatingOverlayEnabled = false
+                                onMessage(overlayDeniedMsg)
+                            }
+                        } else {
+                            floatingOverlayEnabled = true
+                            onSetFloatingOverlayEnabled(true)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("floating_overlay_confirm_button")
+                ) {
+                    Text(stringResource(R.string.floating_overlay_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showOverlayPermissionDialog = false
+                        floatingOverlayEnabled = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
         )
     }
 }
+

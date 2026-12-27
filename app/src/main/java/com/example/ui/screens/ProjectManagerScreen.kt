@@ -18,13 +18,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.projects.ProjectLoadResult
 import com.example.core.projects.ProjectStore
 import com.example.core.projects.UaoProject
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +43,12 @@ import java.util.Locale
 @Composable
 fun ProjectManagerScreen(
     activeTrack: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
+    onOpenModule: (ModuleType) -> Unit = {},
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onBack: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -46,6 +57,8 @@ fun ProjectManagerScreen(
     var projects by remember { mutableStateOf<List<UaoProject>>(emptyList()) }
     var corruptState by remember { mutableStateOf<ProjectLoadResult.Corrupted?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var autoSuggestion by remember(activeTrack?.id, analysis?.analyzedAt) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var confirmResetCorrupt by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<UaoProject?>(null) }
@@ -55,6 +68,16 @@ fun ProjectManagerScreen(
     var newStyle by remember { mutableStateOf("UNIVERSAL") }
     var newBpm by remember { mutableStateOf("120") }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    val visibleProjects = remember(projects, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) projects else projects.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.notes.lowercase().contains(q) ||
+                it.masteringStyle.lowercase().contains(q)
+        }
+    }
 
     LaunchedEffect(storage.projectsDir) {
         loading = true
@@ -138,37 +161,63 @@ fun ProjectManagerScreen(
             }
 
             item {
-                Button(
-                    onClick = {
-                        editingProject = null
-                        newTitle = activeTrack?.displayName?.substringBeforeLast('.') ?: "New Studio Session"
-                        newArtist = ""
-                        newNotes = ""
-                        newStyle = "UNIVERSAL"
-                        newBpm = "120"
-                        showCreate = true
-                    },
-                    enabled = !loading && corruptState == null,
-                    modifier = Modifier.fillMaxWidth().testTag("project_create_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New Project Session")
+                ContextualAutoModuleCard(
+                    moduleTitle = "Checklist Projet IA",
+                    suggestion = autoSuggestion,
+                    onRunAuto = { autoSuggestion = ContextualAutoEngine.suggestForProjectRelease(activeTrack, analysis) }
+                )
+            }
+            if (autoSuggestion != null) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.METADATA) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Tags (06)") }
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.COVER_STUDIO) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Cover (25)") }
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.EXPORT) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Export (09)") }
+                    }
+                }
+            }
+
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Rechercher un projet…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("project_search_input")
+                    )
+                    Button(
+                        onClick = {
+                            editingProject = null
+                            newTitle = activeTrack?.displayName?.substringBeforeLast('.') ?: "New Studio Session"
+                            newArtist = activeTrack?.artist.orEmpty()
+                            newNotes = ""
+                            newStyle = "UNIVERSAL"
+                            newBpm = "120"
+                            showCreate = true
+                        },
+                        enabled = !loading && corruptState == null,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("project_create_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Nouveau")
+                    }
                 }
             }
 
             if (loading) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
-            } else if (projects.isEmpty() && corruptState == null) {
+            } else if (visibleProjects.isEmpty() && corruptState == null) {
                 item {
                     EmptyStatePanel(
                         icon = Icons.Default.FolderOpen,
-                        title = "No saved projects yet",
+                        title = if (projects.isEmpty()) "No saved projects yet" else "Aucun projet ne correspond",
                         subtitle = "Create a session linked to your active track to keep notes, BPM, mastering target, and immutable version snapshots (v1, v2, …)."
                     )
                 }
             } else {
-                items(projects, key = { it.id }) { p ->
+                items(visibleProjects, key = { it.id }) { p ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -245,7 +294,8 @@ fun ProjectManagerScreen(
                                                 persist(projects.map { if (it.id == p.id) restored else it })
                                                 onMessage("Restored ${s.label} (${s.masteringStyle}, ${s.bpm} BPM)")
                                             },
-                                            label = { Text("Restore ${s.label}") }
+                                            label = { Text("Restore ${s.label}") },
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         )
                                     }
                                 }
@@ -253,6 +303,19 @@ fun ProjectManagerScreen(
                         }
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.PROJECT_MANAGER,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Checklist avant sortie finale",
+                        "Quand créer un snapshot v1/v2 ?",
+                        "Générer notes de mix & mastering"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

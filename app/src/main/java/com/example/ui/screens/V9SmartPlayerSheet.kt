@@ -37,350 +37,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * V9 VLC-Class Now Playing Sheet with queue navigation, gesture shortcuts, speed/repeat/shuffle,
- * favorites, and direct transitions to Queue & 9-Tab Track Intelligence.
+ * Legacy entry point kept only for source compatibility.
+ * Merged into [com.example.ui.components.UaoFullscreenPlayer] backed by the single
+ * shared [com.example.core.playback.UnifiedPlayerState].
  */
+@Deprecated(
+    message = "Merged into UaoFullscreenPlayer backed by UnifiedPlayerState.",
+    replaceWith = ReplaceWith("UaoFullscreenPlayer", "com.example.ui.components.UaoFullscreenPlayer")
+)
 @Composable
 fun V9NowPlayingDialog(
     tracks: List<AudioTrackItem>,
     initialTrack: AudioTrackItem?,
     onPlayTrack: (AudioTrackItem) -> Unit,
-    onOpenTrackIntel: (AudioTrackItem) -> Unit,
-    onOpenQuickActions: (AudioTrackItem) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenTrackIntel: (AudioTrackItem) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenQuickActions: (AudioTrackItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val queueIds = remember(tracks) { tracks.map { it.id } }
-    var queueState by remember(initialTrack, queueIds) {
-        val idx = initialTrack?.let { t -> queueIds.indexOf(t.id) } ?: if (queueIds.isNotEmpty()) 0 else -1
-        mutableStateOf(SmartQueueState(queueTrackIds = queueIds, currentIndex = idx))
+    LaunchedEffect(initialTrack?.id) {
+        val target = initialTrack ?: tracks.firstOrNull()
+        if (target != null) {
+            onPlayTrack(target)
+        }
+        onDismiss()
     }
-    var favorites by remember { mutableStateOf(SmartPlaybackQueue.loadFavorites(context)) }
-    var gestureConfig by remember { mutableStateOf(SmartPlaybackQueue.loadGestureConfig(context)) }
-    var showQueuePane by remember { mutableStateOf(false) }
-    var isPlayingUi by remember { mutableStateOf(initialTrack != null) }
-    var showGesturePrefs by remember { mutableStateOf(false) }
-    var lastHistory by remember { mutableStateOf(SmartPlaybackQueue.loadPlaybackHistory(context)) }
-
-    val currentTrack = remember(queueState, tracks) {
-        val id = queueState.currentTrackId ?: return@remember null
-        tracks.firstOrNull { it.id == id }
-    }
-    val isFav = currentTrack?.id in favorites
-
-    fun playIndex(idx: Int) {
-        val trackId = queueState.queueTrackIds.getOrNull(idx) ?: return
-        val target = tracks.firstOrNull { it.id == trackId } ?: return
-        queueState = queueState.copy(currentIndex = idx)
-        SmartPlaybackQueue.recordPlayback(context, target.id, target.displayName)
-        lastHistory = SmartPlaybackQueue.loadPlaybackHistory(context)
-        isPlayingUi = true
-        onPlayTrack(target)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier
-            .fillMaxWidth()
-            .pointerInput(gestureConfig, currentTrack) {
-                detectHorizontalDragGestures { _, dragAmount ->
-                    if (dragAmount > 60f && gestureConfig.swipeLeftToRightForQueue) {
-                        showQueuePane = true
-                    } else if (dragAmount < -60f && gestureConfig.swipeRightToLeftForIntel && currentTrack != null) {
-                        onOpenTrackIntel(currentTrack)
-                    }
-                }
-            }
-            .pointerInput(gestureConfig) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 80f) {
-                        onDismiss()
-                    } else if (dragAmount < -80f && gestureConfig.swipeUpForNowPlaying) {
-                        showQueuePane = false
-                    }
-                }
-            }
-            .testTag("v9_now_playing_dialog"),
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        if (showQueuePane) Icons.Default.QueueMusic else Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        if (showQueuePane) "Queue & History" else "Now Playing",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = { showGesturePrefs = !showGesturePrefs },
-                    modifier = Modifier.testTag("v9_gesture_prefs_button")
-                ) {
-                    Icon(Icons.Default.Swipe, contentDescription = "Toggle gesture navigation settings")
-                }
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Pane switcher (accessible alternative to swipe gestures)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = !showQueuePane,
-                        onClick = { showQueuePane = false },
-                        label = { Text("Player") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = showQueuePane,
-                        onClick = { showQueuePane = true },
-                        label = { Text("Queue (${queueState.queueTrackIds.size})") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    currentTrack?.let { ct ->
-                        AssistChip(
-                            onClick = { onOpenTrackIntel(ct) },
-                            label = { Text("Intel") },
-                            leadingIcon = { Icon(Icons.Default.Insights, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("v9_open_intel_from_player")
-                        )
-                    }
-                }
-
-                if (showGesturePrefs) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Gesture Navigation", style = MaterialTheme.typography.labelLarge)
-                            GestureSwitchRow("Swipe L→R: Queue", gestureConfig.swipeLeftToRightForQueue) {
-                                gestureConfig = gestureConfig.copy(swipeLeftToRightForQueue = it)
-                                SmartPlaybackQueue.saveGestureConfig(context, gestureConfig)
-                            }
-                            GestureSwitchRow("Swipe R→L: Track Intel", gestureConfig.swipeRightToLeftForIntel) {
-                                gestureConfig = gestureConfig.copy(swipeRightToLeftForIntel = it)
-                                SmartPlaybackQueue.saveGestureConfig(context, gestureConfig)
-                            }
-                            GestureSwitchRow("Swipe Up: Player focus", gestureConfig.swipeUpForNowPlaying) {
-                                gestureConfig = gestureConfig.copy(swipeUpForNowPlaying = it)
-                                SmartPlaybackQueue.saveGestureConfig(context, gestureConfig)
-                            }
-                        }
-                    }
-                }
-
-                if (!showQueuePane) {
-                    if (currentTrack == null) {
-                        Text(
-                            "No tracks in library queue yet. Import audio or generate a test WAV to play.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        currentTrack.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            favorites = SmartPlaybackQueue.toggleFavorite(context, currentTrack.id)
-                                        },
-                                        modifier = Modifier.testTag("v9_favorite_track_button")
-                                    ) {
-                                        Icon(
-                                            if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            contentDescription = if (isFav) "Remove from favorites" else "Add to favorites",
-                                            tint = if (isFav) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                val extOk = SmartPlaybackQueue.isExtensionSupported(currentTrack.format)
-                                Text(
-                                    "${currentTrack.format} · ${currentTrack.sampleRate} Hz · ${formatDuration(currentTrack.durationMs)}" +
-                                        if (extOk) "" else " · Format check needed",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                currentTrack.lastLufs?.let { lufs ->
-                                    Text(
-                                        "Cached LUFS ${"%.1f".format(lufs)} · TP ${"%.1f".format(currentTrack.lastTruePeakDb ?: 0.0)} dBTP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-
-                        // Transport controls
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    val prev = SmartPlaybackQueue.previousIndex(queueState)
-                                    if (prev >= 0) playIndex(prev)
-                                },
-                                modifier = Modifier.testTag("v9_prev_button")
-                            ) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track")
-                            }
-                            FilledIconButton(
-                                onClick = {
-                                    isPlayingUi = !isPlayingUi
-                                    onPlayTrack(currentTrack)
-                                    SmartPlaybackQueue.recordPlayback(context, currentTrack.id, currentTrack.displayName)
-                                },
-                                modifier = Modifier.size(56.dp).testTag("v9_play_pause_button")
-                            ) {
-                                Icon(
-                                    if (isPlayingUi) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isPlayingUi) "Toggle playback" else "Play track",
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val next = SmartPlaybackQueue.nextIndex(queueState)
-                                    if (next >= 0) playIndex(next)
-                                },
-                                modifier = Modifier.testTag("v9_next_button")
-                            ) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next track")
-                            }
-                        }
-
-                        // Repeat / Shuffle / Speed row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = queueState.shuffleEnabled,
-                                onClick = { queueState = queueState.copy(shuffleEnabled = !queueState.shuffleEnabled) },
-                                label = { Text("Shuffle") },
-                                leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                modifier = Modifier.weight(1f).testTag("v9_shuffle_chip")
-                            )
-                            FilterChip(
-                                selected = queueState.repeatMode != RepeatMode.OFF,
-                                onClick = { queueState = queueState.copy(repeatMode = SmartPlaybackQueue.cycleRepeatMode(queueState.repeatMode)) },
-                                label = { Text(queueState.repeatMode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = {
-                                    Icon(
-                                        if (queueState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.weight(1f).testTag("v9_repeat_chip")
-                            )
-                            AssistChip(
-                                onClick = { queueState = queueState.copy(playbackSpeed = SmartPlaybackQueue.cyclePlaybackSpeed(queueState.playbackSpeed)) },
-                                label = { Text("${queueState.playbackSpeed}x") },
-                                modifier = Modifier.testTag("v9_speed_chip")
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { onOpenQuickActions(currentTrack) },
-                            modifier = Modifier.fillMaxWidth().testTag("v9_open_quick_actions_from_player")
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Quick Actions for this Track")
-                        }
-                        Text(
-                            "Swipe L→R for Queue · Swipe R→L for Track Intel · Swipe down to close",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 300.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(queueState.queueTrackIds.withIndex().toList(), key = { "${it.index}_${it.value}" }) { (idx, trackId) ->
-                            val t = tracks.firstOrNull { it.id == trackId } ?: return@items
-                            val active = idx == queueState.currentIndex
-                            Surface(
-                                color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { playIndex(idx) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(t.displayName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${t.format} · ${formatDuration(t.durationMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (t.id in favorites) {
-                                        Icon(Icons.Default.Favorite, contentDescription = "Favorite", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                    }
-                                    if (active) {
-                                        Icon(Icons.Default.Equalizer, contentDescription = "Current track", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                        if (lastHistory.isNotEmpty()) {
-                            item {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                Text("Recent History (${lastHistory.size})", style = MaterialTheme.typography.labelLarge)
-                            }
-                            items(lastHistory.take(5), key = { "hist_${it.trackId}_${it.playedAtMs}" }) { h ->
-                                Text("• ${h.displayName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
 }
 
 @Composable
@@ -405,17 +85,28 @@ fun V9TrackIntelligenceDialog(
     track: AudioTrackItem,
     latestAnalysis: AnalysisResult?,
     onOpenQuickActions: (AudioTrackItem) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenModule: (ModuleType, AudioTrackItem) -> Unit = { _, _ -> },
+    onRunAnalyze: (AudioTrackItem) -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedTab by remember { mutableStateOf(TrackIntelTab.IDENTIFIERS) }
     var sheetData by remember(track.id, latestAnalysis) { mutableStateOf<TrackIntelligenceSheetData?>(null) }
 
+    val matchingAnalysis = remember(track.id, latestAnalysis) {
+        latestAnalysis?.takeIf {
+            it.filePath == track.filePath || it.sha256.equals(track.sha256, ignoreCase = true)
+        }
+    }
+    val intelScore = remember(matchingAnalysis) {
+        matchingAnalysis?.let { com.example.core.intelligence.SmartIntelligenceOrchestrator.score(it) }
+    }
+    val intelReport = remember(matchingAnalysis) {
+        matchingAnalysis?.let { AudioIntelligenceEngine.analyze(it) }
+    }
+
     LaunchedEffect(track.id, latestAnalysis) {
         sheetData = withContext(Dispatchers.IO) {
-            val matchingAnalysis = latestAnalysis?.takeIf {
-                it.filePath == track.filePath || it.sha256.equals(track.sha256, ignoreCase = true)
-            }
             TrackIntelligenceBuilder.build(context, track, matchingAnalysis)
         }
     }
@@ -436,14 +127,104 @@ fun V9TrackIntelligenceDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Real AI Health Score Summary Banner
+                Surface(
+                    color = if (intelScore != null) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("v9_intel_ai_banner")
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (intelScore != null && intelReport != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Score santé IA : ${intelScore.overallScore}/100",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    "${intelReport.anomalies.size} anomalie(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Text(
+                                "LUFS ${"%.1f".format(matchingAnalysis!!.lufsIntegrated)} · TP ${"%.2f".format(matchingAnalysis.truePeakDbtp)} dBTP · Clips ${matchingAnalysis.clippingSamples} · Stéréo ${"%.2f".format(matchingAnalysis.stereoCorrelation)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        } else {
+                            Text(
+                                "Non analysé — lancez l'analyse DSP pour obtenir le score santé et les recommandations IA.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        onRunAnalyze(track)
+                                        onDismiss()
+                                    },
+                                    label = { Text(if (matchingAnalysis == null) "Analyser" else "Ré-analyser") },
+                                    leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("v9_intel_action_analyze")
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        onOpenModule(ModuleType.CLEANING, track)
+                                        onDismiss()
+                                    },
+                                    label = { Text("Clean") },
+                                    leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("v9_intel_action_clean")
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        onOpenModule(ModuleType.MASTER, track)
+                                        onDismiss()
+                                    },
+                                    label = { Text("Master V9") },
+                                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("v9_intel_action_master")
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        onOpenModule(ModuleType.METADATA, track)
+                                        onDismiss()
+                                    },
+                                    label = { Text("Tags") },
+                                    leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("v9_intel_action_metadata")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(TrackIntelTab.entries) { tab ->
                         FilterChip(
                             selected = selectedTab == tab,
                             onClick = { selectedTab = tab },
                             label = { Text(tab.label, maxLines = 1) },
-                            modifier = Modifier.testTag("v9_intel_tab_${tab.name.lowercase()}")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("v9_intel_tab_${tab.name.lowercase()}")
                         )
                     }
                 }
@@ -461,7 +242,7 @@ fun V9TrackIntelligenceDialog(
                 } else {
                     val rows = loaded.tabs[selectedTab].orEmpty()
                     LazyColumn(
-                        modifier = Modifier.heightIn(max = 310.dp),
+                        modifier = Modifier.heightIn(max = 250.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(rows) { lv ->
@@ -499,22 +280,26 @@ fun V9TrackIntelligenceDialog(
                 }
                 OutlinedButton(
                     onClick = { onOpenQuickActions(track) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open Quick Actions")
+                    Text("Ouvrir Quick Actions")
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Fermer")
+            }
+        }
     )
 }
 
 /**
  * V9 Quick Actions Center Dialog.
  * Lists all 17 real engine-backed studio actions with search, categories, favorites,
- * compatibility flags, confirmation notices, and numeric-only AI recommendations.
+ * compatibility flags, confirmation notices, and directly clickable numeric-only AI recommendations.
  */
 @Composable
 fun V9QuickActionsDialog(
@@ -556,9 +341,26 @@ fun V9QuickActionsDialog(
         modifier = Modifier.testTag("v9_quick_actions_dialog"),
         title = {
             Column {
-                Text("Quick Actions Center", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Quick Actions Center", style = MaterialTheme.typography.titleMedium)
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            "${filtered.size}/${QuickActionsCenter.allActions.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
-                    track?.displayName ?: "Global Studio Actions (17 real engines)",
+                    track?.displayName ?: "Actions studio globales (${QuickActionsCenter.allActions.size} moteurs réels)",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -571,9 +373,16 @@ fun V9QuickActionsDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search actions…") },
+                    placeholder = { Text("Rechercher une action…") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Effacer la recherche")
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().testTag("v9_qa_search_input")
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -581,94 +390,157 @@ fun V9QuickActionsDialog(
                         FilterChip(
                             selected = favoritesOnly,
                             onClick = { favoritesOnly = !favoritesOnly },
-                            label = { Text("★ Favs") }
+                            label = { Text("★ Favs") },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                     items(categories) { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
-                            label = { Text(cat) }
+                            label = { Text(cat) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                 }
                 if (aiRecs.isNotEmpty() && query.isBlank() && selectedCategory == "All" && !favoritesOnly) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                "Recommended (Numeric Metrics Only)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            aiRecs.take(2).forEach { rec ->
-                                Text(
-                                    "• ${rec.title}: ${rec.reason}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "RECOMMANDATIONS IA (1 APPUI)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        aiRecs.take(3).forEach { rec ->
+                            val targetSpec = QuickActionsCenter.allActions.firstOrNull { it.id == rec.actionId }
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = targetSpec != null) {
+                                        if (targetSpec != null) {
+                                            if (targetSpec.requiresConfirmation) {
+                                                pendingConfirm = targetSpec
+                                            } else {
+                                                QuickActionsCenter.recordUsage(context, targetSpec, track?.displayName ?: "Global")
+                                                onInvokeAction(targetSpec.targetModule, track)
+                                                onDismiss()
+                                            }
+                                        }
+                                    }
+                                    .testTag("v9_qa_rec_${rec.actionId}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            rec.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            rec.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (targetSpec != null) {
+                                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(filtered, key = { it.id }) { spec ->
-                        val compatible = QuickActionsCenter.isCompatible(spec, track)
-                        val isFav = spec.id in favorites
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    1.dp,
-                                    if (compatible) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.error.copy(alpha = 0.4f),
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = compatible) {
-                                    if (spec.requiresConfirmation) {
-                                        pendingConfirm = spec
-                                    } else {
-                                        QuickActionsCenter.recordUsage(context, spec, track?.displayName ?: "Global")
-                                        onInvokeAction(spec.targetModule, track)
-                                        onDismiss()
-                                    }
-                                }
-                                .testTag("v9_qa_item_${spec.id}")
+                if (filtered.isEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Text("Aucune action ne correspond à vos filtres.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(
+                                onClick = {
+                                    query = ""
+                                    selectedCategory = "All"
+                                    favoritesOnly = false
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("v9_qa_reset_filters")
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(spec.title, style = MaterialTheme.typography.titleSmall)
-                                        if (spec.supportsBatch) {
-                                            Text("BATCH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                        if (!compatible) {
-                                            Text("FORMAT?", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                Text("Réinitialiser les filtres")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { spec ->
+                            val compatible = QuickActionsCenter.isCompatible(spec, track)
+                            val isFav = spec.id in favorites
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        if (compatible) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.error.copy(alpha = 0.4f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = compatible) {
+                                        if (spec.requiresConfirmation) {
+                                            pendingConfirm = spec
+                                        } else {
+                                            QuickActionsCenter.recordUsage(context, spec, track?.displayName ?: "Global")
+                                            onInvokeAction(spec.targetModule, track)
+                                            onDismiss()
                                         }
                                     }
-                                    Text(spec.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("${spec.category} · ${spec.prerequisites}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                                IconButton(
-                                    onClick = { favorites = QuickActionsCenter.toggleFavorite(context, spec.id) },
-                                    modifier = Modifier.testTag("v9_qa_fav_${spec.id}")
+                                    .testTag("v9_qa_item_${spec.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
-                                        contentDescription = if (isFav) "Remove favorite action" else "Favorite action",
-                                        tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(spec.title, style = MaterialTheme.typography.titleSmall)
+                                            if (spec.supportsBatch) {
+                                                Text("BATCH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                            if (!compatible) {
+                                                Text("FORMAT?", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                        Text(spec.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${spec.category} · ${spec.prerequisites}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(
+                                        onClick = { favorites = QuickActionsCenter.toggleFavorite(context, spec.id) },
+                                        modifier = Modifier.testTag("v9_qa_fav_${spec.id}")
+                                    ) {
+                                        Icon(
+                                            if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                            contentDescription = if (isFav) "Remove favorite action" else "Favorite action",
+                                            tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }

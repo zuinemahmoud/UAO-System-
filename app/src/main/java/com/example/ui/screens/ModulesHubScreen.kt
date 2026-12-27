@@ -30,7 +30,12 @@ import com.example.core.library.WorkspaceTarget
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.AnimatedAiSparkleIcon
+import com.example.ui.components.AnimatedBoltIcon
+import com.example.ui.components.LocalActiveThemeId
+import com.example.ui.components.LocalVariedIconColors
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.moduleAccentColors
 
 @Composable
 fun ModulesHubScreen(
@@ -38,9 +43,13 @@ fun ModulesHubScreen(
     onOpenModule: (ModuleType) -> Unit,
     onChangeTrack: () -> Unit,
     onOpenAutopilot: () -> Unit = {},
-    onOpenOptions: () -> Unit = {}
+    onOpenOptions: () -> Unit = {},
+    onOpenQuickAccess: () -> Unit = {},
+    onOpenAiLauncher: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activeTheme = LocalActiveThemeId.current
+    val variedColors = LocalVariedIconColors.current
     val studioQuickActions = remember(activeTrack?.id) {
         QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.STUDIO)
     }
@@ -50,6 +59,26 @@ fun ModulesHubScreen(
             title = "Studio & DSP Tools",
             subtitle = "26 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
             actions = {
+                IconButton(
+                    onClick = onOpenQuickAccess,
+                    modifier = Modifier.testTag("studio_open_quick_access_button")
+                ) {
+                    AnimatedBoltIcon(
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 20.dp,
+                        contentDescription = "Ouvrir Accès rapide"
+                    )
+                }
+                IconButton(
+                    onClick = onOpenAiLauncher,
+                    modifier = Modifier.testTag("studio_open_ai_launcher_button")
+                ) {
+                    AnimatedAiSparkleIcon(
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 20.dp,
+                        contentDescription = "Ouvrir Lanceur IA"
+                    )
+                }
                 IconButton(
                     onClick = onOpenOptions,
                     modifier = Modifier.testTag("studio_open_options_button")
@@ -88,7 +117,10 @@ fun ModulesHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        AnimatedAiSparkleIcon(
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            size = 22.dp
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text("UAO Intelligent Auto · Smart Companion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text("Measure -> Decide -> Act -> Guardian Verify -> DIN Report", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f))
@@ -143,8 +175,10 @@ fun ModulesHubScreen(
                 }
             }
             items(ModuleType.entries, key = { it.id }) { module ->
+                val iconColors = moduleAccentColors(module, activeTheme, variedColors)
                 ModuleRackCard(
                     module = module,
+                    iconColors = iconColors,
                     onClick = { onOpenModule(module) }
                 )
             }
@@ -155,6 +189,7 @@ fun ModulesHubScreen(
 @Composable
 private fun ModuleRackCard(
     module: ModuleType,
+    iconColors: com.example.ui.components.ModuleIconColors,
     onClick: () -> Unit
 ) {
     Surface(
@@ -178,22 +213,24 @@ private fun ModuleRackCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iconColors.container)
+                        .border(1.dp, iconColors.border, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = moduleIcon(module),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
+                        tint = iconColors.content,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 Text(
                     text = module.number,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = iconColors.content,
+                    fontWeight = FontWeight.Bold
                 )
             }
             Spacer(Modifier.height(10.dp))

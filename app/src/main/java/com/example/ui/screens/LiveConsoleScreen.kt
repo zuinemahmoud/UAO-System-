@@ -25,11 +25,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.live.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import com.example.ui.theme.isExpertExperience
@@ -41,9 +47,13 @@ import java.io.File
 @Composable
 fun LiveConsoleScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit = { _, _ -> }
 ) {
@@ -56,6 +66,7 @@ fun LiveConsoleScreen(
     val telemetry = remember(telemetrySeq) { LiveAudioPlayer.dspChain.latestTelemetry }
 
     var params by remember { mutableStateOf(LiveAudioPlayer.dspChain.getParams()) }
+    var autoSuggestion by remember(track?.id, analysis?.analyzedAt) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var presets by remember { mutableStateOf<List<LivePreset>>(LivePresetManager.BUILT_IN_PRESETS) }
     var presetCorrupt by remember { mutableStateOf<LivePresetLoadResult.Corrupted?>(null) }
     var confirmResetCorrupt by remember { mutableStateOf(false) }
@@ -145,6 +156,19 @@ fun LiveConsoleScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Console LIVE",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForLive(track, analysis)
+                        autoSuggestion = s
+                        s.liveParams?.let { applyParams(it) }
+                        onMessage(s.title)
+                    }
+                )
+            }
 
             presetCorrupt?.let { err ->
                 item {
@@ -426,6 +450,20 @@ fun LiveConsoleScreen(
                         LiveSlider("Output Gain (pre-limiter)", params.outputGainDb, -24f..6f, "dB") { applyParams(params.copy(outputGainDb = it)) }
                     }
                 }
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.LIVE_CONSOLE,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Optimiser la chaîne LIVE pour cette piste",
+                        "Éviter l'écrêtage en direct (-0.8 dBTP)",
+                        "Réglage écoute casque vs enceinte"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

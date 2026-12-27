@@ -24,18 +24,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiUiState
 import com.example.core.ai.BasicPitchEngine
 import com.example.core.ai.ModelCatalog
 import com.example.core.ai.ModelOrchestrator
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.SoftSynth
 import com.example.core.audio.WavCodec
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.midi.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.isExpertExperience
 import kotlinx.coroutines.Dispatchers
@@ -47,16 +53,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun MidiStudioScreen(
     track: AudioTrackItem?,
+    audioAnalysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isExpert = isExpertExperience()
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
 
     var bpm by remember { mutableIntStateOf(120) }
     var rootPitchClass by remember { mutableIntStateOf(0) } // 0 = C
@@ -135,6 +146,34 @@ fun MidiStudioScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
 
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "MIDI Studio",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForMidi(track, analysis, audioAnalysis)
+                        autoSuggestion = s
+                        s.midiSuggestedBpm?.let { bpm = it }
+                        s.midiSuggestedRoot?.let { rootPitchClass = it }
+                        s.midiSuggestedScale?.let { selectedScale = it }
+                        s.midiSuggestedRole?.let { selectedRole = it }
+                        genSeed += 13L
+                        pattern = MidiGenerator.generate(
+                            MidiGenParams(
+                                role = selectedRole,
+                                rootPitchClass = rootPitchClass,
+                                scale = selectedScale,
+                                bpm = bpm,
+                                bars = bars,
+                                seed = genSeed
+                            )
+                        )
+                        statusBanner = s.title
+                        onMessage(s.title)
+                    }
+                )
+            }
+
             // Offline Generator Card
             item {
                 Surface(
@@ -157,11 +196,22 @@ fun MidiStudioScreen(
                             valueRange = 60f..180f
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(MidiEngine.NOTE_NAMES.indices.toList()) { pc ->
+                                FilterChip(
+                                    selected = rootPitchClass == pc,
+                                    onClick = { rootPitchClass = pc },
+                                    label = { Text(MidiEngine.NOTE_NAMES[pc]) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(MidiGenRole.entries) { role ->
                                 FilterChip(
                                     selected = selectedRole == role,
                                     onClick = { selectedRole = role },
-                                    label = { Text(role.label) }
+                                    label = { Text(role.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                         }
@@ -171,7 +221,8 @@ fun MidiStudioScreen(
                                     FilterChip(
                                         selected = selectedScale == sc,
                                         onClick = { selectedScale = sc },
-                                        label = { Text(sc.label) }
+                                        label = { Text(sc.label) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
                             }
@@ -540,10 +591,24 @@ fun MidiStudioScreen(
             }
             lastPreviewWav?.let { f ->
                 item {
-                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Replay SoftSynth WAV")
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.MIDI_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Proposer progression d'accords adaptée",
+                        "Quel synthé SoftSynth choisir ?",
+                        "Quantification & Basic Pitch LiteRT",
+                        "Tonalité idéale selon l'analyse audio"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

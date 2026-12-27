@@ -68,16 +68,55 @@ enum class LibraryDisplayStyle(val label: String) {
     }
 }
 
-enum class PlayerPresentationMode(val label: String) {
-    MINI_BAR("Mini barre"),
-    EXPANDED_SHEET("Feuille étendue"),
-    LARGE_COVER("Grande pochette"),
-    COMPACT_MINI("Mini compact"),
-    LIBRARY_INTEGRATED("Intégré Bibliothèque");
+enum class FullscreenPlayerMode(val label: String) {
+    COVER("Pochette"),
+    LIST("Liste"),
+    DETAIL("Détail");
 
     companion object {
-        fun fromId(raw: String?): PlayerPresentationMode =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MINI_BAR
+        /**
+         * Parses stored fullscreen player mode, migrating legacy [PlayerPresentationMode] IDs seamlessly.
+         */
+        fun fromId(raw: String?): FullscreenPlayerMode = when (raw?.trim()?.uppercase()) {
+            "LIST", "EXPANDED_SHEET" -> LIST
+            "DETAIL" -> DETAIL
+            "COVER", "LARGE_COVER" -> COVER
+            else -> COVER
+        }
+    }
+}
+
+enum class MiniPlayerStyle(val label: String) {
+    BAR("Barre"),
+    BUTTON("Bouton"),
+    AUTO("Automatique");
+
+    companion object {
+        fun fromId(raw: String?): MiniPlayerStyle = when (raw?.trim()?.uppercase()) {
+            "BAR", "MINI_BAR", "COMPACT_MINI" -> BAR
+            "BUTTON", "FLOATING_BUTTON" -> BUTTON
+            "AUTO", "AUTO_STUDIO_BUTTON" -> AUTO
+            else -> AUTO
+        }
+    }
+}
+
+enum class PlayerPresentationMode(val label: String) {
+    MINI_BAR("Mini barre"),
+    EXPANDED_SHEET("Liste"),
+    LARGE_COVER("Pochette"),
+    COMPACT_MINI("Bouton flottant"),
+    LIBRARY_INTEGRATED("Automatique");
+
+    companion object {
+        fun fromId(raw: String?): PlayerPresentationMode = when (raw?.trim()?.uppercase()) {
+            "MINI_BAR", "BAR" -> MINI_BAR
+            "EXPANDED_SHEET", "LIST" -> EXPANDED_SHEET
+            "LARGE_COVER", "COVER" -> LARGE_COVER
+            "COMPACT_MINI", "BUTTON", "FLOATING_BUTTON" -> COMPACT_MINI
+            "LIBRARY_INTEGRATED", "AUTO" -> LIBRARY_INTEGRATED
+            else -> MINI_BAR
+        }
     }
 }
 
