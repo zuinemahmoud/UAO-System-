@@ -23,8 +23,8 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configurer Android
-        uses: android-actions/setup-android@v3
+      - name: Accepter les licences Android
+        run: yes | sdkmanager --licenses > /dev/null || true
 
       - name: Compiler l'APK
         run: |
