@@ -17,23 +17,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiUiState
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.dsp.AudioEditorEngine
 import com.example.core.dsp.EditorOpType
 import com.example.core.dsp.EditorProjectSnapshot
 import com.example.core.dsp.EditorStepRecord
 import com.example.core.dsp.MultitrackLayer
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.qa.AudioQualityVerifier
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
+import com.example.ui.components.formatDuration
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.Dispatchers
@@ -45,15 +54,21 @@ import java.io.File
 fun AudioEditorScreen(
     track: AudioTrackItem?,
     allTracks: List<AudioTrackItem> = emptyList(),
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var peaks by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var startFrac by remember(track?.id) { mutableFloatStateOf(0f) }
     var endFrac by remember(track?.id) { mutableFloatStateOf(1f) }
     var gainDb by remember(track?.id) { mutableFloatStateOf(0f) }
@@ -103,6 +118,7 @@ fun AudioEditorScreen(
             try {
                 val result = withContext(Dispatchers.IO) {
                     val src = File(t.filePath)
+                    if (!src.exists()) throw IllegalStateException("Source file missing on disk")
                     val hashBefore = PathSecurity.sha256(src)
                     val base = PathSecurity.sanitizeBaseName(t.displayName)
                     val suffix = op.name.lowercase()
@@ -131,6 +147,7 @@ fun AudioEditorScreen(
                 onIndexOutputFile(file, t.id)
                 onMessage("${op.label} saved → ${file.name} (QA=${if (qaOk) "OK" else "WARN"})")
             } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Op ${op.name} failed: ${e.message}", e)
                 onMessage("Editor error: ${e.message ?: "Failed"}")
             } finally {
                 busy = false
@@ -169,7 +186,8 @@ fun AudioEditorScreen(
                                     FilterChip(
                                         selected = zoom == z,
                                         onClick = { zoom = z },
-                                        label = { Text("${z}×") }
+                                        label = { Text("${z}×") },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
                             }
@@ -203,7 +221,17 @@ fun AudioEditorScreen(
                                 }
                             }
                         }
-                        Text("Start: ${(startFrac * 100).toInt()}%  ·  End: ${(endFrac * 100).toInt()}%  ·  Markers: ${markers.size}", style = MaterialTheme.typography.bodySmall)
+                        val totalMs = track?.durationMs ?: 0L
+                        val selStartMs = (startFrac * totalMs).toLong()
+                        val selEndMs = (endFrac * totalMs).toLong()
+                        Text(
+                            if (totalMs > 0L) {
+                                "Sélection : ${formatDuration(selStartMs)} → ${formatDuration(selEndMs)} (${(startFrac * 100).toInt()}%–${(endFrac * 100).toInt()}%) · Marqueurs : ${markers.size}"
+                            } else {
+                                "Start: ${(startFrac * 100).toInt()}%  ·  End: ${(endFrac * 100).toInt()}%  ·  Markers: ${markers.size}"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         RangeSlider(
                             value = startFrac..endFrac,
                             onValueChange = { r ->
@@ -212,10 +240,26 @@ fun AudioEditorScreen(
                             },
                             modifier = Modifier.fillMaxWidth().testTag("editor_region_slider")
                         )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val quickRanges = listOf(
+                                Triple("Tout 0–100%", 0f, 1f),
+                                Triple("Intro 0–15%", 0f, 0.15f),
+                                Triple("Corps 10–90%", 0.10f, 0.90f),
+                                Triple("Outro 85–100%", 0.85f, 1f)
+                            )
+                            items(quickRanges) { (lbl, s, e) ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(startFrac - s) < 0.01f && kotlin.math.abs(endFrac - e) < 0.01f,
+                                    onClick = { startFrac = s; endFrac = e },
+                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = { markers = (markers + startFrac).distinct().sorted() },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -228,7 +272,7 @@ fun AudioEditorScreen(
                                     val f = storage.writeJsonReportFile("editor_project", json)
                                     onMessage("Project saved: ${f.name}")
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -237,6 +281,39 @@ fun AudioEditorScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Audio Editor",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForAudioEditor(track, analysis)
+                        autoSuggestion = s
+                        s.editorSuggestedRange?.let { (sf, ef) ->
+                            startFrac = sf
+                            endFrac = ef
+                        }
+                        s.editorSuggestedGainDb?.let { g -> gainDb = g }
+                        fadeMs = 350
+                        onMessage(s.title)
+                    }
+                )
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.AUDIO_EDITOR,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Nettoyer bords silencieux sans coupe sèche",
+                        "Réglage fondu d'entrée/sortie optimal",
+                        "Équilibrer gains avant Mixdown A+B",
+                        "Quand utiliser Normalize vs Fade ?"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
 
             // Parameters & Operations
@@ -258,7 +335,7 @@ fun AudioEditorScreen(
                                 FilledTonalButton(
                                     onClick = { executeOp(op) },
                                     enabled = track != null && !busy,
-                                    modifier = Modifier.testTag("editor_op_${op.name.lowercase()}")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("editor_op_${op.name.lowercase()}")
                                 ) {
                                     Text(op.label, maxLines = 1)
                                 }
@@ -284,7 +361,7 @@ fun AudioEditorScreen(
                             }
                         },
                         enabled = undoStack.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Undo (${undoStack.size})") }
                     OutlinedButton(
                         onClick = {
@@ -298,7 +375,7 @@ fun AudioEditorScreen(
                             }
                         },
                         enabled = redoStack.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Redo (${redoStack.size})") }
                 }
             }
@@ -319,8 +396,8 @@ fun AudioEditorScreen(
                         } else {
                             Text("Layer A: ${track.displayName}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = muteA, onClick = { muteA = !muteA }, label = { Text("Mute A") })
-                                FilterChip(selected = soloA, onClick = { soloA = !soloA }, label = { Text("Solo A") })
+                                FilterChip(selected = muteA, onClick = { muteA = !muteA }, label = { Text("Mute A") }, modifier = Modifier.heightIn(min = 48.dp))
+                                FilterChip(selected = soloA, onClick = { soloA = !soloA }, label = { Text("Solo A") }, modifier = Modifier.heightIn(min = 48.dp))
                             }
                             Text("Gain A: ${"%.1f".format(mixGainA)} dB · Pan A: ${"%.2f".format(mixPanA)}", style = MaterialTheme.typography.labelSmall)
                             Slider(value = mixGainA, onValueChange = { mixGainA = it }, valueRange = -18f..6f)
@@ -330,14 +407,15 @@ fun AudioEditorScreen(
                                     FilterChip(
                                         selected = cand.id == trackB.id,
                                         onClick = { mixTrackBId = cand.id },
-                                        label = { Text(cand.displayName.take(14)) }
+                                        label = { Text(cand.displayName.take(14)) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
                             }
                             Text("Layer B: ${trackB.displayName}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = muteB, onClick = { muteB = !muteB }, label = { Text("Mute B") })
-                                FilterChip(selected = soloB, onClick = { soloB = !soloB }, label = { Text("Solo B") })
+                                FilterChip(selected = muteB, onClick = { muteB = !muteB }, label = { Text("Mute B") }, modifier = Modifier.heightIn(min = 48.dp))
+                                FilterChip(selected = soloB, onClick = { soloB = !soloB }, label = { Text("Solo B") }, modifier = Modifier.heightIn(min = 48.dp))
                             }
                             Text("Gain B: ${"%.1f".format(mixGainB)} dB · Pan B: ${"%.2f".format(mixPanB)}", style = MaterialTheme.typography.labelSmall)
                             Slider(value = mixGainB, onValueChange = { mixGainB = it }, valueRange = -18f..6f)
@@ -382,6 +460,7 @@ fun AudioEditorScreen(
                                                 onIndexOutputFile(out, track.id)
                                                 onMessage("Mixdown saved → ${out.name}")
                                             } catch (e: Exception) {
+                                                UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Mixdown failed: ${e.message}", e)
                                                 onMessage("Mixdown error: ${e.message ?: "Failed"}")
                                             } finally {
                                                 busy = false
@@ -389,7 +468,7 @@ fun AudioEditorScreen(
                                         }
                                     },
                                     enabled = !busy,
-                                    modifier = Modifier.weight(1f).testTag("editor_mixdown_button")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_mixdown_button")
                                 ) { Text("Mix A + B", maxLines = 1) }
 
                                 OutlinedButton(
@@ -420,6 +499,7 @@ fun AudioEditorScreen(
                                                 onIndexOutputFile(out, track.id)
                                                 onMessage("Crossfade join saved → ${out.name}")
                                             } catch (e: Exception) {
+                                                UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Crossfade failed: ${e.message}", e)
                                                 onMessage("Crossfade error: ${e.message ?: "Failed"}")
                                             } finally {
                                                 busy = false
@@ -427,7 +507,7 @@ fun AudioEditorScreen(
                                         }
                                     },
                                     enabled = !busy,
-                                    modifier = Modifier.weight(1f).testTag("editor_crossfade_button")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_crossfade_button")
                                 ) { Text("Crossfade Join", maxLines = 1) }
                             }
                         }
@@ -439,7 +519,7 @@ fun AudioEditorScreen(
                 item {
                     Button(
                         onClick = { onPlayOutput(outPath, lastOutputName ?: "Edited Output") },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))

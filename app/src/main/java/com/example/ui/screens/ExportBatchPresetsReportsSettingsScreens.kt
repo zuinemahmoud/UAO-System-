@@ -7,11 +7,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
@@ -51,11 +58,15 @@ fun ExportScreen(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "09 · Export / Convert", subtitle = "WAV · FLAC · MP3 · OPUS · AAC + POST-EXPORT VERIFY", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
                 ContextualAutoModuleCard(
@@ -65,7 +76,12 @@ fun ExportScreen(
                 )
             }
             item {
-                Text("OUTPUT FORMAT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "OUTPUT FORMAT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { heading() }
+                )
             }
             items(ExportFormat.entries) { fmt ->
                 Surface(
@@ -118,7 +134,11 @@ fun ExportScreen(
                                         )
                                     },
                                     label = { Text(level.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    modifier = Modifier.weight(1f).testTag("export_quality_${level.name.lowercase()}")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .semantics { stateDescription = if (params.qualityLevel == level) "Sélectionné" else "Inactif" }
+                                        .testTag("export_quality_${level.name.lowercase()}")
                                 )
                             }
                         }
@@ -160,7 +180,7 @@ fun ExportScreen(
                                         selected = params.sampleRate == sr,
                                         onClick = { onParamsChange(params.copy(sampleRate = sr)) },
                                         label = { Text("${sr / 1000}k") },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     )
                                 }
                             }
@@ -175,8 +195,8 @@ fun ExportScreen(
 
                         Text("CHANNELS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = params.channels == 1, onClick = { onParamsChange(params.copy(channels = 1)) }, label = { Text("Mono") }, modifier = Modifier.weight(1f))
-                            FilterChip(selected = params.channels == 2, onClick = { onParamsChange(params.copy(channels = 2)) }, label = { Text("Stereo") }, modifier = Modifier.weight(1f))
+                            FilterChip(selected = params.channels == 1, onClick = { onParamsChange(params.copy(channels = 1)) }, label = { Text("Mono") }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+                            FilterChip(selected = params.channels == 2, onClick = { onParamsChange(params.copy(channels = 2)) }, label = { Text("Stereo") }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
                         }
 
                         if (params.format == ExportFormat.AAC_M4A || params.format == ExportFormat.MP3 || params.format == ExportFormat.OPUS) {
@@ -218,7 +238,7 @@ fun ExportScreen(
                 Button(
                     onClick = { track?.let(onRunExport) },
                     enabled = track != null && params.format.supportedNatively,
-                    modifier = Modifier.fillMaxWidth().testTag("run_export_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run_export_button")
                 ) {
                     Icon(Icons.Default.Transform, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -233,6 +253,7 @@ fun ExportScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -261,11 +282,15 @@ fun BatchScreen(
     val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "10 · Batch & Pipeline", subtitle = "CHAINED WORKFLOW · ISOLATED PER-TRACK ERRORS", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             item {
                 ContextualAutoModuleCard(
                     moduleTitle = "Album Batch Auto",
@@ -288,7 +313,12 @@ fun BatchScreen(
                     modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("FULL AUTOMATED PIPELINE (ACTIVE TRACK)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "FULL AUTOMATED PIPELINE (ACTIVE TRACK)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
                         Text(
                             activeTrack?.displayName ?: "Select a track in Library",
                             style = MaterialTheme.typography.bodySmall,
@@ -301,19 +331,19 @@ fun BatchScreen(
                                 selected = pipelineConfig.enableCleaning,
                                 onClick = { onPipelineConfigChange(pipelineConfig.copy(enableCleaning = !pipelineConfig.enableCleaning)) },
                                 label = { Text("Clean", maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                             FilterChip(
                                 selected = pipelineConfig.enableEnhance,
                                 onClick = { onPipelineConfigChange(pipelineConfig.copy(enableEnhance = !pipelineConfig.enableEnhance)) },
                                 label = { Text("Enh", maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                             FilterChip(
                                 selected = pipelineConfig.enableMaster,
                                 onClick = { onPipelineConfigChange(pipelineConfig.copy(enableMaster = !pipelineConfig.enableMaster)) },
                                 label = { Text("Master", maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -321,19 +351,19 @@ fun BatchScreen(
                                 selected = pipelineConfig.enableWatermark,
                                 onClick = { onPipelineConfigChange(pipelineConfig.copy(enableWatermark = !pipelineConfig.enableWatermark)) },
                                 label = { Text("Watermark", maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                             FilterChip(
                                 selected = pipelineConfig.enableExport,
                                 onClick = { onPipelineConfigChange(pipelineConfig.copy(enableExport = !pipelineConfig.enableExport)) },
                                 label = { Text("Export", maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             )
                         }
                         Button(
                             onClick = { activeTrack?.let(onRunPipeline) },
                             enabled = activeTrack != null && !isRunning,
-                            modifier = Modifier.fillMaxWidth().testTag("run_pipeline_button")
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run_pipeline_button")
                         ) {
                             Icon(Icons.Default.AutoMode, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -344,7 +374,12 @@ fun BatchScreen(
             }
             item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
             item {
-                Text("MULTI-TRACK BATCH QUEUE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "MULTI-TRACK BATCH QUEUE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { heading() }
+                )
             }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -353,20 +388,20 @@ fun BatchScreen(
                             selected = selectedModule == m,
                             onClick = { onSelectModule(m) },
                             label = { Text(m.shortTitle, maxLines = 1) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         )
                     }
                 }
             }
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onLoadSelection, modifier = Modifier.weight(1f).testTag("batch_load_button")) {
+                    OutlinedButton(onClick = onLoadSelection, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("batch_load_button")) {
                         Text("Load Selected / All")
                     }
                     Button(
                         onClick = if (isRunning) onCancel else onRunBatch,
                         enabled = isRunning || queue.isNotEmpty(),
-                        modifier = Modifier.weight(1f).testTag("batch_run_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("batch_run_button")
                     ) {
                         Text(if (isRunning) "Cancel Queue" else "Run Batch (${queue.size})")
                     }
@@ -375,7 +410,7 @@ fun BatchScreen(
             if (queue.isEmpty()) {
                 item {
                     EmptyStatePanel(
-                        icon = Icons.Default.PlaylistPlay,
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
                         title = "Batch queue is empty",
                         subtitle = "Check multiple tracks in Library or tap 'Load Selected / All' above. Errors on a single track never stop the rest of the queue."
                     )
@@ -417,7 +452,81 @@ fun BatchScreen(
                     onClear = onClearAi
                 )
             }
+            }
         }
+    }
+}
+
+data class PresetParamDiff(
+    val label: String,
+    val currentValue: String,
+    val presetValue: String,
+    val changed: Boolean
+)
+
+fun computePresetParamDiffs(
+    preset: PresetEntity,
+    currentMaster: MasterParams = MasterParams(),
+    currentClean: CleanParams = CleanParams(),
+    currentExport: ExportParams = ExportParams()
+): List<PresetParamDiff> {
+    val j = runCatching { org.json.JSONObject(preset.parametersJson) }.getOrNull() ?: return emptyList()
+    fun f1(v: Float) = "%.1f".format(Locale.US, v)
+    fun f2(v: Float) = "%.2f".format(Locale.US, v)
+    fun diffRow(label: String, cur: String, nxt: String) =
+        PresetParamDiff(label, cur, nxt, changed = cur != nxt)
+
+    return when (preset.moduleId) {
+        ModuleType.MASTER.id -> {
+            val tgtLufs = j.optDouble("targetLufs", currentMaster.targetLufs.toDouble()).toFloat()
+            val ceiling = j.optDouble("ceilingDbtp", currentMaster.ceilingDbtp.toDouble()).toFloat()
+            val hpf = j.optDouble("highPassHz", currentMaster.highPassHz.toDouble()).toFloat()
+            val ratio = j.optDouble("compRatio", currentMaster.compRatio.toDouble()).toFloat()
+            val width = j.optDouble("stereoWidth", currentMaster.stereoWidth.toDouble()).toFloat()
+            val monoHz = j.optDouble("monoMakerHz", currentMaster.monoMakerHz.toDouble()).toFloat()
+            val deEsser = j.optDouble("deEsserAmount", currentMaster.deEsserAmount.toDouble()).toFloat()
+            val sat = j.optDouble("saturationDrive", currentMaster.saturationDrive.toDouble()).toFloat()
+            listOf(
+                diffRow("Cible LUFS", "${f1(currentMaster.targetLufs)} LUFS", "${f1(tgtLufs)} LUFS"),
+                diffRow("Plafond TP", "${f1(currentMaster.ceilingDbtp)} dBTP", "${f1(ceiling)} dBTP"),
+                diffRow("Coupe-bas", "${currentMaster.highPassHz.toInt()} Hz", "${hpf.toInt()} Hz"),
+                diffRow("Comp Ratio", "${f1(currentMaster.compRatio)}:1", "${f1(ratio)}:1"),
+                diffRow("Largeur", "${f2(currentMaster.stereoWidth)}x", "${f2(width)}x"),
+                diffRow("Mono Bass", "${currentMaster.monoMakerHz.toInt()} Hz", "${monoHz.toInt()} Hz"),
+                diffRow("De-Esser", "${(currentMaster.deEsserAmount * 100).toInt()}%", "${(deEsser * 100).toInt()}%"),
+                diffRow("Saturation", "${(currentMaster.saturationDrive * 100).toInt()}%", "${(sat * 100).toInt()}%")
+            )
+        }
+        ModuleType.CLEANING.id -> {
+            val dc = j.optBoolean("removeDcOffset", currentClean.removeDcOffset)
+            val hpfEn = j.optBoolean("highPassEnabled", currentClean.highPassEnabled)
+            val hpfHz = j.optDouble("highPassHz", currentClean.highPassHz.toDouble()).toFloat()
+            val deHum = j.optBoolean("deHumEnabled", currentClean.deHumEnabled)
+            val deHumHz = j.optInt("deHumHz", currentClean.deHumHz)
+            val deClip = j.optBoolean("deClipEnabled", currentClean.deClipEnabled)
+            val clickEn = j.optBoolean("clickRepairEnabled", currentClean.clickRepairEnabled)
+            val gateEn = j.optBoolean("noiseGateEnabled", currentClean.noiseGateEnabled)
+            listOf(
+                diffRow("Fix DC", if (currentClean.removeDcOffset) "ON" else "OFF", if (dc) "ON" else "OFF"),
+                diffRow("HPF", if (currentClean.highPassEnabled) "${currentClean.highPassHz.toInt()} Hz" else "OFF", if (hpfEn) "${hpfHz.toInt()} Hz" else "OFF"),
+                diffRow("De-Hum", if (currentClean.deHumEnabled) "${currentClean.deHumHz} Hz" else "OFF", if (deHum) "$deHumHz Hz" else "OFF"),
+                diffRow("De-Clip", if (currentClean.deClipEnabled) "ON" else "OFF", if (deClip) "ON" else "OFF"),
+                diffRow("De-Click", if (currentClean.clickRepairEnabled) "ON" else "OFF", if (clickEn) "ON" else "OFF"),
+                diffRow("Noise Gate", if (currentClean.noiseGateEnabled) "ON" else "OFF", if (gateEn) "ON" else "OFF")
+            )
+        }
+        ModuleType.EXPORT.id -> {
+            val fmtName = j.optString("format", currentExport.format.name)
+            val fmt = ExportFormat.entries.firstOrNull { it.name == fmtName } ?: currentExport.format
+            val sr = j.optInt("sampleRate", currentExport.sampleRate)
+            val ch = j.optInt("channels", currentExport.channels)
+            listOf(
+                diffRow("Format", currentExport.format.label, fmt.label),
+                diffRow("Fréquence", "${currentExport.sampleRate} Hz", "$sr Hz"),
+                diffRow("Canaux", if (currentExport.channels == 1) "Mono" else "Stéréo", if (ch == 1) "Mono" else "Stéréo")
+            )
+        }
+        else -> emptyList()
     }
 }
 
@@ -432,10 +541,37 @@ fun PresetsScreen(
     onDeletePreset: (Long) -> Unit,
     onImportUri: (android.net.Uri) -> Unit,
     onExportUri: (android.net.Uri) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    currentMasterParams: MasterParams = MasterParams(),
+    currentCleanParams: CleanParams = CleanParams(),
+    currentExportParams: ExportParams = ExportParams(),
+    onDuplicatePreset: (PresetEntity) -> Unit = {}
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("My Studio Master") }
+    var search by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("Tout") }
+    var previewPresetId by remember { mutableStateOf<Long?>(null) }
+
+    val filters = remember { listOf("Tout", "Master", "Cleaning", "Export", "Perso") }
+
+    val filteredPresets = remember(presets, search, selectedFilter) {
+        val q = search.trim().lowercase(Locale.ROOT)
+        presets.filter { p ->
+            val catOk = when (selectedFilter) {
+                "Master" -> p.moduleId == ModuleType.MASTER.id
+                "Cleaning" -> p.moduleId == ModuleType.CLEANING.id
+                "Export" -> p.moduleId == ModuleType.EXPORT.id
+                "Perso" -> !p.isBuiltIn
+                else -> true
+            }
+            val qOk = q.isEmpty() ||
+                p.name.lowercase(Locale.ROOT).contains(q) ||
+                p.description.lowercase(Locale.ROOT).contains(q) ||
+                p.moduleId.lowercase(Locale.ROOT).contains(q)
+            catOk && qOk
+        }
+    }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportUri(uri)
@@ -445,43 +581,209 @@ fun PresetsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(title = "11 · Presets", subtitle = "PROFILES WITH JSON IMPORT & EXPORT", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        StudioTopHeader(
+            title = "11 · Presets",
+            subtitle = "${presets.size} PROFILS STUDIO · APERÇU A/B & JSON",
+            onBack = onBack
+        )
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = { showCreate = true }, modifier = Modifier.weight(1f).testTag("preset_save_current_button")) {
-                        Text("Save Master")
+                    Button(
+                        onClick = { showCreate = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("preset_save_current_button")
+                    ) {
+                        Text("Save Master", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { importer.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
                         Text("Import")
                     }
-                    OutlinedButton(onClick = { exporter.launch("uao_presets.json") }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { exporter.launch("uao_presets.json") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
                         Text("Export")
                     }
                 }
             }
-            items(presets, key = { it.id }) { p ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, style = MaterialTheme.typography.titleSmall)
-                            Text("${p.moduleId.uppercase()} · ${if (p.isBuiltIn) "Built-in" else "Custom"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            if (p.description.isNotBlank()) {
-                                Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (search.isNotEmpty()) {
+                            IconButton(
+                                onClick = { search = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Effacer la recherche")
                             }
                         }
-                        TextButton(onClick = { onApplyPreset(p) }) { Text("Apply") }
-                        if (!p.isBuiltIn) {
-                            IconButton(onClick = { onDeletePreset(p.id) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset")
+                    },
+                    label = { Text("Filtrer les presets (LUFS, voix, FLAC, 50 Hz…)") },
+                    modifier = Modifier.fillMaxWidth().testTag("preset_search_field")
+                )
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filters) { filter ->
+                        FilterChip(
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilter = filter },
+                            label = { Text(filter, maxLines = 1) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_filter_${filter.lowercase(Locale.ROOT)}")
+                        )
+                    }
+                }
+            }
+            if (filteredPresets.isEmpty()) {
+                item {
+                    EmptyStatePanel(
+                        icon = Icons.Default.Tune,
+                        title = "Aucun preset correspondant",
+                        subtitle = "Modifiez votre recherche ou changez de catégorie pour afficher la banque studio."
+                    )
+                }
+            } else {
+                items(filteredPresets, key = { it.id }) { p ->
+                    val isPreviewOpen = previewPresetId == p.id
+                    val diffs = remember(p.id, p.parametersJson, currentMasterParams, currentCleanParams, currentExportParams, isPreviewOpen) {
+                        if (isPreviewOpen) computePresetParamDiffs(p, currentMasterParams, currentCleanParams, currentExportParams) else emptyList()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (isPreviewOpen) 1.5.dp else 1.dp,
+                                color = if (isPreviewOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .testTag("preset_card_${p.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${p.moduleId.uppercase()} · ${if (p.isBuiltIn) "Studio intégré" else "Perso"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (p.description.isNotBlank()) {
+                                        Text(
+                                            p.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { previewPresetId = if (isPreviewOpen) null else p.id },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("preset_ab_toggle_${p.id}")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isPreviewOpen) "Masquer A/B" else "Aperçu A/B", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onDuplicatePreset(p) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("preset_duplicate_${p.id}")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Dupliquer", maxLines = 1)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (!p.isBuiltIn) {
+                                    IconButton(
+                                        onClick = { onDeletePreset(p.id) },
+                                        modifier = Modifier.size(48.dp).testTag("preset_delete_${p.id}")
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset")
+                                    }
+                                }
+                                Button(
+                                    onClick = { onApplyPreset(p) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("preset_apply_${p.id}")
+                                ) {
+                                    Text("Appliquer")
+                                }
+                            }
+
+                            if (isPreviewOpen && diffs.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth().testTag("preset_ab_panel_${p.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            "Aperçu A/B · Actuel → Preset",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        diffs.forEach { d ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    d.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(0.36f)
+                                                )
+                                                Text(
+                                                    d.currentValue,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(0.30f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "→ ${d.presetValue}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontWeight = if (d.changed) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (d.changed) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(0.34f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -495,6 +797,7 @@ fun PresetsScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -531,11 +834,15 @@ fun ReportsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "12 · Reports & History", subtitle = "${reports.size} LOCAL JSON RECORD(S) · UAO-DATA/REPORTS/")
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (latestDin != null) {
                 item {
                     Surface(
@@ -582,7 +889,7 @@ fun ReportsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(fmt.format(Date(r.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row {
-                                    TextButton(onClick = { viewedReport = r }) { Text("JSON") }
+                                    TextButton(onClick = { viewedReport = r }, modifier = Modifier.heightIn(min = 48.dp)) { Text("JSON") }
                                     IconButton(onClick = { onDeleteReport(r.id) }) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "Delete report", modifier = Modifier.size(18.dp))
                                     }
@@ -600,6 +907,7 @@ fun ReportsScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -656,11 +964,15 @@ fun SettingsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "Settings & System", subtitle = "THEMES · MODES · STORAGE · PRIVACY")
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -775,6 +1087,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

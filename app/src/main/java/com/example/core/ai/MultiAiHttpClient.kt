@@ -10,7 +10,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
@@ -140,7 +142,7 @@ object MultiAiHttpClient {
             .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
             .build()
 
-        val request = buildRequest(provider, url, apiKey, systemPrompt, userPrompt)
+        val request = buildRequest(provider, url, apiKey, systemPrompt, userPrompt, stream = false)
         val start = System.currentTimeMillis()
         try {
             client.newCall(request).execute().use { resp ->
@@ -150,11 +152,16 @@ object MultiAiHttpClient {
                     val sanitizedBody = SecureKeyVault.redactSecrets(body, listOf(apiKey)).take(180)
                     val kind = classifyHttpStatus(resp.code)
                     val retryable = kind == AiFailureKind.RATE_LIMITED || kind == AiFailureKind.SERVER_ERROR || kind == AiFailureKind.TIMEOUT
-                    val msg = "HTTP ${resp.code} from ${provider.displayName}${if (sanitizedBody.isNotBlank()) ": $sanitizedBody" else ""}"
+                    val msg = formatHttpError(provider.displayName, resp.code, kind, sanitizedBody)
                     AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
                     throw AiProviderCallException(provider.id, kind, resp.code, retryable, msg)
                 }
                 val parsed = parseResponseText(provider.type, body, provider.modelName)
+                if (parsed.first.isBlank()) {
+                    val msg = "Réponse vide renvoyée par ${provider.displayName} (${parsed.second})."
+                    AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+                    throw AiProviderCallException(provider.id, AiFailureKind.SERVER_ERROR, resp.code, true, msg)
+                }
                 AIProviderManager.recordUsageAndStatus(
                     context = context,
                     providerId = provider.id,
@@ -176,14 +183,173 @@ object MultiAiHttpClient {
             throw e
         } catch (e: SocketTimeoutException) {
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            val msg = "Timeout after ${provider.timeoutMs}ms calling ${provider.displayName}."
+            val msg = "Délai d'attente dépassé (${provider.timeoutMs} ms) pour ${provider.displayName}."
             AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
             throw AiProviderCallException(provider.id, AiFailureKind.TIMEOUT, 408, true, msg)
         } catch (e: IOException) {
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            val safe = SecureKeyVault.redactSecrets(e.message ?: "Network I/O error", listOf(apiKey))
-            AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, safe)
-            throw AiProviderCallException(provider.id, AiFailureKind.NETWORK_ERROR, 0, true, safe)
+            val rawSafe = SecureKeyVault.redactSecrets(e.message ?: "Réseau coupé ou hôte injoignable", listOf(apiKey))
+            val msg = "Réseau coupé / hôte injoignable (${provider.displayName}) : $rawSafe"
+            AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+            throw AiProviderCallException(provider.id, AiFailureKind.NETWORK_ERROR, 0, true, msg)
+        }
+    }
+
+    suspend fun completeTextStreaming(
+        context: Context,
+        provider: AiProviderProfile,
+        systemPrompt: String,
+        userPrompt: String,
+        baseClient: OkHttpClient = sharedClient,
+        onChunk: (String) -> Unit
+    ): AiCompletionResponse = withContext(Dispatchers.IO) {
+        if (AIProviderManager.isQuotaExceeded(provider)) {
+            throw AiProviderCallException(
+                providerId = provider.id,
+                failureKind = AiFailureKind.QUOTA_EXCEEDED,
+                isRetryable = false,
+                message = "Quota atteint (${provider.usageRequests}/${provider.quotaLimitRequests}) pour ${provider.displayName}."
+            )
+        }
+
+        val url = provider.endpointUrl.trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            throw AiProviderCallException(
+                providerId = provider.id,
+                failureKind = AiFailureKind.INVALID_CONFIG,
+                isRetryable = false,
+                message = "URL endpoint invalide pour ${provider.displayName}."
+            )
+        }
+
+        val apiKey = if (provider.requiresApiKey) {
+            AIProviderManager.readApiKey(context, provider)?.trim()
+                ?: throw AiProviderCallException(
+                    providerId = provider.id,
+                    failureKind = AiFailureKind.AUTH_FAILED,
+                    statusCode = 401,
+                    isRetryable = false,
+                    message = "Clé API manquante dans le coffre Keystore pour ${provider.displayName}."
+                )
+        } else {
+            AIProviderManager.readApiKey(context, provider)?.trim().orEmpty()
+        }
+
+        val client = baseClient.newBuilder()
+            .connectTimeout(provider.timeoutMs.coerceIn(1_000L, 60_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(provider.timeoutMs.coerceIn(1_000L, 60_000L), TimeUnit.MILLISECONDS)
+            .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
+            .build()
+
+        val request = buildRequest(provider, url, apiKey, systemPrompt, userPrompt, stream = true)
+        val start = System.currentTimeMillis()
+        try {
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                    val body = resp.body?.string().orEmpty()
+                    val sanitizedBody = SecureKeyVault.redactSecrets(body, listOf(apiKey)).take(180)
+                    val kind = classifyHttpStatus(resp.code)
+                    val retryable = kind == AiFailureKind.RATE_LIMITED || kind == AiFailureKind.SERVER_ERROR || kind == AiFailureKind.TIMEOUT
+                    val msg = formatHttpError(provider.displayName, resp.code, kind, sanitizedBody)
+                    AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+                    throw AiProviderCallException(provider.id, kind, resp.code, retryable, msg)
+                }
+
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val bodyObj = resp.body ?: throw AiProviderCallException(
+                    provider.id, AiFailureKind.SERVER_ERROR, resp.code, true,
+                    "Réponse vide renvoyée par ${provider.displayName}."
+                )
+
+                val finalText: String
+                var reportedModel = provider.modelName
+
+                if (contentType.contains("application/json") && !contentType.contains("text/event-stream")) {
+                    val rawBody = bodyObj.string()
+                    val parsed = parseResponseText(provider.type, rawBody, provider.modelName)
+                    finalText = parsed.first
+                    reportedModel = parsed.second
+                    if (finalText.isNotBlank()) onChunk(finalText)
+                } else {
+                    val acc = StringBuilder()
+                    val nonSseBuf = StringBuilder()
+                    var sawSseEvent = false
+                    BufferedReader(InputStreamReader(bodyObj.byteStream(), Charsets.UTF_8)).use { reader ->
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                                if (ctx[kotlinx.coroutines.Job]?.isActive == false) throw CancellationException()
+                            }
+                            val line = reader.readLine() ?: break
+                            val trimmed = line.trim()
+                            if (trimmed.isEmpty()) continue
+                            if (trimmed.startsWith("data:")) {
+                                sawSseEvent = true
+                                val payload = trimmed.removePrefix("data:").trim()
+                                if (payload == "[DONE]") break
+                                val delta = parseSseDelta(provider.type, payload)
+                                if (delta.second != null) reportedModel = delta.second!!
+                                if (delta.first.isNotEmpty()) {
+                                    acc.append(delta.first)
+                                    onChunk(acc.toString())
+                                }
+                            } else if (!trimmed.startsWith("event:") && !trimmed.startsWith(":")) {
+                                nonSseBuf.append(trimmed)
+                            }
+                        }
+                    }
+                    finalText = if (sawSseEvent) {
+                        acc.toString().trim()
+                    } else {
+                        val fallbackRaw = nonSseBuf.toString().trim()
+                        if (fallbackRaw.startsWith("{")) {
+                            val parsed = parseResponseText(provider.type, fallbackRaw, provider.modelName)
+                            reportedModel = parsed.second
+                            if (parsed.first.isNotBlank()) onChunk(parsed.first)
+                            parsed.first
+                        } else ""
+                    }
+                }
+
+                val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                if (finalText.isBlank()) {
+                    val msg = "Réponse vide renvoyée par ${provider.displayName} ($reportedModel)."
+                    AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+                    throw AiProviderCallException(provider.id, AiFailureKind.SERVER_ERROR, resp.code, true, msg)
+                }
+
+                AIProviderManager.recordUsageAndStatus(
+                    context = context,
+                    providerId = provider.id,
+                    inputChars = userPrompt.length,
+                    outputChars = finalText.length,
+                    latencyMs = latency,
+                    success = true
+                )
+                AiCompletionResponse(
+                    providerId = provider.id,
+                    providerName = provider.displayName,
+                    modelUsed = reportedModel,
+                    text = finalText,
+                    latencyMs = latency,
+                    statusCode = resp.code
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiProviderCallException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val msg = "Délai d'attente dépassé (${provider.timeoutMs} ms) pour ${provider.displayName}."
+            AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+            throw AiProviderCallException(provider.id, AiFailureKind.TIMEOUT, 408, true, msg)
+        } catch (e: IOException) {
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val rawSafe = SecureKeyVault.redactSecrets(e.message ?: "Réseau coupé ou hôte injoignable", listOf(apiKey))
+            val msg = "Réseau coupé / hôte injoignable (${provider.displayName}) : $rawSafe"
+            AIProviderManager.recordUsageAndStatus(context, provider.id, userPrompt.length, 0, latency, false, msg)
+            throw AiProviderCallException(provider.id, AiFailureKind.NETWORK_ERROR, 0, true, msg)
         }
     }
 
@@ -246,15 +412,18 @@ object MultiAiHttpClient {
         url: String,
         apiKey: String,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        stream: Boolean = false
     ): Request {
         val builder = Request.Builder().url(url)
+        if (stream) builder.header("Accept", "text/event-stream")
         return when (provider.type) {
             AiProviderType.ANTHROPIC -> {
                 val payload = JSONObject().apply {
                     put("model", provider.modelName)
                     put("max_tokens", provider.maxTokens)
                     put("temperature", provider.temperature.toDouble())
+                    if (stream) put("stream", true)
                     if (systemPrompt.isNotBlank()) put("system", systemPrompt)
                     put("messages", JSONArray().put(JSONObject().apply {
                         put("role", "user")
@@ -283,11 +452,50 @@ object MultiAiHttpClient {
                     put("messages", msgs)
                     put("temperature", provider.temperature.toDouble())
                     put("max_tokens", provider.maxTokens)
+                    if (stream) put("stream", true)
                 }
                 if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
                 builder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
             }
         }
+    }
+
+    private fun parseSseDelta(type: AiProviderType, jsonPayload: String): Pair<String, String?> {
+        return runCatching {
+            val root = JSONObject(jsonPayload)
+            val model = root.optString("model").takeIf { it.isNotBlank() }
+            val text = when (type) {
+                AiProviderType.ANTHROPIC -> {
+                    val deltaObj = root.optJSONObject("delta")
+                    deltaObj?.optString("text").orEmpty()
+                }
+                else -> {
+                    val choices = root.optJSONArray("choices")
+                    val first = choices?.optJSONObject(0)
+                    val delta = first?.optJSONObject("delta")?.optString("content").orEmpty()
+                    delta.ifEmpty {
+                        first?.optJSONObject("message")?.optString("content").orEmpty()
+                    }
+                }
+            }
+            text to model
+        }.getOrDefault("" to null)
+    }
+
+    private fun formatHttpError(
+        providerName: String,
+        code: Int,
+        kind: AiFailureKind,
+        sanitizedBody: String
+    ): String {
+        val label = when (kind) {
+            AiFailureKind.AUTH_FAILED -> "Clé API invalide ou expirée (HTTP $code)"
+            AiFailureKind.RATE_LIMITED -> "Quota ou limite de débit dépassée (HTTP $code)"
+            AiFailureKind.TIMEOUT -> "Délai d'attente dépassé (HTTP $code)"
+            AiFailureKind.SERVER_ERROR -> "Erreur serveur distant (HTTP $code)"
+            else -> "Erreur HTTP $code"
+        }
+        return "$label sur $providerName${if (sanitizedBody.isNotBlank()) " : $sanitizedBody" else ""}"
     }
 
     private fun parseResponseText(type: AiProviderType, body: String, fallbackModel: String): Pair<String, String> {

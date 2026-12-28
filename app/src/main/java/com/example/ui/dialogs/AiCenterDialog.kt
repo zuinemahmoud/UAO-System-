@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -197,20 +198,22 @@ fun AiCenterDialog(
                             .padding(bottom = 8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
-                            IconButton(
-                                onClick = { statusMessage = null },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { statusMessage = null }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Fermer le message",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -406,12 +409,12 @@ private fun ProvidersHubTab(
                         label = { Text("1. $p1", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
                         onClick = {},
                         label = { Text("2. $b1", style = MaterialTheme.typography.labelSmall) }
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
                         onClick = {},
                         label = { Text("3. $b2", style = MaterialTheme.typography.labelSmall) }

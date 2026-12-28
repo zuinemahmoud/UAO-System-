@@ -3,106 +3,735 @@ package com.example.ui.screens
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.core.ai.AiCapability
+import com.example.core.ai.UaoAiService
+import com.example.core.models.ModuleType
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.theme.NominalGreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
-private data class WikiEntry(val topic: String, val beginner: String, val technical: String)
+internal enum class WikiCategory(val label: String) {
+    ALL("Tout"),
+    AI_AUTOPILOT("IA & Autopilot"),
+    DSP_AUDIO("Audio & DSP"),
+    STUDIO_CREATION("Création & Studio"),
+    UI_SETTINGS("Lecteur & Réglages"),
+    SECURITY_TROUBLE("Sécurité & Aide")
+}
 
-private val UAO_WIKI = listOf(
-    WikiEntry("Library", "Import songs safely via Android SAF without modifying originals.", "Room v3 indexed under UAO-DATA/MUSIC/, SHA-256 verified, watched SAF trees."),
-    WikiEntry("Audio Editor", "Trim, split, fade, silence, normalize, or reverse selections safely.", "Pure-Kotlin streaming PCM writes new WAV copies + Undo/Redo stack + JSON project save."),
-    WikiEntry("Mastering", "Choose UNIVERSAL/FIRE/CLARITY/TAPE/NATURAL/CINEMATIC/SPATIAL/PUNCH.", "UAO-V9 10-stage clean-room DSP chain; protected MFTH Studio preset stays locked & optional."),
-    WikiEntry("Vocal Studio", "Clean and enhance speech or singing with ready presets.", "HPF, 50 Hz notch, 220 Hz/3.6 kHz EQ, dynamic de-esser, gate, comp, slap echo, Haas spread."),
-    WikiEntry("Effects", "Modular tools for EQ, dynamics, repair, and stereo imaging.", "Biquad RBJ filters, RMS/peak envelope followers, M/S processing, 4× oversampled limiter."),
-    WikiEntry("Stem Separation", "Separate Vocals/Drums/Bass/Other offline on device.", "Adaptive 4-stem DSP chain scaled dynamically to available RAM and CPU cores."),
-    WikiEntry("MIDI Studio", "Transcribe audio notes to MIDI (offline Basic Pitch bundled).", "Spotify Basic Pitch (Apache 2.0) bundled in APK assets with LiteRT CPU/NNAPI inference."),
-    WikiEntry("Sample Studio", "Find BPM/transients and export pitch-shifted samples.", "Energy-delta onset detection + linear-interpolation resampling pitch-shift WAV export."),
-    WikiEntry("Smart Intelligence", "100% offline native intelligence + optional external APIs.", "Rule/decision trees, ML scoring, contextual bandit, FunctionGemma router & swappable models."),
-    WikiEntry("Model Manager", "Inspect size, Load/Peak RAM, license, ABIs, and SHA-256.", "Adaptive hardware sizing from 2 GB to 32+ GB RAM with no arbitrary file-size caps."),
-    WikiEntry("Reference Analysis", "Compare loudness, True Peak, spectrum, and stereo balance.", "ITU-R BS.1770-4 K-weighted LUFS, 4× True Peak dBTP, FFT-1024 10-band overlay."),
-    WikiEntry("Settings", "Control theme, low-RAM streaming, backups, and Keystore vault.", "DataStore prefs, owner-only 0700/0600 files, cloud backup exclusions for UAO-DATA/."),
-    WikiEntry("Troubleshooting", "If an operation stops, originals stay untouched.", "Check TEMP storage, Low-RAM mode, SHA-256 logs, and JSON/TXT reports in History.")
+internal data class WikiEntry(
+    val topic: String,
+    val category: WikiCategory,
+    val beginner: String,
+    val technical: String,
+    val module: ModuleType? = null
 )
 
+internal val UAO_WIKI_ENTRIES = listOf(
+    WikiEntry(
+        topic = "01 · Analyse Audio (SmartAuto)",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Mesure automatiquement le volume perçu (LUFS), les crêtes, la dynamique et suggère la prochaine action IA.",
+        technical = "ITU-R BS.1770-4 K-weighted LUFS, Short-Term Max, LRA, 4× oversampled True Peak dBTP, Crest, DC, Correl., FFT-1024, SHA-256.",
+        module = ModuleType.ANALYZE
+    ),
+    WikiEntry(
+        topic = "02 · Cleaning & Restauration",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Supprime le souffle, le bourdonnement secteur, les clics et nettoie les bords sans toucher au fichier original.",
+        technical = "Non-destructive DC fix, RBJ HPF, 50/60 Hz mains De-Hum + harmoniques, De-Clip headroom recovery, impulse De-Click, gate & Auto IA.",
+        module = ModuleType.CLEANING
+    ),
+    WikiEntry(
+        topic = "03 · Master V9 Pro & MFTH",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Finalise le morceau pour Spotify, Apple Music, YouTube ou Club avec 8 styles gratuits et assistant IA.",
+        technical = "10-stage clean-room DSP chain (DC → HPF → 4-band EQ → De-Esser → Multiband → Glue → M/S Mono-Maker → Saturation → 2-pass LUFS → 4× Limiter).",
+        module = ModuleType.MASTER
+    ),
+    WikiEntry(
+        topic = "04 · Enhance & Clarté",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Ajoute chaleur, présence vocale, largeur stéréo et punch sur mesure selon le genre du titre.",
+        technical = "Genre-adaptive harmonic exciter, transient punch shaper, presence shelf, Mid/Side width matrix & ±6 dB RMS leveling.",
+        module = ModuleType.ENHANCE
+    ),
+    WikiEntry(
+        topic = "05 · Compare A/B/C",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Compare jusqu'à 3 versions à volume perçu identique pour juger honnêtement l'effet d'un traitement.",
+        technical = "Loudness-matched BS.1770-4 switching, 3-curve FFT-1024 spectral similarity %, boucle A/B et contrôle vitesse 0.75×–1.5×.",
+        module = ModuleType.COMPARE
+    ),
+    WikiEntry(
+        topic = "06 · Metadata & Quick Tag",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Ajoute pochette (Photo Picker sans permission), artiste, album et droits d'auteur sur une copie neuve.",
+        technical = "Atomic RIFF LIST/INFO WAV writer + sidecar JSON multi-conteneurs + Quick Tag batch depuis les Profils d'Artistes.",
+        module = ModuleType.METADATA
+    ),
+    WikiEntry(
+        topic = "07 · Fingerprint Acoustique",
+        category = WikiCategory.SECURITY_TROUBLE,
+        beginner = "Calcule l'empreinte sonore locale du titre pour repérer les doublons sans rien envoyer en ligne.",
+        technical = "Deterministic offline FFT constellation peaks + SHA-256 deduplication against library tracks + local JSON export.",
+        module = ModuleType.FINGERPRINT
+    ),
+    WikiEntry(
+        topic = "08 · Watermark A/B/C",
+        category = WikiCategory.SECURITY_TROUBLE,
+        beginner = "Intègre une signature discrète ou inaudible pour protéger vos maquettes et vérifier l'origine d'un fichier.",
+        technical = "3 couches : Layer A RIFF INFO, Layer B audible tail cue -24 dB, Layer C BPSK 16.2 kHz spread-spectrum scellé Keystore HMAC.",
+        module = ModuleType.WATERMARK
+    ),
+    WikiEntry(
+        topic = "09 · Export & Conversion",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Convertit vers WAV 16/24-bit ou AAC M4A prêt à publier avec vérification automatique de qualité.",
+        technical = "Bit-perfect WAV passthrough, strict 16-bit TPDF dither, Hann-sinc offline SRC, MediaCodec AAC M4A + post-decode verifier.",
+        module = ModuleType.EXPORT
+    ),
+    WikiEntry(
+        topic = "10 · Batch & Album Auto",
+        category = WikiCategory.AI_AUTOPILOT,
+        beginner = "Traite plusieurs pistes à la suite ou prépare un album complet avec un volume cohérent entre titres.",
+        technical = "Sequential multi-track queue, isolated per-item error handling, atomic checkpoints & Album-aware Autopilot target LUFS.",
+        module = ModuleType.BATCH
+    ),
+    WikiEntry(
+        topic = "11 · Presets Studio",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Sauvegarde, applique, importe ou exporte vos réglages favoris de Mastering, Cleaning et Export.",
+        technical = "Room-persisted JSON parameter profiles for UAO-V9, Cleaning & Export with SAF JSON import/export portability.",
+        module = ModuleType.PRESETS
+    ),
+    WikiEntry(
+        topic = "12 · Rapports, DIN & Historique",
+        category = WikiCategory.SECURITY_TROUBLE,
+        beginner = "Retrouve chaque opération avant/après avec ses mesures LUFS/Peak et partage le dossier technique complet.",
+        technical = "20-section DIN audit dossiers, JSON/TXT/multi-page PDF (PdfDocument + pure Kotlin PDF 1.4 fallback) & FileProvider sharing.",
+        module = ModuleType.REPORTS
+    ),
+    WikiEntry(
+        topic = "13 · Audio Editor Multipiste",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Coupe, divise, applique des fondus, inverse ou mixe deux pistes avec historique Annuler/Rétablir et aide IA.",
+        technical = "Pure-Kotlin streaming PCM edits on WAV copies, Undo/Redo stack, markers, time readout, Contextual Auto range & AI Assistant.",
+        module = ModuleType.AUDIO_EDITOR
+    ),
+    WikiEntry(
+        topic = "14 · Vocal Studio & Stems HPSS",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Nettoie la voix (9 presets vocaux prêts à l'emploi, Coach Voix IA 1 clic, anti-sifflements, compresseur, écho) ou sépare Voix / Batterie / Basse / Autres hors ligne.",
+        technical = "9 VocalPreset chains (Podcast Warm, Broadcast Spoken, Trap Ad-Lib Bright, Ballad Air…) + HPF + 50 Hz notch + EQ + De-Esser + Gate + Comp + Slap Echo + Haas + 4-stem HPSS + AI Vocal Advisor.",
+        module = ModuleType.VOCAL_STUDIO
+    ),
+    WikiEntry(
+        topic = "15 · Sample Studio & Transitoires",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Détecte le BPM et les attaques, ajuste la tonalité en demi-tons et exporte des boucles fluides avec crossfade.",
+        technical = "Energy-delta transient onset detector, visual tick canvas, resampling pitch-shift, selectable 45/80/120 ms loop crossfade & AI.",
+        module = ModuleType.SAMPLE_STUDIO
+    ),
+    WikiEntry(
+        topic = "16 · FX Library & Chaîne IA",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Explore tous les effets du studio classés par famille avec recommandation IA directe selon votre piste.",
+        technical = "Filterable DSP catalog (EQ, Dynamique, Réparation, Voix & Stems, Espace & Pitch) with ContextualAutoEngine chain jumps.",
+        module = ModuleType.FX_RACK
+    ),
+    WikiEntry(
+        topic = "17 · IA Scripts, Paroles & Léa",
+        category = WikiCategory.AI_AUTOPILOT,
+        beginner = "Discute avec l'assistant studio IA, génère des paroles ou scripts, et applique des workflows Léa en 1 clic.",
+        technical = "Local-first UaoAiService + ContextualAutoEngine + Léa deterministic multi-module workflow plans with reversible Undo.",
+        module = ModuleType.AI_CREATIVE
+    ),
+    WikiEntry(
+        topic = "18 · Catalogue Modèles (GGUF & LiteRT)",
+        category = WikiCategory.AI_AUTOPILOT,
+        beginner = "Gère les modèles IA locaux (taille, RAM requise, SHA-256) et importe vos modèles GGUF sans limite artificielle.",
+        technical = "ModelOrchestrator single-engine mutex, MemoryInfo RAM guard, StatFs disk check, Basic Pitch LiteRT 2.4.2 & GGUF runtime.",
+        module = ModuleType.MODEL_MANAGER
+    ),
+    WikiEntry(
+        topic = "19 · SoundCloud & Références",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Vérifie la conformité loudness (-14 LUFS / -1 dBTP) avant publication et organise vos liens SoundCloud.",
+        technical = "Official SoundCloud launch intents, local soundcloud_refs.json store, playlist filters & readiness check vs -14 LUFS / -1.0 dBTP.",
+        module = ModuleType.SOUNDCLOUD
+    ),
+    WikiEntry(
+        topic = "21 · MIDI Studio & Basic Pitch",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Transcrit l'audio en notes MIDI hors ligne, teste les gammes et synthétise des motifs vers WAV ou .mid.",
+        technical = "Bundled Spotify Basic Pitch (Apache 2.0) via LiteRT CPU/NNAPI, harmonic key estimator, SoftSynth WAV render & SMF export.",
+        module = ModuleType.MIDI_STUDIO
+    ),
+    WikiEntry(
+        topic = "22 · Gestionnaire de Projets",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Crée des projets, sauvegarde des instantanés datés et reprends tes sessions de production à tout moment.",
+        technical = "JSON project persistence under UAO-DATA/PROJECTS/, versioned snapshots, search filter, corruption recovery & direct jumps.",
+        module = ModuleType.PROJECT_MANAGER
+    ),
+    WikiEntry(
+        topic = "23 · Console LIVE Temps Réel",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Écoute en direct l'effet du gain, de l'EQ 3 bandes, du compresseur, de la saturation et du limiteur.",
+        technical = "Zero-allocation RBJ biquad 3-band EQ, soft-knee compressor, tanh saturation, brickwall limiter & Contextual Auto Live DSP.",
+        module = ModuleType.LIVE_CONSOLE
+    ),
+    WikiEntry(
+        topic = "24 · Visualizer Studio",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Observe le spectre FFT, l'oscilloscope et la corrélation stéréo en temps réel avec diagnostic IA de phase.",
+        technical = "Live AudioTrack PCM telemetry (Peak dBFS, RMS, Stereo Correlation, FFT bars) + offline track envelope fallback.",
+        module = ModuleType.VISUALIZER_STUDIO
+    ),
+    WikiEntry(
+        topic = "25 · Cover Studio & Pochettes",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Crée des pochettes HD depuis Photo Picker ou des palettes générées, avec typographie suggérée par l'IA.",
+        technical = "Zero-permission Photo Picker crop/zoom, curated palettes, pattern renderer, PNG export & Contextual Auto typography/style.",
+        module = ModuleType.COVER_STUDIO
+    ),
+    WikiEntry(
+        topic = "26 · Actions Rapides & Raccourcis",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Accède en un geste aux favoris, au nettoyage express, au mastering et aux workflows IA sur la piste active.",
+        technical = "QuickActionModuleScreen + SmartContextPopup exposing 1-tap workflows, Léa plans, Favorites & Diagnostics.",
+        module = ModuleType.QUICK_ACTIONS
+    ),
+    WikiEntry(
+        topic = "Bibliothèque SAF, Dossiers & Playlists",
+        category = WikiCategory.STUDIO_CREATION,
+        beginner = "Importe des fichiers ou dossiers sans jamais modifier vos originaux et organise vos playlists ou albums.",
+        technical = "Room v4 indexed under UAO-DATA/MUSIC/, SHA-256 verified, watched SAF trees & non-destructive playlist-to-album export."
+    ),
+    WikiEntry(
+        topic = "Autopilot V5 & Dossier DIN V7",
+        category = WikiCategory.AI_AUTOPILOT,
+        beginner = "Chaîne intelligente complète : analyse, décide, traite, vérifie le résultat ou annule si la qualité baisse.",
+        technical = "Closed-loop MEASURE → DECIDE → ACT → VERIFY → ROLLBACK/ADAPT → DELIVER with checkpoints & QualityGuardian protection."
+    ),
+    WikiEntry(
+        topic = "Mode Simple & Mode Expert",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Bascule en un appui depuis les deux icônes en haut : Assistant IA guidé (Simple) ou Atelier complet (Expert).",
+        technical = "AppExperienceTier persisted in DataStore (SIMPLE / EXPERT) driving adaptive shell & progressive disclosure UI."
+    ),
+    WikiEntry(
+        topic = "Popup Intelligent & Bouton Flottant",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Appuie sur l'icône flottante pour contrôler le lecteur, lancer une analyse IA ou accéder aux outils rapides.",
+        technical = "Draggable edge-snapping SmartFloatingPlayerButton + SmartContextPopup + optional system overlay (SYSTEM_ALERT_WINDOW)."
+    ),
+    WikiEntry(
+        topic = "Lecteur Unifié 3 Modes (Cover / Liste / Détail)",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Un seul lecteur synchronisé partout (mini-barre, plein écran, notification, bouton flottant) avec file réorganisable.",
+        technical = "Single UnifiedPlayerState StateFlow driving UaoUnifiedPlayer, UaoFullscreenPlayer & MediaSession UaoPlaybackService."
+    ),
+    WikiEntry(
+        topic = "22 Thèmes (dont 7 Monochromes) & Taille de texte",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Personnalise l'atelier avec 22 thèmes (Cobalt Mix, Terracotta Clay, Monochrome Carbon…), des icônes animées et 4 tailles de texte (85 % à 130 %).",
+        technical = "22 Material 3 color schemes (incl. 7 Monochrome themes), adjustable uiFontScale (0.85–1.30× via LocalDensity), per-module icon tints & AnimatedIcon options."
+    ),
+    WikiEntry(
+        topic = "Accessibilité TalkBack & Écrans Tablette / Paysage",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Grands boutons >= 48 dp, descriptions vocales TalkBack et mise en page adaptative sur tablette ou écran paysage.",
+        technical = "48 dp minimum touch targets, TalkBack heading()/stateDescription semantics, BoxWithConstraints two-column visualizers & centered max-width rails."
+    ),
+    WikiEntry(
+        topic = "Réglages Complets, Identité & Profils",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Configure l'IA, le mastering par défaut, les dossiers SAF, votre identité studio et vos profils d'artistes au même endroit.",
+        technical = "OptionsScreen + OptionsExtraSections: DataStore prefs, SAF WatchedFolders, ArtistProfiles, AiUsageTracker & Keystore stats."
+    ),
+    WikiEntry(
+        topic = "Confort Audio & Cache 16-bit Compat",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Lecture fluide et confortable grâce au pré-décodage 16-bit compatible et au fondu anti-clic au démarrage/pause.",
+        technical = "AbAudioPlayer & LiveAudioPlayer decode >16-bit PCM into uao_playback_cache WAV with audio-focus & anti-pop ramps."
+    ),
+    WikiEntry(
+        topic = "Profil Portable MFTH & Journal d'Erreurs",
+        category = WikiCategory.SECURITY_TROUBLE,
+        beginner = "Sauvegarde et restaure tes réglages, presets et profils d'artistes en 1 fichier JSON (sans clés API) et exporte le journal de diagnostic.",
+        technical = "PortableProfileManager JSON v1 export/import (no secrets) + UaoErrorLogStore 80-entry bounded log with SecureKeyVault redaction & crash capture."
+    ),
+    WikiEntry(
+        topic = "Sécurité SHA-256, Confidentialité & Dépannage",
+        category = WikiCategory.SECURITY_TROUBLE,
+        beginner = "Aucune donnée n'est envoyée sans votre accord. En cas d'arrêt, vos fichiers originaux restent intacts.",
+        technical = "AES-256-GCM SecureKeyVault, 0700/0600 private dirs, cloud-backup exclusion, Temp/16-bit cache purge & Scan santé."
+    )
+)
+
+internal fun findMatchingWikiEntries(question: String, maxResults: Int = 4): List<WikiEntry> {
+    val tokens = question.lowercase()
+        .split(Regex("[^a-z0-9àâäéèêëïîôöùûüç-]+"))
+        .filter { it.length >= 3 }
+        .distinct()
+    if (tokens.isEmpty()) return UAO_WIKI_ENTRIES.take(maxResults)
+    return UAO_WIKI_ENTRIES.map { entry ->
+        val haystack = "${entry.topic} ${entry.beginner} ${entry.technical}".lowercase()
+        val score = tokens.sumOf { tok ->
+            when {
+                entry.topic.lowercase().contains(tok) -> 3
+                haystack.contains(tok) -> 1
+                else -> 0
+            }
+        }
+        entry to score
+    }
+        .filter { it.second > 0 }
+        .sortedByDescending { it.second }
+        .take(maxResults)
+        .map { it.first }
+}
+
+internal fun buildWikiAssistantPrompt(question: String, matches: List<WikiEntry>): String {
+    val contextBlock = if (matches.isEmpty()) {
+        "Aucun module spécifique trouvé dans l'index ; répondre de manière générale sur UAO System (atelier audio 100 % local)."
+    } else {
+        matches.joinToString("\n") { m ->
+            "- ${m.topic} : ${m.beginner} | Détails : ${m.technical}"
+        }
+    }
+    return """
+        Tu es l'assistant Wiki intégré d'UAO System (MFTH Studio).
+        Réponds en français de manière concise, exacte et actionnable en t'appuyant sur la documentation vérifiée ci-dessous :
+        $contextBlock
+
+        Question de l'utilisateur : $question
+    """.trimIndent()
+}
+
 @Composable
-fun HelpWikiAboutScreen(onBack: () -> Unit) {
+fun HelpWikiAboutScreen(
+    onOpenModule: ((ModuleType) -> Unit)? = null,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) } // 0 = Wiki, 1 = About
     var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(WikiCategory.ALL) }
     var technicalMode by remember { mutableStateOf(false) }
 
-    val filtered = remember(query) {
+    var aiQuestion by remember { mutableStateOf("") }
+    var aiAnswer by remember { mutableStateOf("") }
+    var aiProviderLabel by remember { mutableStateOf("") }
+    var aiMatchedModules by remember { mutableStateOf<List<WikiEntry>>(emptyList()) }
+    var aiLoading by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    var aiJob by remember { mutableStateOf<Job?>(null) }
+
+    fun launchWikiAi(promptQuestion: String) {
+        val clean = promptQuestion.trim()
+        if (clean.isEmpty()) return
+        aiJob?.cancel()
+        val matched = findMatchingWikiEntries(clean)
+        aiMatchedModules = matched
+        aiLoading = true
+        aiError = null
+        aiAnswer = ""
+        aiProviderLabel = ""
+        aiJob = scope.launch {
+            try {
+                val prompt = buildWikiAssistantPrompt(clean, matched)
+                val (finalText, provider) = UaoAiService.streamAdviceRouted(
+                    context = context,
+                    prompt = prompt,
+                    capability = AiCapability.TEXT_CHAT
+                ) { partial ->
+                    aiAnswer = partial
+                }
+                if (aiAnswer.isBlank()) aiAnswer = finalText
+                aiProviderLabel = provider
+            } catch (_: CancellationException) {
+                if (aiAnswer.isBlank()) aiAnswer = "Requête annulée."
+            } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "WIKI_AI", "Erreur Assistant Wiki IA : ${e.message ?: "inconnue"}", e)
+                aiError = e.message ?: "Impossible d'obtenir une réponse IA."
+            } finally {
+                aiLoading = false
+            }
+        }
+    }
+
+    val filtered = remember(query, selectedCategory) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) UAO_WIKI else UAO_WIKI.filter {
-            it.topic.lowercase().contains(q) || it.beginner.lowercase().contains(q) || it.technical.lowercase().contains(q)
+        UAO_WIKI_ENTRIES.filter { entry ->
+            val catMatch = selectedCategory == WikiCategory.ALL || entry.category == selectedCategory
+            val qMatch = q.isEmpty() ||
+                entry.topic.lowercase().contains(q) ||
+                entry.beginner.lowercase().contains(q) ||
+                entry.technical.lowercase().contains(q)
+            catMatch && qMatch
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "20 · Help, Wiki & About",
-            subtitle = "DOCUMENTATION, LICENSES & MFTH STUDIO IDENTITY",
+            title = "20 · Aide, Wiki & À propos",
+            subtitle = "GUIDE DES 26 MODULES, IA & IDENTITÉ MFTH STUDIO",
             onBack = onBack
         )
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("UAO Wiki (${filtered.size})") }, modifier = Modifier.weight(1f).testTag("wiki_tab_button"))
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("About UAO") }, modifier = Modifier.weight(1f).testTag("about_tab_button"))
-        }
-        if (tab == 0) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        label = { Text("Wiki UAO (${filtered.size})") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (tab == 0) "Sélectionné" else "Non sélectionné" }
+                            .testTag("wiki_tab_button")
+                    )
+                    FilterChip(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        label = { Text("À propos d'UAO") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (tab == 1) "Sélectionné" else "Non sélectionné" }
+                            .testTag("about_tab_button")
+                    )
+                }
+                if (tab == 0) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wiki_ai_assistant_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        "Assistant Wiki IA",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.semantics { heading() }
+                                    )
+                                }
+                                if (aiProviderLabel.isNotBlank()) {
+                                    AssistChip(
+                                        onClick = {},
+                                        enabled = false,
+                                        label = { Text(aiProviderLabel, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = aiQuestion,
+                                onValueChange = { aiQuestion = it },
+                                label = { Text("Posez une question sur un module, l'IA ou l'audio…") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wiki_ai_question_input")
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(
+                                    listOf(
+                                        "Mastering -14 LUFS ?",
+                                        "Mode A API vs Mode B GGUF ?",
+                                        "Optimiser RAM / Éco ?"
+                                    ),
+                                    key = { it }
+                                ) { quick ->
+                                    AssistChip(
+                                        onClick = {
+                                            aiQuestion = quick
+                                            launchWikiAi(quick)
+                                        },
+                                        label = { Text(quick, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { launchWikiAi(aiQuestion) },
+                                    enabled = aiQuestion.isNotBlank() && !aiLoading,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("wiki_ai_ask_button")
+                                ) {
+                                    Text(if (aiLoading) "Génération…" else "Interroger l'IA")
+                                }
+                                if (aiLoading) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            aiJob?.cancel()
+                                            aiLoading = false
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("wiki_ai_cancel_button")
+                                    ) {
+                                        Text("Annuler")
+                                    }
+                                } else if (aiAnswer.isNotBlank() || aiError != null) {
+                                    TextButton(
+                                        onClick = {
+                                            aiAnswer = ""
+                                            aiError = null
+                                            aiMatchedModules = emptyList()
+                                            aiProviderLabel = ""
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Effacer")
+                                    }
+                                }
+                            }
+                            aiError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (aiAnswer.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("wiki_ai_answer_box")
+                                ) {
+                                    Text(
+                                        text = aiAnswer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            if (aiMatchedModules.isNotEmpty() && onOpenModule != null) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(aiMatchedModules.filter { it.module != null }, key = { it.topic }) { m ->
+                                        val mod = m.module!!
+                                        FilledTonalButton(
+                                            onClick = { onOpenModule(mod) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Ouvrir ${mod.shortTitle}", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("Search Wiki…") },
+                        label = { Text("Rechercher dans le Wiki…") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Effacer la recherche")
+                                }
+                            }
+                        },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("wiki_search_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wiki_search_input")
                     )
                 }
                 item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(WikiCategory.entries, key = { it.name }) { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (selectedCategory == cat) "Sélectionné" else "Non sélectionné" }
+                                    .testTag("wiki_category_${cat.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+                item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !technicalMode, onClick = { technicalMode = false }, label = { Text("Beginner") })
-                        FilterChip(selected = technicalMode, onClick = { technicalMode = true }, label = { Text("Technical") })
+                        FilterChip(
+                            selected = !technicalMode,
+                            onClick = { technicalMode = false },
+                            label = { Text("Guide Débutant") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { stateDescription = if (!technicalMode) "Sélectionné" else "Non sélectionné" }
+                                .testTag("wiki_mode_beginner")
+                        )
+                        FilterChip(
+                            selected = technicalMode,
+                            onClick = { technicalMode = true },
+                            label = { Text("Détails Techniques") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { stateDescription = if (technicalMode) "Sélectionné" else "Non sélectionné" }
+                                .testTag("wiki_mode_technical")
+                        )
                     }
                 }
                 items(filtered, key = { it.topic }) { e ->
                     Surface(
-                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(e.topic, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                            Text(if (technicalMode) e.technical else e.beginner, style = MaterialTheme.typography.bodySmall)
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    e.topic,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics { heading() }
+                                )
+                                AssistChip(
+                                    onClick = {},
+                                    enabled = false,
+                                    label = { Text(e.category.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                            Text(
+                                if (technicalMode) e.technical else e.beginner,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (e.module != null && onOpenModule != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { onOpenModule(e.module) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("wiki_open_${e.module.id}")
+                                    ) {
+                                        Text("Ouvrir ${e.module.shortTitle}")
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Ouvrir ${e.module.title}",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
                     Surface(
-                        modifier = Modifier.fillMaxWidth().border(1.dp, NominalGreen, RoundedCornerShape(14.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, NominalGreen, RoundedCornerShape(14.dp)),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface
                     ) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("UAO SYSTEM", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("UAO SYSTEM", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
                             Text("Created by Mahmoud Zuine.", style = MaterialTheme.typography.titleSmall)
                             Text("Developed by MFTH Studio.", style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(4.dp))
@@ -118,18 +747,46 @@ fun HelpWikiAboutScreen(onBack: () -> Unit) {
                 }
                 item {
                     Surface(
-                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("OPEN-SOURCE ACKNOWLEDGMENTS & PRIVACY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            Text("Built with Kotlin, Jetpack Compose Material 3, AndroidX Room/DataStore/Navigation, Kotlin Coroutines, Moshi, and Firebase AI Logic (opt-in).", style = MaterialTheme.typography.bodySmall)
+                            Text("ARCHITECTURE, MODULES & CONFIDENTIALITÉ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
+                            Text("26 modules audio & IA · 22 thèmes (dont 7 monochromes) · Taille de texte réglable · Mode Simple & Expert · Lecteur unifié 3 modes · Autopilot V5 & Dossier DIN V7.", style = MaterialTheme.typography.bodySmall)
+                            Text("Built with Kotlin, Jetpack Compose Material 3, AndroidX Room/DataStore/Navigation, Kotlin Coroutines, Coil, and Moshi. 100% local-first with zero cloud telemetry.", style = MaterialTheme.typography.bodySmall)
                             Text("MFTH Studio does not claim ownership of third-party open-source libraries, external models (Gemma, Llama, Qwen, Phi, Demucs, Basic Pitch, YourMT3), or online platforms (SoundCloud).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Originals are never overwritten. Local audio is never uploaded automatically.", style = MaterialTheme.typography.bodySmall, color = NominalGreen)
                         }
                     }
                 }
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            .testTag("about_changelog_card"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("JOURNAL DES CHANGEMENTS — CONSOLIDATION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
+                            Text("• Confort audio renforcé : gestion complète d'AudioFocus (y compris reprise LIVE), arrêt automatique sur débranchement casque, synchro vitesse MediaSession et lecture Ogg/Opus par blocs sans pic RAM.", style = MaterialTheme.typography.bodySmall)
+                            Text("• IA hybride Mode A & Mode B : streaming temps réel (SSE) sur profils API perso + statut/annulation sur LLM GGUF local et Coach Voix IA en 1 clic.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Accessibilité & Personnalisation : cibles tactiles >= 48 dp, sémantique TalkBack, taille de texte réglable (85–130 %), 22 thèmes (Cobalt Mix, Terracotta Clay, Monochrome Carbon) et 9 presets vocaux.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Profil portable multi-apps MFTH : export/import JSON validé de vos réglages, profils et presets sans jamais exposer vos clés API.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Wiki, Visuels & Tablette : documentation enrichie (presets vocaux, 22 thèmes, TalkBack, profil portable), mise en page adaptative sur tablette/paysage, cibles >= 48 dp sur Compare/Live/Metadata/Visualizer et journalisation des erreurs visuelles.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Banques & Consolidation Studio : 10 palettes Cover Studio (+5), 18 presets SoftSynth (+3), 3 nouveaux presets Master/Clean (Vinyl Warm, Lo-Fi Tape, De-Hum 60 Hz), masquage auto des secrets et audit tablette/TalkBack/erreurs sur Export, Batch, Presets, Rapports, Projets, MIDI & SoundCloud.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Audit global des écrans principaux : mise en page tablette centrée, cibles >= 48 dp, sémantique TalkBack et journalisation d'erreurs sur Accueil, Studio Hub, Bibliothèque, Analyse, Clean/Master/Enhance, IA Créative et Gestionnaire LLM.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Icônes & Dialogues : migration complète de 23 fichiers vers Icons.AutoMirrored (RTL prêt) et harmonisation TalkBack / 48 dp des dialogues Playlists, Dossiers SAF, Diagnostic, Mastering V10, Track Intelligence et Profils artistes.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Identité & diagnostic : écran de bienvenue, assistant de démarrage 30 s, mode Éco Énergie, journal interne d'erreurs exportable et Wiki IA interactif.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
             }
         }
     }

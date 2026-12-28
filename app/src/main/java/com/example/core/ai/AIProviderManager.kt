@@ -265,14 +265,25 @@ object AIProviderManager {
             .getString(KEY_GLOBAL_CONFIG_JSON, null) ?: return AiGlobalConfig()
         return try {
             val o = JSONObject(raw)
+            val strict = o.optBoolean("strictOfflineMode", false)
+            val ggufFirst = o.optBoolean("useLoadedLocalGgufFirst", true)
+            val modeId = o.optString("preferredMode", "").ifBlank {
+                when {
+                    strict -> AiPreferredMode.OFFLINE_ONLY.id
+                    !ggufFirst -> AiPreferredMode.API_FIRST.id
+                    else -> AiPreferredMode.AUTO.id
+                }
+            }
             AiGlobalConfig(
-                strictOfflineMode = o.optBoolean("strictOfflineMode", false),
-                useLoadedLocalGgufFirst = o.optBoolean("useLoadedLocalGgufFirst", true),
+                strictOfflineMode = strict,
+                useLoadedLocalGgufFirst = ggufFirst,
                 globalSystemPrompt = o.optString("globalSystemPrompt").ifBlank { AiGlobalConfig().globalSystemPrompt },
                 defaultTemperature = o.optDouble("defaultTemperature", 0.25).toFloat().coerceIn(0f, 1.5f),
                 defaultMaxTokens = o.optInt("defaultMaxTokens", 1024).coerceIn(128, 8192),
                 defaultTimeoutMs = o.optLong("defaultTimeoutMs", 20_000L).coerceIn(2_000L, 60_000L),
-                privateLmPreferredPort = o.optInt("privateLmPreferredPort", 8080).coerceIn(1, 65535)
+                privateLmPreferredPort = o.optInt("privateLmPreferredPort", 8080).coerceIn(1, 65535),
+                preferredMode = AiPreferredMode.fromId(modeId).id,
+                allowCrossModeFallback = o.optBoolean("allowCrossModeFallback", true)
             )
         } catch (_: Exception) {
             AiGlobalConfig()
@@ -281,14 +292,17 @@ object AIProviderManager {
 
     @Synchronized
     fun setGlobalConfig(context: Context, config: AiGlobalConfig) {
+        val mode = AiPreferredMode.fromId(config.preferredMode)
         val o = JSONObject().apply {
-            put("strictOfflineMode", config.strictOfflineMode)
+            put("strictOfflineMode", config.strictOfflineMode || mode == AiPreferredMode.OFFLINE_ONLY)
             put("useLoadedLocalGgufFirst", config.useLoadedLocalGgufFirst)
             put("globalSystemPrompt", config.globalSystemPrompt.trim().ifBlank { AiGlobalConfig().globalSystemPrompt })
             put("defaultTemperature", config.defaultTemperature.coerceIn(0f, 1.5f).toDouble())
             put("defaultMaxTokens", config.defaultMaxTokens.coerceIn(128, 8192))
             put("defaultTimeoutMs", config.defaultTimeoutMs.coerceIn(2_000L, 60_000L))
             put("privateLmPreferredPort", config.privateLmPreferredPort.coerceIn(1, 65535))
+            put("preferredMode", mode.id)
+            put("allowCrossModeFallback", config.allowCrossModeFallback)
         }
         context.getSharedPreferences(PREFS_PROVIDERS, Context.MODE_PRIVATE)
             .edit { putString(KEY_GLOBAL_CONFIG_JSON, o.toString()) }

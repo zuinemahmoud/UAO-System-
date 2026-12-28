@@ -57,7 +57,7 @@ fun QuickActionModuleScreen(
 
     val recommendations = remember(activeTrack?.id, latestAnalysis?.analyzedAt) {
         if (activeTrack == null) emptyList()
-        else QuickActionsCenter.recommendActionsForTrack(activeTrack, null)
+        else QuickActionsCenter.recommendActionsFromAnalysis(activeTrack, latestAnalysis, ModuleType.QUICK_ACTIONS)
     }
 
     val leaPlans = remember(activeTrack?.id, latestAnalysis?.analyzedAt, search, hw.availableRamMb) {

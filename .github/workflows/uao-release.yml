@@ -1,0 +1,56 @@
+name: UAO APK Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Télécharger le projet
+        uses: actions/checkout@v4
+
+      - name: Installer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurer Android
+        uses: android-actions/setup-android@v3
+
+      - name: Compiler l'APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Préparer l'APK et SHA-256
+        run: |
+          mkdir -p release-output
+          APK=$(find . -path '*/outputs/apk/debug/*.apk' \
+            | head -n 1)
+          test -n "$APK"
+          cp "$APK" release-output/UAO-Audio-System.apk
+          cd release-output
+          sha256sum UAO-Audio-System.apk > SHA256SUMS.txt
+
+      - name: Publier la Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create uao-2026-12-28-035920 \
+            release-output/UAO-Audio-System.apk \
+            release-output/SHA256SUMS.txt \
+            --target "${GITHUB_SHA}" \
+            --title "UAO Audio System – 28 décembre 2026" \
+            --notes "Nouvelle version de test Android du UAO Audio System. APK de test non signé avec une clé de production."
+
+      - name: Conserver l'APK dans Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: UAO-Audio-System-APK
+          path: release-output/

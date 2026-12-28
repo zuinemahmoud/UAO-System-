@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -266,7 +270,7 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        Icons.Default.QueueMusic,
+                                        Icons.AutoMirrored.Filled.QueueMusic,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(16.dp)
@@ -319,9 +323,9 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                             ) {
                                 Icon(
                                     imageVector = when {
-                                        volume <= 0.01f -> Icons.Default.VolumeOff
+                                        volume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
                                         volume < 0.5f -> Icons.Default.VolumeDown
-                                        else -> Icons.Default.VolumeUp
+                                        else -> Icons.AutoMirrored.Filled.VolumeUp
                                     },
                                     contentDescription = if (volume <= 0.01f) "Rétablir le son" else "Couper le son",
                                     tint = MaterialTheme.colorScheme.primary
@@ -422,7 +426,7 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                                 onClick = { onOpenModule(ModuleType.VISUALIZER_STUDIO) },
                                 modifier = Modifier.size(48.dp).testTag("floating_player_visualizer")
                             ) {
-                                Icon(Icons.Default.ShowChart, contentDescription = "Ouvrir le Visualiseur")
+                                Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = "Ouvrir le Visualiseur")
                             }
                             FilledTonalIconButton(
                                 onClick = { onOpenModule(ModuleType.QUICK_ACTIONS) },

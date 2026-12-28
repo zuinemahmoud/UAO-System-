@@ -15,16 +15,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.projects.ProjectLoadResult
 import com.example.core.projects.ProjectStore
 import com.example.core.projects.UaoProject
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +46,12 @@ import java.util.Locale
 @Composable
 fun ProjectManagerScreen(
     activeTrack: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
+    onOpenModule: (ModuleType) -> Unit = {},
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onBack: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -46,6 +60,8 @@ fun ProjectManagerScreen(
     var projects by remember { mutableStateOf<List<UaoProject>>(emptyList()) }
     var corruptState by remember { mutableStateOf<ProjectLoadResult.Corrupted?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var autoSuggestion by remember(activeTrack?.id, analysis?.analyzedAt) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var confirmResetCorrupt by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<UaoProject?>(null) }
@@ -55,6 +71,16 @@ fun ProjectManagerScreen(
     var newStyle by remember { mutableStateOf("UNIVERSAL") }
     var newBpm by remember { mutableStateOf("120") }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    val visibleProjects = remember(projects, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) projects else projects.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.notes.lowercase().contains(q) ||
+                it.masteringStyle.lowercase().contains(q)
+        }
+    }
 
     LaunchedEffect(storage.projectsDir) {
         loading = true
@@ -85,6 +111,7 @@ fun ProjectManagerScreen(
                 projects = sorted
                 if (allowOverwriteCorrupt) corruptState = null
             } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "PROJECTS", "Failed to save projects: ${e.message ?: "unknown"}", e)
                 onMessage(e.message ?: "Could not save projects safely")
             }
         }
@@ -96,11 +123,15 @@ fun ProjectManagerScreen(
             subtitle = "NON-DESTRUCTIVE SESSIONS · VERSION SNAPSHOTS & JSON EXPORT",
             onBack = onBack
         )
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             corruptState?.let { err ->
                 item {
                     Surface(
@@ -112,7 +143,8 @@ fun ProjectManagerScreen(
                             Text(
                                 "CORRUPTED PROJECTS FILE DETECTED",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.semantics { heading() }
                             )
                             Text(
                                 "${err.reason}\nRecovery backup: ${err.backupFile?.name ?: "unavailable"}\nAutomatic writes are blocked to prevent data loss.",
@@ -121,15 +153,18 @@ fun ProjectManagerScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 err.backupFile?.let { bak ->
-                                    OutlinedButton(onClick = {
-                                        val intent = storage.buildShareIntent(bak, "application/json")
-                                        context.startActivity(Intent.createChooser(intent, "Export Corrupt Backup"))
-                                    }) { Text("Export Backup") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = storage.buildShareIntent(bak, "application/json")
+                                            context.startActivity(Intent.createChooser(intent, "Export Corrupt Backup"))
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Export Backup") }
                                 }
                                 Button(
                                     onClick = { confirmResetCorrupt = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                    modifier = Modifier.testTag("project_recovery_reset_button")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("project_recovery_reset_button")
                                 ) { Text("Reset Safely") }
                             }
                         }
@@ -138,37 +173,63 @@ fun ProjectManagerScreen(
             }
 
             item {
-                Button(
-                    onClick = {
-                        editingProject = null
-                        newTitle = activeTrack?.displayName?.substringBeforeLast('.') ?: "New Studio Session"
-                        newArtist = ""
-                        newNotes = ""
-                        newStyle = "UNIVERSAL"
-                        newBpm = "120"
-                        showCreate = true
-                    },
-                    enabled = !loading && corruptState == null,
-                    modifier = Modifier.fillMaxWidth().testTag("project_create_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New Project Session")
+                ContextualAutoModuleCard(
+                    moduleTitle = "Checklist Projet IA",
+                    suggestion = autoSuggestion,
+                    onRunAuto = { autoSuggestion = ContextualAutoEngine.suggestForProjectRelease(activeTrack, analysis) }
+                )
+            }
+            if (autoSuggestion != null) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.METADATA) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Tags (06)") }
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.COVER_STUDIO) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Cover (25)") }
+                        OutlinedButton(onClick = { onOpenModule(ModuleType.EXPORT) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Export (09)") }
+                    }
+                }
+            }
+
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Rechercher un projet…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("project_search_input")
+                    )
+                    Button(
+                        onClick = {
+                            editingProject = null
+                            newTitle = activeTrack?.displayName?.substringBeforeLast('.') ?: "New Studio Session"
+                            newArtist = activeTrack?.artist.orEmpty()
+                            newNotes = ""
+                            newStyle = "UNIVERSAL"
+                            newBpm = "120"
+                            showCreate = true
+                        },
+                        enabled = !loading && corruptState == null,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("project_create_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Nouveau")
+                    }
                 }
             }
 
             if (loading) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
-            } else if (projects.isEmpty() && corruptState == null) {
+            } else if (visibleProjects.isEmpty() && corruptState == null) {
                 item {
                     EmptyStatePanel(
                         icon = Icons.Default.FolderOpen,
-                        title = "No saved projects yet",
+                        title = if (projects.isEmpty()) "No saved projects yet" else "Aucun projet ne correspond",
                         subtitle = "Create a session linked to your active track to keep notes, BPM, mastering target, and immutable version snapshots (v1, v2, …)."
                     )
                 }
             } else {
-                items(projects, key = { it.id }) { p ->
+                items(visibleProjects, key = { it.id }) { p ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -177,7 +238,13 @@ fun ProjectManagerScreen(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(p.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        p.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.semantics { heading() }
+                                    )
                                     Text(
                                         "${if (p.artist.isNotBlank()) "${p.artist} · " else ""}${p.masteringStyle} · ${p.bpm} BPM · ${"%.1f".format(p.targetLufs)} LUFS",
                                         style = MaterialTheme.typography.labelSmall,
@@ -195,25 +262,34 @@ fun ProjectManagerScreen(
                             Text("Updated ${fmt.format(Date(p.updatedAt))} · ${p.snapshots.size} snapshot(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                                TextButton(onClick = {
-                                    val snapped = ProjectStore.createSnapshot(p)
-                                    persist(projects.map { if (it.id == p.id) snapped else it })
-                                    onMessage("Saved snapshot v${snapped.snapshots.last().version} for ${p.title}")
-                                }) { Text("Snapshot") }
-                                TextButton(onClick = {
-                                    editingProject = p
-                                    newTitle = p.title
-                                    newArtist = p.artist
-                                    newNotes = p.notes
-                                    newStyle = p.masteringStyle
-                                    newBpm = p.bpm.toString()
-                                    showCreate = true
-                                }) { Text("Edit") }
-                                TextButton(onClick = {
-                                    val dup = ProjectStore.duplicate(p)
-                                    persist(listOf(dup) + projects)
-                                    onMessage("Duplicated → ${dup.title}")
-                                }) { Text("Copy") }
+                                TextButton(
+                                    onClick = {
+                                        val snapped = ProjectStore.createSnapshot(p)
+                                        persist(projects.map { if (it.id == p.id) snapped else it })
+                                        onMessage("Saved snapshot v${snapped.snapshots.last().version} for ${p.title}")
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Snapshot") }
+                                TextButton(
+                                    onClick = {
+                                        editingProject = p
+                                        newTitle = p.title
+                                        newArtist = p.artist
+                                        newNotes = p.notes
+                                        newStyle = p.masteringStyle
+                                        newBpm = p.bpm.toString()
+                                        showCreate = true
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Edit") }
+                                TextButton(
+                                    onClick = {
+                                        val dup = ProjectStore.duplicate(p)
+                                        persist(listOf(dup) + projects)
+                                        onMessage("Duplicated → ${dup.title}")
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Copy") }
                                 IconButton(onClick = {
                                     scope.launch {
                                         try {
@@ -223,6 +299,7 @@ fun ProjectManagerScreen(
                                             val intent = storage.buildShareIntent(file, "application/json")
                                             context.startActivity(Intent.createChooser(intent, "Share Project JSON"))
                                         } catch (e: Exception) {
+                                            UaoErrorLogStore.log(context, "PROJECTS", "Project JSON export failed (${p.title}): ${e.message ?: "Error"}", e)
                                             onMessage("Export failed: ${e.message ?: "Error"}")
                                         }
                                     }
@@ -245,7 +322,8 @@ fun ProjectManagerScreen(
                                                 persist(projects.map { if (it.id == p.id) restored else it })
                                                 onMessage("Restored ${s.label} (${s.masteringStyle}, ${s.bpm} BPM)")
                                             },
-                                            label = { Text("Restore ${s.label}") }
+                                            label = { Text("Restore ${s.label}") },
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         )
                                     }
                                 }
@@ -253,6 +331,20 @@ fun ProjectManagerScreen(
                         }
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.PROJECT_MANAGER,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Checklist avant sortie finale",
+                        "Quand créer un snapshot v1/v2 ?",
+                        "Générer notes de mix & mastering"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
             }
         }
     }

@@ -12,6 +12,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -22,6 +28,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,7 +39,12 @@ import com.example.core.library.WorkspaceTarget
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.AnimatedAiSparkleIcon
+import com.example.ui.components.AnimatedBoltIcon
+import com.example.ui.components.LocalActiveThemeId
+import com.example.ui.components.LocalVariedIconColors
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.moduleAccentColors
 
 @Composable
 fun ModulesHubScreen(
@@ -38,9 +52,13 @@ fun ModulesHubScreen(
     onOpenModule: (ModuleType) -> Unit,
     onChangeTrack: () -> Unit,
     onOpenAutopilot: () -> Unit = {},
-    onOpenOptions: () -> Unit = {}
+    onOpenOptions: () -> Unit = {},
+    onOpenQuickAccess: () -> Unit = {},
+    onOpenAiLauncher: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activeTheme = LocalActiveThemeId.current
+    val variedColors = LocalVariedIconColors.current
     val studioQuickActions = remember(activeTrack?.id) {
         QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.STUDIO)
     }
@@ -51,6 +69,26 @@ fun ModulesHubScreen(
             subtitle = "26 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
             actions = {
                 IconButton(
+                    onClick = onOpenQuickAccess,
+                    modifier = Modifier.testTag("studio_open_quick_access_button")
+                ) {
+                    AnimatedBoltIcon(
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 20.dp,
+                        contentDescription = "Ouvrir Accès rapide"
+                    )
+                }
+                IconButton(
+                    onClick = onOpenAiLauncher,
+                    modifier = Modifier.testTag("studio_open_ai_launcher_button")
+                ) {
+                    AnimatedAiSparkleIcon(
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 20.dp,
+                        contentDescription = "Ouvrir Lanceur IA"
+                    )
+                }
+                IconButton(
                     onClick = onOpenOptions,
                     modifier = Modifier.testTag("studio_open_options_button")
                 ) {
@@ -59,12 +97,16 @@ fun ModulesHubScreen(
             }
         )
 
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 160.dp),
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxHeight().widthIn(max = 920.dp).fillMaxWidth()
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 ActiveTrackBanner(
@@ -81,6 +123,7 @@ fun ModulesHubScreen(
                         .fillMaxWidth()
                         .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
                         .clickable { onOpenAutopilot() }
+                        .semantics { contentDescription = "Ouvrir UAO Intelligent Auto" }
                         .testTag("hub_autopilot_card")
                 ) {
                     Row(
@@ -88,12 +131,15 @@ fun ModulesHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        AnimatedAiSparkleIcon(
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            size = 22.dp
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text("UAO Intelligent Auto · Smart Companion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text("Measure -> Decide -> Act -> Guardian Verify -> DIN Report", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f))
                         }
-                        Icon(Icons.Default.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 }
             }
@@ -109,12 +155,13 @@ fun ModulesHubScreen(
                                 "ACTIONS RAPIDES STUDIO (PERSONNALISÉES)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.semantics { heading() }
                             )
                             TextButton(
                                 onClick = onOpenOptions,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Configurer", style = MaterialTheme.typography.labelSmall)
                             }
@@ -135,7 +182,7 @@ fun ModulesHubScreen(
                                         )
                                     },
                                     label = { Text("${itemAction.spec.title} · ${itemAction.capabilityLabel}", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag("studio_quick_${itemAction.spec.id}")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("studio_quick_${itemAction.spec.id}")
                                 )
                             }
                         }
@@ -143,11 +190,14 @@ fun ModulesHubScreen(
                 }
             }
             items(ModuleType.entries, key = { it.id }) { module ->
+                val iconColors = moduleAccentColors(module, activeTheme, variedColors)
                 ModuleRackCard(
                     module = module,
+                    iconColors = iconColors,
                     onClick = { onOpenModule(module) }
                 )
             }
+        }
         }
     }
 }
@@ -155,6 +205,7 @@ fun ModulesHubScreen(
 @Composable
 private fun ModuleRackCard(
     module: ModuleType,
+    iconColors: com.example.ui.components.ModuleIconColors,
     onClick: () -> Unit
 ) {
     Surface(
@@ -178,22 +229,24 @@ private fun ModuleRackCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iconColors.container)
+                        .border(1.dp, iconColors.border, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = moduleIcon(module),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
+                        tint = iconColors.content,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 Text(
                     text = module.number,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = iconColors.content,
+                    fontWeight = FontWeight.Bold
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -233,12 +286,12 @@ private fun moduleIcon(module: ModuleType): ImageVector = when (module) {
     ModuleType.CLEANING -> Icons.Default.CleaningServices
     ModuleType.MASTER -> Icons.Default.Tune
     ModuleType.ENHANCE -> Icons.Default.AutoFixHigh
-    ModuleType.COMPARE -> Icons.Default.CompareArrows
-    ModuleType.METADATA -> Icons.Default.Label
+    ModuleType.COMPARE -> Icons.AutoMirrored.Filled.CompareArrows
+    ModuleType.METADATA -> Icons.AutoMirrored.Filled.Label
     ModuleType.FINGERPRINT -> Icons.Default.Fingerprint
     ModuleType.WATERMARK -> Icons.Default.VerifiedUser
     ModuleType.EXPORT -> Icons.Default.Transform
-    ModuleType.BATCH -> Icons.Default.PlaylistPlay
+    ModuleType.BATCH -> Icons.AutoMirrored.Filled.PlaylistPlay
     ModuleType.PRESETS -> Icons.Default.Bookmarks
     ModuleType.REPORTS -> Icons.Default.History
     ModuleType.AUDIO_EDITOR -> Icons.Default.ContentCut
@@ -248,11 +301,11 @@ private fun moduleIcon(module: ModuleType): ImageVector = when (module) {
     ModuleType.AI_CREATIVE -> Icons.Default.AutoAwesome
     ModuleType.MODEL_MANAGER -> Icons.Default.Memory
     ModuleType.SOUNDCLOUD -> Icons.Default.CloudQueue
-    ModuleType.HELP_ABOUT -> Icons.Default.MenuBook
+    ModuleType.HELP_ABOUT -> Icons.AutoMirrored.Filled.MenuBook
     ModuleType.MIDI_STUDIO -> Icons.Default.Piano
     ModuleType.PROJECT_MANAGER -> Icons.Default.FolderOpen
     ModuleType.LIVE_CONSOLE -> Icons.Default.SettingsInputComponent
-    ModuleType.VISUALIZER_STUDIO -> Icons.Default.ShowChart
+    ModuleType.VISUALIZER_STUDIO -> Icons.AutoMirrored.Filled.ShowChart
     ModuleType.COVER_STUDIO -> Icons.Default.Image
     ModuleType.QUICK_ACTIONS -> Icons.Default.Bolt
 }

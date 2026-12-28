@@ -9,6 +9,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -19,6 +22,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -153,9 +158,15 @@ fun DashboardScreen(
             }
         )
 
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxHeight()
+                .widthIn(max = 880.dp)
+                .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -226,7 +237,8 @@ fun DashboardScreen(
                                     "QUICK ACTIONS STUDIO",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 Text(
                                     "Lanceurs directs · favoris · accès IA & LLM",
@@ -268,7 +280,7 @@ fun DashboardScreen(
                                 onClick = { onOpenModule(ModuleType.COMPARE) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_compare_button")
                             ) {
-                                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Compare", maxLines = 1)
                             }
@@ -276,7 +288,7 @@ fun DashboardScreen(
                                 onClick = { onOpenModule(ModuleType.BATCH) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_batch_button")
                             ) {
-                                Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Batch", maxLines = 1)
                             }
@@ -381,7 +393,7 @@ fun DashboardScreen(
                             )
                         }
                         Icon(
-                            imageVector = Icons.Default.ArrowForward,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -410,7 +422,8 @@ fun DashboardScreen(
                                     "LÉA · WORKFLOW RECOMMANDÉ (${topLeaPlan.category.uppercase(Locale.ROOT)})",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 Text(
                                     "${hw.availableRamMb} Mo libres",
@@ -465,8 +478,8 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("RECENT OPERATIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = onOpenReports) { Text("View all") }
+                            Text("RECENT OPERATIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
+                            TextButton(onClick = onOpenReports, modifier = Modifier.heightIn(min = 48.dp)) { Text("View all") }
                         }
                         if (reports.isEmpty()) {
                             Text(
@@ -529,7 +542,7 @@ fun DashboardScreen(
                     color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("ENGINE & PRIVACY STATUS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("ENGINE & PRIVACY STATUS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { heading() })
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusPill("Kotlin DSP", availability.pureKotlinDsp, NominalGreen, Modifier.weight(1f))
                             StatusPill("SAF Only", true, NominalGreen, Modifier.weight(1f))
@@ -543,6 +556,7 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
         }
     }
 }

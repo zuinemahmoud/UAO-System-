@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,12 +23,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
 import com.example.core.dsp.AudioComparator
 import com.example.core.models.*
 import com.example.core.playback.PlaybackState
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.*
 import com.example.ui.theme.NominalGreen
@@ -66,78 +71,120 @@ fun CompareScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "05 · Compare A/B/C", subtitle = "LOUDNESS-MATCHED DELTA & 3-WAY PLAYER", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            item {
-                ContextualAutoModuleCard(
-                    moduleTitle = "Compare A/B/C",
-                    suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.COMPARE },
-                    onRunAuto = onContextualAuto
-                )
-            }
-            item { TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA) }
-            item { TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB) }
-            item {
-                OptionalTrackDropdownSelector("File C (Optional 3rd Version)", tracks, trackC, onSelectC)
-            }
-            item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Loudness-Matched Listening", style = MaterialTheme.typography.titleSmall)
-                            Text("Attenuates louder files to match quietest LUFS during A/B/C switch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val isWide = maxWidth >= 700.dp
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    ContextualAutoModuleCard(
+                        moduleTitle = "Compare A/B/C",
+                        suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.COMPARE },
+                        onRunAuto = onContextualAuto
+                    )
+                }
+                if (isWide) {
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA)
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB)
+                            }
                         }
-                        Switch(checked = loudnessMatch, onCheckedChange = { onToggleLoudnessMatch() })
+                    }
+                } else {
+                    item { TrackDropdownSelector("File A (Reference / Original)", tracks, trackA, onSelectA) }
+                    item { TrackDropdownSelector("File B (Processed / Target)", tracks, trackB, onSelectB) }
+                }
+                item {
+                    OptionalTrackDropdownSelector("File C (Optional 3rd Version)", tracks, trackC, onSelectC)
+                }
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp).heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Loudness-Matched Listening", style = MaterialTheme.typography.titleSmall)
+                                Text("Attenuates louder files to match quietest LUFS during A/B/C switch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = loudnessMatch,
+                                onCheckedChange = { onToggleLoudnessMatch() },
+                                modifier = Modifier.semantics {
+                                    stateDescription = if (loudnessMatch) "Compensation LUFS activée" else "Écoute brute"
+                                }
+                            )
+                        }
                     }
                 }
-            }
-            item {
-                Button(
-                    onClick = onRunCompare,
-                    enabled = trackA != null && trackB != null,
-                    modifier = Modifier.fillMaxWidth().testTag("run_compare_button")
-                ) {
-                    Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (trackC != null) "Analyze & Compare A/B/C" else "Analyze & Compare A/B")
+                item {
+                    Button(
+                        onClick = onRunCompare,
+                        enabled = trackA != null && trackB != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("run_compare_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (trackC != null) "Analyze & Compare A/B/C" else "Analyze & Compare A/B")
+                    }
                 }
-            }
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = activePlaybackSlot == "A",
-                        enabled = trackA != null,
-                        onClick = { trackA?.let { onSwitchSlot("A", it) } },
-                        label = { Text("Play A", maxLines = 1) },
-                        modifier = Modifier.weight(1f).testTag("slot_play_a")
-                    )
-                    FilterChip(
-                        selected = activePlaybackSlot == "B",
-                        enabled = trackB != null,
-                        onClick = { trackB?.let { onSwitchSlot("B", it) } },
-                        label = { Text("Play B", maxLines = 1) },
-                        modifier = Modifier.weight(1f).testTag("slot_play_b")
-                    )
-                    if (trackC != null) {
+                item {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = activePlaybackSlot == "C",
-                            onClick = { onSwitchSlot("C", trackC) },
-                            label = { Text("Play C", maxLines = 1) },
-                            modifier = Modifier.weight(1f).testTag("slot_play_c")
+                            selected = activePlaybackSlot == "A",
+                            enabled = trackA != null,
+                            onClick = { trackA?.let { onSwitchSlot("A", it) } },
+                            label = { Text("Play A", maxLines = 1) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics { stateDescription = if (activePlaybackSlot == "A") "Piste A active" else "Inactif" }
+                                .testTag("slot_play_a")
                         )
+                        FilterChip(
+                            selected = activePlaybackSlot == "B",
+                            enabled = trackB != null,
+                            onClick = { trackB?.let { onSwitchSlot("B", it) } },
+                            label = { Text("Play B", maxLines = 1) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .semantics { stateDescription = if (activePlaybackSlot == "B") "Piste B active" else "Inactif" }
+                                .testTag("slot_play_b")
+                        )
+                        if (trackC != null) {
+                            FilterChip(
+                                selected = activePlaybackSlot == "C",
+                                onClick = { onSwitchSlot("C", trackC) },
+                                label = { Text("Play C", maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (activePlaybackSlot == "C") "Piste C active" else "Inactif" }
+                                    .testTag("slot_play_c")
+                            )
+                        }
                     }
                 }
-            }
             if (result != null) {
                 val gains = AudioComparator.loudnessMatchGainsDb(
                     listOf(
@@ -196,7 +243,7 @@ fun CompareScreen(
             if (result == null) {
                 item {
                     EmptyStatePanel(
-                        icon = Icons.Default.CompareArrows,
+                        icon = Icons.AutoMirrored.Filled.CompareArrows,
                         title = "Select two or three tracks",
                         subtitle = "Computes real LUFS, True Peak, RMS, LRA, crest factor, clipping, and spectral similarity with instant loudness-matched A/B/C switching."
                     )
@@ -220,7 +267,12 @@ fun CompareScreen(
                         modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("COMPARATIVE DELTA TABLE (B − A)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "COMPARATIVE DELTA TABLE (B − A)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             DeltaRow("LUFS Integrated", "%.1f".format(result.trackA.lufsIntegrated), "%.1f".format(result.trackB.lufsIntegrated), formatSignedDb(result.lufsDelta, "LU"))
                             DeltaRow("True Peak 4×", "%.2f".format(result.trackA.truePeakDbtp), "%.2f".format(result.trackB.truePeakDbtp), formatSignedDb(result.truePeakDelta, "dB"))
                             DeltaRow("Sample Peak", "%.2f".format(result.trackA.samplePeakDbfs), "%.2f".format(result.trackB.samplePeakDbfs), formatSignedDb(result.peakDelta, "dB"))
@@ -250,6 +302,7 @@ fun CompareScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -302,7 +355,8 @@ fun MetadataScreen(
                         val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                         BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    UaoErrorLogStore.log(context, "METADATA", "Artwork preview decode error: ${e.message ?: "unknown"}", e)
                     null
                 }
             }
@@ -311,11 +365,15 @@ fun MetadataScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "06 · Metadata", subtitle = "RIFF INFO TAGS, COVER ART & JSON SIDECAR", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
                 ContextualAutoModuleCard(
@@ -367,7 +425,7 @@ fun MetadataScreen(
                         val title = draft.title.ifBlank { track?.displayName ?: "Track" }
                         onDraftChange(draft.copy(title = "$artist - $title [Master]"))
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.AutoFixNormal, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -377,7 +435,7 @@ fun MetadataScreen(
             item {
                 OutlinedButton(
                     onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.fillMaxWidth().testTag("pick_artwork_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pick_artwork_button")
                 ) {
                     Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -388,7 +446,7 @@ fun MetadataScreen(
                 Button(
                     onClick = { track?.let(onSaveCopy) },
                     enabled = track != null,
-                    modifier = Modifier.fillMaxWidth().testTag("save_metadata_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_metadata_button")
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -403,12 +461,17 @@ fun MetadataScreen(
                         modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("V7 IDENTIFICATION & MULTI-CONTENEURS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "V7 IDENTIFICATION & MULTI-CONTENEURS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             if (onLookupExternalMetadata != null) {
                                 OutlinedButton(
                                     onClick = { track?.let(onLookupExternalMetadata) },
                                     enabled = track != null,
-                                    modifier = Modifier.fillMaxWidth().testTag("lookup_external_metadata_button")
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lookup_external_metadata_button")
                                 ) {
                                     Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -435,7 +498,7 @@ fun MetadataScreen(
                                 Button(
                                     onClick = { track?.let(onApplySafeMergedTagsV7) },
                                     enabled = track != null,
-                                    modifier = Modifier.fillMaxWidth().testTag("apply_v7_metadata_copy_button")
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("apply_v7_metadata_copy_button")
                                 ) {
                                     Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -454,6 +517,7 @@ fun MetadataScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -482,11 +546,15 @@ fun FingerprintScreen(
     }
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "07 · Fingerprint", subtitle = "OFFLINE ACOUSTIC SIGNATURE & DUPLICATE CHECK", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
                 ContextualAutoModuleCard(
@@ -521,7 +589,7 @@ fun FingerprintScreen(
                 Button(
                     onClick = { track?.let(onRunFingerprint) },
                     enabled = track != null,
-                    modifier = Modifier.fillMaxWidth().testTag("run_fingerprint_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run_fingerprint_button")
                 ) {
                     Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -536,7 +604,12 @@ fun FingerprintScreen(
                         modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("COMPACT SIGNATURE ID", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "COMPACT SIGNATURE ID",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             Text(result.compactCode, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                             Text("Algorithm: ${result.algorithm}", style = MaterialTheme.typography.bodySmall)
                             Text("Spectral landmarks: ${result.peakCount} · ${result.sampleRate} Hz · ${formatDuration(result.durationMs)}", style = MaterialTheme.typography.bodySmall)
@@ -547,7 +620,7 @@ fun FingerprintScreen(
                                         val intent = storage.buildShareIntent(File(reportFilePath), "application/json")
                                         context.startActivity(android.content.Intent.createChooser(intent, "Share Fingerprint JSON"))
                                     },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -566,6 +639,7 @@ fun FingerprintScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }
@@ -597,11 +671,15 @@ fun WatermarkScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "08 · Watermark A/B/C", subtitle = "META · AUDIBLE CUE · BPSK 16.2 kHz", onBack = onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
                 ContextualAutoModuleCard(
@@ -612,14 +690,23 @@ fun WatermarkScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("WATERMARK LAYER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "WATERMARK LAYER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { heading() }
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         WatermarkLayer.entries.forEach { layer ->
                             FilterChip(
                                 selected = selectedLayer == layer,
                                 onClick = { selectedLayer = layer },
                                 label = { Text(layer.shortLabel, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.weight(1f).testTag("wm_layer_${layer.name.lowercase()}")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (selectedLayer == layer) "Couche sélectionnée" else "Non sélectionnée" }
+                                    .testTag("wm_layer_${layer.name.lowercase()}")
                             )
                         }
                     }
@@ -645,14 +732,22 @@ fun WatermarkScreen(
             if (selectedLayer == WatermarkLayer.C_DIGITAL) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("STRENGTH PROFILE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "STRENGTH PROFILE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             WatermarkStrength.entries.forEach { ws ->
                                 FilterChip(
                                     selected = strength == ws,
                                     onClick = { onStrengthChange(ws) },
                                     label = { Text("${ws.label} (${ws.gainDb.toInt()} dB)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .semantics { stateDescription = if (strength == ws) "Niveau sélectionné" else "Non sélectionné" }
                                 )
                             }
                         }
@@ -665,12 +760,12 @@ fun WatermarkScreen(
                     Button(
                         onClick = { track?.let { onEmbedLayer(it, selectedLayer, payload, strength.gainDb) } },
                         enabled = track != null && payload.isNotBlank(),
-                        modifier = Modifier.weight(1f).testTag("watermark_embed_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("watermark_embed_button")
                     ) { Text("Embed ${selectedLayer.shortLabel}") }
                     OutlinedButton(
                         onClick = { track?.let { onDetectLayer(it, selectedLayer, payload) } },
                         enabled = track != null && payload.isNotBlank() && selectedLayer != WatermarkLayer.B_AUDIBLE,
-                        modifier = Modifier.weight(1f).testTag("watermark_detect_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("watermark_detect_button")
                     ) { Text("Detect / Verify") }
                 }
             }
@@ -682,15 +777,30 @@ fun WatermarkScreen(
                         modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("V7 KEYSTORE HMAC & ROBUSTNESS SUITE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "V7 KEYSTORE HMAC & ROBUSTNESS SUITE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
                                 Text("Tester robustesse (-3 dB / FLAC / Resample)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                Switch(checked = runRobustnessV7, onCheckedChange = { runRobustnessV7 = it })
+                                Switch(
+                                    checked = runRobustnessV7,
+                                    onCheckedChange = { runRobustnessV7 = it },
+                                    modifier = Modifier.semantics {
+                                        stateDescription = if (runRobustnessV7) "Tests de robustesse activés" else "Vérification standard"
+                                    }
+                                )
                             }
                             Button(
                                 onClick = { track?.let { onEmbedVerifyWatermarkV7(it, payload, strength.gainDb, runRobustnessV7) } },
                                 enabled = track != null && payload.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth().testTag("watermark_v7_keystore_button")
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("watermark_v7_keystore_button")
                             ) {
                                 Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -725,7 +835,8 @@ fun WatermarkScreen(
                             Text(
                                 "${result.mode} · ${if (result.detected) "VERIFIED / MATCHED" else "NOT DETECTED"}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = accent
+                                color = accent,
+                                modifier = Modifier.semantics { heading() }
                             )
                             Text("File: ${result.fileName}", style = MaterialTheme.typography.titleSmall)
                             Text("Confidence: ${(result.confidence * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
@@ -742,6 +853,7 @@ fun WatermarkScreen(
                     onAsk = onAskAi,
                     onClear = onClearAi
                 )
+            }
             }
         }
     }

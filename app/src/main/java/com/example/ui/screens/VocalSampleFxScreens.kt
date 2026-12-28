@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,17 +14,29 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.dsp.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.core.qa.AudioQualityVerifier
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,15 +46,21 @@ import java.io.File
 @Composable
 fun VocalStudioScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var params by remember { mutableStateOf(VocalParams()) }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var busy by remember { mutableStateOf(false) }
     var lastOut by remember(track?.id) { mutableStateOf<File?>(null) }
     var stemBusy by remember { mutableStateOf(false) }
@@ -60,26 +80,31 @@ fun VocalStudioScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Vocal Studio",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForVocal(track, analysis)
+                        autoSuggestion = s
+                        s.vocalParams?.let { params = it }
+                        onMessage(s.title)
+                    }
+                )
+            }
+            item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(VocalPreset.entries) { preset ->
+                    items(VocalPreset.entries, key = { it.name }) { preset ->
+                        val selected = params.presetName == preset.label
                         FilterChip(
-                            selected = params.presetName == preset.label,
-                            onClick = {
-                                params = VocalParams(
-                                    presetName = preset.label,
-                                    hpfHz = preset.hpfHz,
-                                    deHum50 = preset.deHum50,
-                                    deEssAmount = preset.deEssAmount,
-                                    warmthDb = preset.warmthDb,
-                                    presenceDb = preset.presenceDb,
-                                    compRatio = preset.compRatio,
-                                    gateThresholdDb = preset.gateThresholdDb,
-                                    echoMix = preset.echoMix,
-                                    reverbMix = preset.reverbMix,
-                                    doubleTrackWidth = preset.doubleTrackWidth
-                                )
-                            },
-                            label = { Text(preset.label) }
+                            selected = selected,
+                            onClick = { params = preset.toVocalParams(delayMs = params.delayMs, normalizeToMinus1Db = params.normalizeToMinus1Db) },
+                            label = { Text(preset.label) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    stateDescription = if (selected) "Preset ${preset.label} sélectionné" else "Preset ${preset.label}"
+                                }
+                                .testTag("vocal_preset_${preset.name.lowercase()}")
                         )
                     }
                 }
@@ -145,6 +170,7 @@ fun VocalStudioScreen(
                                 onIndexOutputFile(out, t.id)
                                 onMessage("Vocal render saved: ${out.name}")
                             } catch (e: Exception) {
+                                UaoErrorLogStore.log(context, "VOCAL_STUDIO", "Render vocal failed: ${e.message}", e)
                                 onMessage("Vocal Studio error: ${e.message ?: "Failed"}")
                             } finally {
                                 busy = false
@@ -152,9 +178,28 @@ fun VocalStudioScreen(
                         }
                     },
                     enabled = track != null && !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("vocal_render_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vocal_render_button")
                 ) {
                     Text(if (busy) "Processing…" else "Render Vocal Copy (${params.presetName})")
+                }
+            }
+            item {
+                FilledTonalButton(
+                    onClick = {
+                        val trackDesc = track?.displayName ?: "voix sans piste sélectionnée"
+                        val metrics = analysis?.let {
+                            "LUFS %.1f, True Peak %.1f dBTP, Crest %.1f dB".format(it.lufsIntegrated, it.truePeakDbtp, it.crestFactorDb)
+                        } ?: "aucune mesure disponible"
+                        onAskAi(
+                            "Coach Voix IA pour '$trackDesc' ($metrics) — Preset actuel '${params.presetName}' " +
+                                "(HPF ${params.hpfHz.toInt()} Hz, De-Ess ${(params.deEssAmount * 100).toInt()}%, " +
+                                "Warmth ${"%.1f".format(params.warmthDb)} dB, Presence ${"%.1f".format(params.presenceDb)} dB, " +
+                                "Comp ${"%.1f".format(params.compRatio)}:1). Quel réglage fin conseilles-tu ?"
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vocal_ai_coach_button")
+                ) {
+                    Text("Coach Voix IA · Diagnostiquer ma chaîne")
                 }
             }
             lastOut?.let { f ->
@@ -162,7 +207,7 @@ fun VocalStudioScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { track?.let { onPlayOutput(it.filePath, "A · ${it.displayName}") } },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -170,7 +215,7 @@ fun VocalStudioScreen(
                         }
                         Button(
                             onClick = { onPlayOutput(f.absolutePath, "B · ${f.name}") },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -229,6 +274,7 @@ fun VocalStudioScreen(
                                         res.stems.forEach { onIndexOutputFile(it.file, t.id) }
                                         onMessage("Separated 4 stems (${res.processingTimeMs} ms)")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "VOCAL_STEMS", "4-Stem separation failed: ${e.message}", e)
                                         onMessage("4-Stem error: ${e.message ?: "Failed"}")
                                     } finally {
                                         stemBusy = false
@@ -236,7 +282,7 @@ fun VocalStudioScreen(
                                 }
                             },
                             enabled = track != null && !busy && !stemBusy,
-                            modifier = Modifier.fillMaxWidth().testTag("vocal_separate_stems_button")
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vocal_separate_stems_button")
                         ) {
                             Text(if (stemBusy) "Separating 4 Stems… ${(stemProgress * 100).toInt()}%" else "Separate 4 Stems (Vocals / Drums / Bass / Other)")
                         }
@@ -253,7 +299,7 @@ fun VocalStudioScreen(
                                     }
                                     FilledTonalButton(
                                         onClick = { onPlayOutput(item.file.absolutePath, "${item.stem.label} · ${item.file.name}") },
-                                        modifier = Modifier.testTag("play_stem_${item.stem.id}")
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("play_stem_${item.stem.id}")
                                     ) {
                                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -265,6 +311,20 @@ fun VocalStudioScreen(
                     }
                 }
             }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.VOCAL_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Réglage voix podcast clair et sec",
+                        "Réduire les sifflantes (De-Esser 6.8 kHz)",
+                        "Chaleur & présence pour chant lead",
+                        "Stratégie séparation 4 stems HPSS"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
         }
     }
 }
@@ -272,16 +332,23 @@ fun VocalStudioScreen(
 @Composable
 fun SampleStudioScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var analysis by remember(track?.id) { mutableStateOf<SampleAnalysis?>(null) }
+    var sampleAnalysis by remember(track?.id) { mutableStateOf<SampleAnalysis?>(null) }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var semitones by remember { mutableFloatStateOf(0f) }
+    var loopCrossfadeMs by remember { mutableIntStateOf(80) }
     var busy by remember { mutableStateOf(false) }
     var lastOut by remember(track?.id) { mutableStateOf<File?>(null) }
 
@@ -298,6 +365,18 @@ fun SampleStudioScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
             item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Sample Studio",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForSample(track, sampleAnalysis, analysis)
+                        autoSuggestion = s
+                        s.sampleSuggestedCrossfadeMs?.let { loopCrossfadeMs = it }
+                        onMessage(s.title)
+                    }
+                )
+            }
+            item {
                 Button(
                     onClick = {
                         val t = track ?: return@Button
@@ -311,26 +390,45 @@ fun SampleStudioScreen(
                                         if (inWav != src && inWav.exists()) inWav.delete()
                                     }
                                 }
-                                analysis = res
+                                sampleAnalysis = res
+                            } catch (e: Exception) {
+                                UaoErrorLogStore.log(context, "SAMPLE_STUDIO", "Sample analysis error: ${e.message}", e)
+                                onMessage("Sample analysis error: ${e.message ?: "Failed"}")
                             } finally {
                                 busy = false
                             }
                         }
                     },
                     enabled = track != null && !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("sample_analyze_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sample_analyze_button")
                 ) { Text("Detect BPM & Transients") }
             }
-            analysis?.let { a ->
+            sampleAnalysis?.let { a ->
                 item {
+                    val primary = MaterialTheme.colorScheme.primary
+                    val wellBg = MaterialTheme.colorScheme.surfaceVariant
                     Surface(
                         modifier = Modifier.fillMaxWidth().border(1.dp, NominalGreen, RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Estimated BPM: ${if (a.estimatedBpm > 0) "%.1f".format(a.estimatedBpm) else "N/A (not rhythmic)"}", style = MaterialTheme.typography.titleSmall)
                             Text("Detected transients: ${a.transientPositionsFraction.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (a.transientPositionsFraction.isNotEmpty()) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(wellBg)
+                                ) {
+                                    a.transientPositionsFraction.forEach { frac ->
+                                        val x = (frac.coerceIn(0f, 1f)) * size.width
+                                        drawLine(primary, Offset(x, 2f), Offset(x, size.height - 2f), strokeWidth = 2.5f)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -344,6 +442,16 @@ fun SampleStudioScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("SAMPLER PITCH-SHIFT: ${if (semitones >= 0) "+" else ""}${"%.1f".format(semitones)} semitones", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         Slider(value = semitones, onValueChange = { semitones = it }, valueRange = -12f..12f)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(listOf(-5f, -2f, 0f, 2f, 5f, 7f)) { st ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(semitones - st) < 0.25f,
+                                    onClick = { semitones = st },
+                                    label = { Text("${if (st > 0) "+" else ""}${st.toInt()} st") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
                         Button(
                             onClick = {
                                 val t = track ?: return@Button
@@ -371,6 +479,7 @@ fun SampleStudioScreen(
                                         onIndexOutputFile(out, t.id)
                                         onMessage("Exported sample: ${out.name}")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "SAMPLE_STUDIO", "Pitch shift failed: ${e.message}", e)
                                         onMessage("Sample error: ${e.message ?: "Failed"}")
                                     } finally {
                                         busy = false
@@ -378,9 +487,20 @@ fun SampleStudioScreen(
                                 }
                             },
                             enabled = track != null && !busy,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         ) { Text("Export Pitch-Shifted Sample WAV") }
                         Spacer(Modifier.height(4.dp))
+                        Text("Loop Crossfade : $loopCrossfadeMs ms", style = MaterialTheme.typography.labelSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(45, 80, 120).forEach { ms ->
+                                FilterChip(
+                                    selected = loopCrossfadeMs == ms,
+                                    onClick = { loopCrossfadeMs = ms },
+                                    label = { Text("$ms ms") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 val t = track ?: return@OutlinedButton
@@ -394,7 +514,7 @@ fun SampleStudioScreen(
                                             val inWav = if (WavCodec.isWavFile(src)) src else storage.createTempFile("smp_lin", "wav").also { MediaDecoder.decodeToTempWav(src, it) { false } }
                                             val tmpOut = storage.createTempFile("smp_lout", "wav")
                                             try {
-                                                SampleStudioEngine.exportLoopWithCrossfade(inWav, tmpOut, crossfadeMs = 80)
+                                                SampleStudioEngine.exportLoopWithCrossfade(inWav, tmpOut, crossfadeMs = loopCrossfadeMs)
                                                 PathSecurity.atomicCommit(tmpOut, target, storage.dataRoot)
                                                 val qa = AudioQualityVerifier.verifyWavOutput(src, hashBefore, target)
                                                 if (!qa.sourceIntegrityOk) throw SecurityException("Source changed!")
@@ -408,6 +528,7 @@ fun SampleStudioScreen(
                                         onIndexOutputFile(out, t.id)
                                         onMessage("Seamless loop saved: ${out.name}")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "SAMPLE_STUDIO", "Loop export failed: ${e.message}", e)
                                         onMessage("Loop error: ${e.message ?: "Failed"}")
                                     } finally {
                                         busy = false
@@ -415,60 +536,30 @@ fun SampleStudioScreen(
                                 }
                             },
                             enabled = track != null && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("sample_loop_export_button")
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sample_loop_export_button")
                         ) { Text("Export Seamless Crossfade Loop WAV") }
                     }
                 }
             }
             lastOut?.let { f ->
                 item {
-                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Preview Sample Output")
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun FxRackScreen(
-    onOpenModule: (com.example.core.models.ModuleType) -> Unit,
-    onBack: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        StudioTopHeader(
-            title = "16 · FX & Processing Library",
-            subtitle = "MODULAR AUDIO EFFECTS BACKED BY REAL KOTLIN DSP",
-            onBack = onBack
-        )
-        val effects = listOf(
-            Triple("Parametric EQ & HPF/LPF", "4-band EQ, 24–120 Hz HPF, Mono-Maker", com.example.core.models.ModuleType.MASTER),
-            Triple("Compressor, Multiband & Limiter", "Glue comp, 3-band dynamics & 4× True-Peak", com.example.core.models.ModuleType.MASTER),
-            Triple("De-Hum, De-Click & De-Clip", "50/60 Hz notch, impulse repair & gate", com.example.core.models.ModuleType.CLEANING),
-            Triple("Warmth, Exciter & Stereo Width", "Mid/Side width, presence & transient punch", com.example.core.models.ModuleType.ENHANCE),
-            Triple("Vocal De-Ess, Echo & Double-Track", "Complete voice post-production rack", com.example.core.models.ModuleType.VOCAL_STUDIO),
-            Triple("4-Stem HPSS Separator", "Extract Vocals, Drums, Bass & Other WAV stems offline", com.example.core.models.ModuleType.VOCAL_STUDIO),
-            Triple("Pitch-Shift, Fade & Reverse", "Sample pitch resampling & waveform edits", com.example.core.models.ModuleType.SAMPLE_STUDIO)
-        )
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(effects) { (title, desc, target) ->
-                Surface(
-                    onClick = { onOpenModule(target) },
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall)
-                        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Open ${target.title} →", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.SAMPLE_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Régler crossfade boucle sans clic",
+                        "Transposition musicale sûre (-5 à +5 st)",
+                        "Exploiter détection BPM & transients"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
             }
         }
     }

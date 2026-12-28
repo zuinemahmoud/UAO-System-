@@ -4,8 +4,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -632,43 +640,121 @@ fun ProcessingPlanDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text(plan.title, style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Input: ${plan.inputName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    "Output: ${plan.outputDirectory}${plan.outputFileName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                plan.steps.forEachIndexed { idx, step ->
-                    Text(
-                        "${idx + 1}. $step",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                plan.warnings.forEach { warn ->
+        modifier = Modifier.testTag("processing_plan_dialog"),
+        icon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(plan.title, style = MaterialTheme.typography.titleLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            warn,
+                            "${plan.steps.size} étape(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        color = NominalGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = NominalGreen, modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Non destructif", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                        }
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Entrée : ${plan.inputName}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(8.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "Sortie : ${plan.outputDirectory}${plan.outputFileName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (plan.inputSha256.isNotBlank()) {
+                            Text(
+                                "SHA-256 : ${plan.inputSha256.take(20)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                plan.steps.forEachIndexed { idx, step ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            step,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+                plan.warnings.forEach { warn ->
+                    Surface(
+                        color = PeakAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, PeakAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = PeakAmber, modifier = Modifier.size(16.dp))
+                            Text(
+                                warn,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "Original file is preserved intact (non-destructive atomic write).",
+                    "Le fichier source original reste strictement intact (écriture atomique dans une copie dérivée).",
                     style = MaterialTheme.typography.labelSmall,
                     color = NominalGreen
                 )
@@ -677,14 +763,19 @@ fun ProcessingPlanDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                modifier = Modifier.testTag("plan_confirm_button")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("plan_confirm_button")
             ) {
-                Text("Confirm & Run")
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Confirmer & Lancer")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("plan_cancel_button")) {
-                Text("Cancel")
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("plan_cancel_button")
+            ) {
+                Text("Annuler")
             }
         }
     )
@@ -760,6 +851,8 @@ fun UaoAiAssistantCard(
     modifier: Modifier = Modifier,
     onSuggestMasterSetup: ((String) -> Unit)? = null,
     onApplyMasterSuggestion: (() -> Unit)? = null,
+    onSuggestCleanSetup: ((String) -> Unit)? = null,
+    onApplyCleanSuggestion: (() -> Unit)? = null,
     onUpdateActionParam: (String, String, Float?, Boolean?) -> Unit = { _, _, _, _ -> },
     onPreviewAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
     onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
@@ -789,7 +882,11 @@ fun UaoAiAssistantCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         Icons.Default.AutoAwesome,
                         contentDescription = null,
@@ -813,9 +910,9 @@ fun UaoAiAssistantCard(
                     if (canUndoAiAction) {
                         TextButton(
                             onClick = onUndoAiAction,
-                            modifier = Modifier.testTag("ai_undo_${module.id}")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("ai_undo_${module.id}")
                         ) {
-                            Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Annuler", style = MaterialTheme.typography.labelSmall)
                         }
@@ -828,22 +925,31 @@ fun UaoAiAssistantCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                quickPrompts.take(2).forEach { chipPrompt ->
-                    SuggestionChip(
-                        onClick = {
-                            if (onSuggestMasterSetup != null && chipPrompt.startsWith("Auto-Master")) {
-                                onSuggestMasterSetup(chipPrompt)
-                            } else {
-                                onAsk(chipPrompt)
-                            }
-                        },
-                        label = { Text(chipPrompt, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.weight(1f, fill = false).testTag("ai_chip_${module.id}")
-                    )
+            if (quickPrompts.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(quickPrompts.take(6)) { chipPrompt ->
+                        SuggestionChip(
+                            onClick = {
+                                when {
+                                    onSuggestMasterSetup != null && chipPrompt.startsWith("Auto-Master") -> onSuggestMasterSetup(chipPrompt)
+                                    onSuggestCleanSetup != null && chipPrompt.startsWith("Auto-Clean") -> onSuggestCleanSetup(chipPrompt)
+                                    else -> onAsk(chipPrompt)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    chipPrompt,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("ai_chip_${module.id}")
+                        )
+                    }
                 }
             }
 
@@ -869,7 +975,22 @@ fun UaoAiAssistantCard(
                     enabled = question.isNotBlank() && aiState !is AiUiState.Loading,
                     modifier = Modifier.testTag("ai_send_${module.id}")
                 ) {
-                    Icon(Icons.Default.Send, contentDescription = "Envoyer à l'IA")
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Envoyer à l'IA")
+                }
+            }
+
+            if (onSuggestCleanSetup != null) {
+                OutlinedButton(
+                    onClick = {
+                        val goal = question.ifBlank { "Nettoyage intelligent adapté aux défauts mesurés" }
+                        onSuggestCleanSetup(goal)
+                    },
+                    enabled = aiState !is AiUiState.Loading,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_suggest_clean_button")
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Générer un réglage Cleaning IA (Actions IA)")
                 }
             }
 
@@ -880,7 +1001,7 @@ fun UaoAiAssistantCard(
                         onSuggestMasterSetup(goal)
                     },
                     enabled = aiState !is AiUiState.Loading,
-                    modifier = Modifier.fillMaxWidth().testTag("ai_suggest_master_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_suggest_master_button")
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -909,11 +1030,72 @@ fun UaoAiAssistantCard(
                     is AiUiState.Success -> {
                         Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
                             Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = aiState.providerLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (aiState.recommendedActions.isNotEmpty()) {
+                                        Text(
+                                            "${aiState.recommendedActions.size} action(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NominalGreen
+                                        )
+                                    }
+                                }
                                 Text(
                                     aiState.text,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                                if (aiState.suggestedClean != null) {
+                                    val sc = aiState.suggestedClean
+                                    val stages = buildList {
+                                        if (sc.removeDcOffset) add("DC")
+                                        if (sc.highPassEnabled) add("HPF ${sc.highPassHz.toInt()} Hz")
+                                        if (sc.deHumEnabled) add("De-Hum ${sc.deHumHz} Hz")
+                                        if (sc.deClipEnabled) add("De-Clip")
+                                        if (sc.clickRepairEnabled) add("Click ${(sc.clickSensitivity * 100).toInt()}%")
+                                        if (sc.noiseGateEnabled) add("Gate ${sc.noiseGateThresholdDb.toInt()} dB")
+                                        if (sc.trimEdges) add("Trim Silences")
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                "PROPOSITION CLEANING IA : ${stages.joinToString(" · ").ifBlank { "Aucune étape active" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                            if (onApplyCleanSuggestion != null) {
+                                                Button(
+                                                    onClick = onApplyCleanSuggestion,
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_apply_clean_button")
+                                                ) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Appliquer ces réglages Cleaning IA")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (aiState.suggestedMaster != null && onApplyMasterSuggestion != null) {
                                     val sm = aiState.suggestedMaster
                                     Text(
@@ -923,12 +1105,20 @@ fun UaoAiAssistantCard(
                                     )
                                     Button(
                                         onClick = onApplyMasterSuggestion,
-                                        modifier = Modifier.fillMaxWidth().testTag("ai_apply_master_button")
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_apply_master_button")
                                     ) {
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Appliquer ce réglage IA")
                                     }
+                                }
+                                if (aiState.suggestedEnhance != null) {
+                                    val se = aiState.suggestedEnhance
+                                    Text(
+                                        "Enhance suggéré : Clarté ${"%.1f".format(se.clarityDb)} dB · Chaleur ${"%.1f".format(se.warmthDb)} dB · Présence ${"%.1f".format(se.presenceDb)} dB · Largeur ${"%.2f".format(se.stereoWidth)}x",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
                                 }
                                 if (aiState.recommendedActions.isNotEmpty()) {
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

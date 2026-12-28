@@ -19,6 +19,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.*
+import com.example.ui.components.AnimatedAiSparkleIcon
+import com.example.ui.components.AnimatedPulseDot
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import kotlinx.coroutines.launch
@@ -97,17 +99,37 @@ fun AiCenterPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Centre IA · Routage, API Perso & PrivateLM",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                "Requêtes session : ${usage.requestCount} · In ${usage.inputChars} / Out ${usage.outputChars} · GGUF : ${activeGguf?.spec?.name ?: "Aucun chargé"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AnimatedAiSparkleIcon(
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    size = 18.dp
+                                )
+                                Text(
+                                    "Centre IA · Routage, API Perso & PrivateLM",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AnimatedPulseDot(
+                                    color = if (globalCfg.strictOfflineMode) MaterialTheme.colorScheme.primary else NominalGreen,
+                                    size = 7.dp
+                                )
+                                Text(
+                                    "Requêtes : ${usage.requestCount} · In ${usage.inputChars} / Out ${usage.outputChars} · GGUF : ${activeGguf?.spec?.name ?: "Aucun"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         FilledTonalButton(
                             onClick = onOpenLlmCenter,
@@ -119,13 +141,93 @@ fun AiCenterPanel(
                         }
                     }
 
+                    // Quick 1-tap AI Routing Presets (Mode A ↔ Mode B ↔ Auto ↔ Hors-Ligne)
+                    val resolvedMode = globalCfg.resolvedPreferredMode()
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = resolvedMode == AiPreferredMode.OFFLINE_ONLY,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(
+                                        strictOfflineMode = true,
+                                        useLoadedLocalGgufFirst = true,
+                                        preferredMode = AiPreferredMode.OFFLINE_ONLY.id
+                                    )
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Mode Hors-Ligne Strict actif : 0 appel cloud."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Hors-Ligne Strict", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_offline")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = resolvedMode == AiPreferredMode.LOCAL_FIRST,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(
+                                        strictOfflineMode = false,
+                                        useLoadedLocalGgufFirst = true,
+                                        preferredMode = AiPreferredMode.LOCAL_FIRST.id
+                                    )
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Mode B (Local GGUF) prioritaire actif."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Mode B · Local d'abord", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_gguf")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = resolvedMode == AiPreferredMode.API_FIRST,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(
+                                        strictOfflineMode = false,
+                                        useLoadedLocalGgufFirst = false,
+                                        preferredMode = AiPreferredMode.API_FIRST.id
+                                    )
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Mode A (API SSE Streaming) prioritaire actif."
+                                },
+                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Mode A · API d'abord", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_hybrid")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = resolvedMode == AiPreferredMode.AUTO,
+                                onClick = {
+                                    globalCfg = globalCfg.copy(
+                                        strictOfflineMode = false,
+                                        useLoadedLocalGgufFirst = true,
+                                        preferredMode = AiPreferredMode.AUTO.id
+                                    )
+                                    AIProviderManager.setGlobalConfig(context, globalCfg)
+                                    refreshTick++
+                                    statusBanner = "Mode Auto Hybride actif (GGUF puis API ou DSP)."
+                                },
+                                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Auto Hybride", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_center_preset_auto")
+                            )
+                        }
+                    }
+
                     AiCenterSwitchRow(
                         title = "Mode Hors-Ligne Strict (0 Cloud)",
                         subtitle = "Bloque tout appel cloud externe ; autorise uniquement GGUF local, PrivateLM (127.0.0.1) et DSP natif.",
                         checked = globalCfg.strictOfflineMode,
                         tag = "ai_center_strict_offline_switch"
                     ) { enabled ->
-                        globalCfg = globalCfg.copy(strictOfflineMode = enabled)
+                        globalCfg = globalCfg.copy(
+                            strictOfflineMode = enabled,
+                            preferredMode = if (enabled) AiPreferredMode.OFFLINE_ONLY.id else AiPreferredMode.AUTO.id
+                        )
                         AIProviderManager.setGlobalConfig(context, globalCfg)
                         refreshTick++
                         statusBanner = if (enabled) "Mode strict hors-ligne activé." else "Mode hybride autorisé (selon consentement)."
@@ -138,6 +240,17 @@ fun AiCenterPanel(
                         tag = "ai_center_gguf_first_switch"
                     ) { enabled ->
                         globalCfg = globalCfg.copy(useLoadedLocalGgufFirst = enabled)
+                        AIProviderManager.setGlobalConfig(context, globalCfg)
+                        refreshTick++
+                    }
+
+                    AiCenterSwitchRow(
+                        title = "Bascule bidirectionnelle automatique (Mode A ↔ Mode B)",
+                        subtitle = "Si le mode choisi échoue (réseau coupé ou RAM limitée), bascule vers l'autre mode puis DSP natif.",
+                        checked = globalCfg.allowCrossModeFallback,
+                        tag = "ai_center_cross_fallback_switch"
+                    ) { enabled ->
+                        globalCfg = globalCfg.copy(allowCrossModeFallback = enabled)
                         AIProviderManager.setGlobalConfig(context, globalCfg)
                         refreshTick++
                     }
@@ -606,6 +719,18 @@ fun AiCenterPanel(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(AiSystemPromptPresets.entries, key = { it.id }) { preset ->
+                            AssistChip(
+                                onClick = {
+                                    globalCfg = globalCfg.copy(globalSystemPrompt = preset.prompt)
+                                    statusBanner = "Prompt système « ${preset.label} » chargé."
+                                },
+                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = globalCfg.globalSystemPrompt,
                         onValueChange = { globalCfg = globalCfg.copy(globalSystemPrompt = it) },

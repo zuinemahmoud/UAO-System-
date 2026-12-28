@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_player"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_player"
+        android:shortcutShortLabel="@string/shortcut_player_short"
+        android:shortcutLongLabel="@string/shortcut_player_long">
+        <intent
+            android:action="com.example.uao.ACTION_SHORTCUT"
+            android:targetPackage="com.aistudio.uaosystem.kqzmbx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="extra_shortcut_target"
+                android:value="player" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_autopilot"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_autopilot"
+        android:shortcutShortLabel="@string/shortcut_autopilot_short"
+        android:shortcutLongLabel="@string/shortcut_autopilot_long">
+        <intent
+            android:action="com.example.uao.ACTION_SHORTCUT"
+            android:targetPackage="com.aistudio.uaosystem.kqzmbx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="extra_shortcut_target"
+                android:value="autopilot" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_live"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_live"
+        android:shortcutShortLabel="@string/shortcut_live_short"
+        android:shortcutLongLabel="@string/shortcut_live_long">
+        <intent
+            android:action="com.example.uao.ACTION_SHORTCUT"
+            android:targetPackage="com.aistudio.uaosystem.kqzmbx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="extra_shortcut_target"
+                android:value="live" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_quick_actions"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_quick_actions"
+        android:shortcutShortLabel="@string/shortcut_quick_short"
+        android:shortcutLongLabel="@string/shortcut_quick_long">
+        <intent
+            android:action="com.example.uao.ACTION_SHORTCUT"
+            android:targetPackage="com.aistudio.uaosystem.kqzmbx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="extra_shortcut_target"
+                android:value="quick_actions" />
+        </intent>
+    </shortcut>
+</shortcuts>

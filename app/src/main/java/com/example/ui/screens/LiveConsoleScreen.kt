@@ -23,13 +23,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.live.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import com.example.ui.theme.isExpertExperience
@@ -41,9 +51,13 @@ import java.io.File
 @Composable
 fun LiveConsoleScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit = { _, _ -> }
 ) {
@@ -56,6 +70,7 @@ fun LiveConsoleScreen(
     val telemetry = remember(telemetrySeq) { LiveAudioPlayer.dspChain.latestTelemetry }
 
     var params by remember { mutableStateOf(LiveAudioPlayer.dspChain.getParams()) }
+    var autoSuggestion by remember(track?.id, analysis?.analyzedAt) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var presets by remember { mutableStateOf<List<LivePreset>>(LivePresetManager.BUILT_IN_PRESETS) }
     var presetCorrupt by remember { mutableStateOf<LivePresetLoadResult.Corrupted?>(null) }
     var confirmResetCorrupt by remember { mutableStateOf(false) }
@@ -125,6 +140,7 @@ fun LiveConsoleScreen(
                 presets = next
                 if (allowOverwriteCorrupt) presetCorrupt = null
             } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "LIVE_CONSOLE", "Failed to save LIVE presets: ${e.message ?: "unknown"}", e)
                 onMessage(e.message ?: "Could not save LIVE presets safely")
             }
         }
@@ -139,12 +155,29 @@ fun LiveConsoleScreen(
             subtitle = if (isExpert) "EXPERT · RBJ EQ → SOFT-KNEE COMP → SAT → OUT → LIMITER" else "NORMAL · ESSENTIAL LIVE CONTROLS & PRESETS",
             onBack = onBack
         )
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "Console LIVE",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForLive(track, analysis)
+                        autoSuggestion = s
+                        s.liveParams?.let { applyParams(it) }
+                        onMessage(s.title)
+                    }
+                )
+            }
 
             presetCorrupt?.let { err ->
                 item {
@@ -158,14 +191,18 @@ fun LiveConsoleScreen(
                             Text("${err.reason}\nBackup: ${err.backupFile?.name ?: "unavailable"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 err.backupFile?.let { bak ->
-                                    OutlinedButton(onClick = {
-                                        val intent = storage.buildShareIntent(bak, "application/json")
-                                        context.startActivity(Intent.createChooser(intent, "Export Corrupt LIVE Presets"))
-                                    }) { Text("Export Backup") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = storage.buildShareIntent(bak, "application/json")
+                                            context.startActivity(Intent.createChooser(intent, "Export Corrupt LIVE Presets"))
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Export Backup") }
                                 }
                                 Button(
                                     onClick = { confirmResetCorrupt = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) { Text("Reset Safely") }
                             }
                         }
@@ -186,7 +223,12 @@ fun LiveConsoleScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("UAO PLAYER LIVE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "UAO PLAYER LIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             Text(
                                 when {
                                     status.isPlaying -> "${status.streamingMode} · ${"%.1f".format(status.estimatedLatencyMs)} ms"
@@ -208,7 +250,7 @@ fun LiveConsoleScreen(
                                     LiveAudioPlayer.playFile(File(t.filePath), t.displayName, context)
                                 },
                                 enabled = track != null,
-                                modifier = Modifier.weight(1f).testTag("live_play_button")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("live_play_button")
                             ) {
                                 Icon(if (status.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -216,7 +258,7 @@ fun LiveConsoleScreen(
                             }
                             OutlinedButton(
                                 onClick = { LiveAudioPlayer.stop() },
-                                modifier = Modifier.testTag("live_stop_button")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("live_stop_button")
                             ) { Text("Stop") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,13 +266,21 @@ fun LiveConsoleScreen(
                                 selected = params.bypass,
                                 onClick = { applyParams(params.copy(bypass = !params.bypass)) },
                                 label = { Text(if (params.bypass) "BYPASS (DRY)" else "WET ACTIVE") },
-                                modifier = Modifier.weight(1f).testTag("live_bypass_chip")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (params.bypass) "Bypass actif" else "Traitement actif" }
+                                    .testTag("live_bypass_chip")
                             )
                             FilterChip(
                                 selected = params.monoFoldDown,
                                 onClick = { applyParams(params.copy(monoFoldDown = !params.monoFoldDown)) },
                                 label = { Text(if (params.monoFoldDown) "MONO CHECK" else "STEREO") },
-                                modifier = Modifier.weight(1f).testTag("live_mono_chip")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (params.monoFoldDown) "Écoute mono" else "Écoute stéréo" }
+                                    .testTag("live_mono_chip")
                             )
                         }
                         if (status.durationMs > 0L) {
@@ -272,7 +322,12 @@ fun LiveConsoleScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("SYSTEM LIVE (AUDIO PLAYBACK CAPTURE)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "SYSTEM LIVE (AUDIO PLAYBACK CAPTURE)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             Text(
                                 when {
                                     !systemCapStatus.apiSupported -> "API 29+ ONLY"
@@ -293,13 +348,19 @@ fun LiveConsoleScreen(
                                 selected = captureRecordToWav,
                                 onClick = { if (!systemCapStatus.isCapturing) captureRecordToWav = !captureRecordToWav },
                                 label = { Text("Save WAV Copy") },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (captureRecordToWav) "Enregistrement WAV activé" else "Désactivé" }
                             )
                             FilterChip(
                                 selected = captureMonitorSpeaker,
                                 onClick = { if (!systemCapStatus.isCapturing) captureMonitorSpeaker = !captureMonitorSpeaker },
                                 label = { Text("Live Monitor") },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (captureMonitorSpeaker) "Monitoring actif" else "Monitoring muet" }
                             )
                         }
                         if (!systemCapStatus.isCapturing) {
@@ -321,7 +382,7 @@ fun LiveConsoleScreen(
                                     }
                                 },
                                 enabled = systemCapStatus.apiSupported,
-                                modifier = Modifier.fillMaxWidth().testTag("system_live_start_button")
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("system_live_start_button")
                             ) {
                                 Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -331,7 +392,7 @@ fun LiveConsoleScreen(
                             Button(
                                 onClick = { UaoSystemCaptureService.stop(context) },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.fillMaxWidth().testTag("system_live_stop_button")
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("system_live_stop_button")
                             ) {
                                 Text("Stop System LIVE Capture")
                             }
@@ -356,10 +417,16 @@ fun LiveConsoleScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("LIVE PRESET MANAGER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "LIVE PRESET MANAGER",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
                             TextButton(
                                 onClick = { saveDialogOpen = true },
-                                enabled = presetCorrupt == null
+                                enabled = presetCorrupt == null,
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) { Text("+ Save") }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -371,27 +438,39 @@ fun LiveConsoleScreen(
                                         applyParams(p.params)
                                         onMessage("Applied LIVE preset: ${p.name}")
                                     },
-                                    label = { Text(if (p.isFavorite) "★ ${p.name}" else p.name) }
+                                    label = { Text(if (p.isFavorite) "★ ${p.name}" else p.name) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .semantics { stateDescription = if (activePresetId == p.id) "Preset actif" else "Inactif" }
                                 )
                             }
                         }
                         if (activeCustom != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(onClick = {
-                                    val updated = presets.map { if (it.id == activeCustom.id) it.copy(isFavorite = !it.isFavorite) else it }
-                                    persistPresets(updated)
-                                }) { Text(if (activeCustom.isFavorite) "Unstar" else "Favorite") }
-                                TextButton(onClick = {
-                                    val dup = LivePresetManager.duplicate(activeCustom)
-                                    persistPresets(presets + dup)
-                                    activePresetId = dup.id
-                                    onMessage("Duplicated → ${dup.name}")
-                                }) { Text("Copy") }
-                                TextButton(onClick = {
-                                    persistPresets(presets.filterNot { it.id == activeCustom.id })
-                                    activePresetId = "builtin_flat"
-                                    onMessage("Deleted ${activeCustom.name}")
-                                }) { Text("Delete") }
+                                TextButton(
+                                    onClick = {
+                                        val updated = presets.map { if (it.id == activeCustom.id) it.copy(isFavorite = !it.isFavorite) else it }
+                                        persistPresets(updated)
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text(if (activeCustom.isFavorite) "Unstar" else "Favorite") }
+                                TextButton(
+                                    onClick = {
+                                        val dup = LivePresetManager.duplicate(activeCustom)
+                                        persistPresets(presets + dup)
+                                        activePresetId = dup.id
+                                        onMessage("Duplicated → ${dup.name}")
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Copy") }
+                                TextButton(
+                                    onClick = {
+                                        persistPresets(presets.filterNot { it.id == activeCustom.id })
+                                        activePresetId = "builtin_flat"
+                                        onMessage("Deleted ${activeCustom.name}")
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Delete") }
                             }
                         }
                     }
@@ -409,7 +488,8 @@ fun LiveConsoleScreen(
                         Text(
                             if (isExpert) "DSP CHAIN PARAMETERS (EXPERT)" else "ESSENTIAL TONE & LEVEL (NORMAL)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
                         )
                         LiveSlider("Input Gain", params.inputGainDb, -18f..12f, "dB") { applyParams(params.copy(inputGainDb = it)) }
                         LiveSlider("Low Shelf (120 Hz)", params.lowEqDb, -12f..12f, "dB") { applyParams(params.copy(lowEqDb = it)) }
@@ -426,6 +506,21 @@ fun LiveConsoleScreen(
                         LiveSlider("Output Gain (pre-limiter)", params.outputGainDb, -24f..6f, "dB") { applyParams(params.copy(outputGainDb = it)) }
                     }
                 }
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.LIVE_CONSOLE,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Optimiser la chaîne LIVE pour cette piste",
+                        "Éviter l'écrêtage en direct (-0.8 dBTP)",
+                        "Réglage écoute casque vs enceinte"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
             }
         }
     }

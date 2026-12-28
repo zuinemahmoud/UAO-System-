@@ -3,10 +3,12 @@ package com.example.core.library
 import android.content.Context
 import androidx.core.content.edit
 import com.example.core.intelligence.AudioIntelligenceReport
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 data class QuickActionSpec(
     val id: String,
@@ -248,6 +250,142 @@ object QuickActionsCenter {
             )
         }
         return recs
+    }
+
+    fun recommendActionsFromAnalysis(
+        track: AudioTrackItem,
+        analysis: AnalysisResult?,
+        activeModule: ModuleType? = null
+    ): List<AiQuickActionRecommendation> {
+        val matchingAnalysis = analysis?.takeIf {
+            it.filePath == track.filePath ||
+                (track.sha256.isNotBlank() && it.sha256.equals(track.sha256, ignoreCase = true))
+        }
+        val recs = mutableListOf<AiQuickActionRecommendation>()
+
+        fun addUnique(rec: AiQuickActionRecommendation) {
+            if (recs.none { it.actionId == rec.actionId }) recs.add(rec)
+        }
+
+        if (matchingAnalysis == null) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "analyze",
+                    title = "Analyser (BS.1770)",
+                    reason = "Aucune mesure LUFS/True Peak pour ${track.displayName}. Lancez l'audit avant traitement.",
+                    requiresConfirmation = false
+                )
+            )
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "fingerprint",
+                    title = "Empreinte & Doublons",
+                    reason = "Protégez la piste avec une signature SHA-256 + Chromaprint FP1 hors ligne.",
+                    requiresConfirmation = false
+                )
+            )
+        } else {
+            if (matchingAnalysis.clippingSamples > 0L || kotlin.math.abs(matchingAnalysis.dcOffsetLinear) > 0.008) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "clean_restore",
+                        title = "Cleaning De-Clip",
+                        reason = "Clipping (${matchingAnalysis.clippingSamples} éch.) ou DC offset détecté : restaurez avant mastering.",
+                        requiresConfirmation = true
+                    )
+                )
+            }
+            if (matchingAnalysis.truePeakDbtp > -0.9 ||
+                matchingAnalysis.lufsIntegrated < -19.0 ||
+                matchingAnalysis.lufsIntegrated > -9.0
+            ) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "mastering",
+                        title = "Master -14 LUFS",
+                        reason = "Actuel ${"%.1f".format(Locale.US, matchingAnalysis.lufsIntegrated)} LUFS · TP ${"%.1f".format(Locale.US, matchingAnalysis.truePeakDbtp)} dBTP : équilibrez le rendu.",
+                        requiresConfirmation = true
+                    )
+                )
+            }
+            if (matchingAnalysis.clippingSamples == 0L &&
+                matchingAnalysis.truePeakDbtp <= -0.9 &&
+                matchingAnalysis.lufsIntegrated in -19.0..-9.0
+            ) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "convert",
+                        title = "Exporter Master",
+                        reason = "Signal sain (${"%.1f".format(Locale.US, matchingAnalysis.lufsIntegrated)} LUFS, 0 clipping) : prêt pour FLAC / WAV / AAC.",
+                        requiresConfirmation = true
+                    )
+                )
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "compare",
+                        title = "Comparer A/B",
+                        reason = "Validez l'écoute à volume égalisé avant export final.",
+                        requiresConfirmation = false
+                    )
+                )
+            }
+        }
+
+        if (track.artist.isBlank() || track.album.isBlank()) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "metadata",
+                    title = "Compléter Tags",
+                    reason = if (track.artist.isBlank()) {
+                        "Artiste manquant : complétez les métadonnées sans ré-encoder."
+                    } else {
+                        "Album manquant : enrichissez les tags ID3/Vorbis hors ligne."
+                    },
+                    requiresConfirmation = false
+                )
+            )
+        }
+
+        when (activeModule) {
+            ModuleType.VOCAL_STUDIO -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "clean_restore",
+                    title = "Nettoyer Voix",
+                    reason = "Coupe-bas et de-click transparents avant traitement vocal.",
+                    requiresConfirmation = true
+                )
+            )
+            ModuleType.MASTER -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "compare",
+                    title = "Comparer A/B",
+                    reason = "Évaluez le master à loudness compensée.",
+                    requiresConfirmation = false
+                )
+            )
+            ModuleType.AUDIO_EDITOR, ModuleType.SAMPLE_STUDIO -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "vocal_stems",
+                    title = "Stems & Voix",
+                    reason = "Séparation HPSS/Mid-Side hors ligne pour isoler voix ou instrumentale.",
+                    requiresConfirmation = true
+                )
+            )
+            else -> {}
+        }
+
+        if (recs.size < 3) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "generate_report",
+                    title = "Rapport Audit",
+                    reason = "Générez un dossier JSON/TXT/PDF vérifiable pour ${track.displayName}.",
+                    requiresConfirmation = false
+                )
+            )
+        }
+
+        return recs.take(4)
     }
 
     fun loadFavoriteIds(context: Context): Set<String> {
