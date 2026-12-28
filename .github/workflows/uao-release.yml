@@ -1,6 +1,9 @@
 name: UAO APK Release
 
 on:
+  push:
+    branches:
+      - release/**
   workflow_dispatch:
 
 permissions:
