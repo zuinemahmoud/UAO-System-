@@ -92,7 +92,7 @@ class UaoV9SmartLibraryTest {
 
     @Test
     fun quickActionsCenterChecksCompatibilityFavoritesAndRecommendations() {
-        assertEquals(17, QuickActionsCenter.allActions.size)
+        assertEquals(29, QuickActionsCenter.allActions.size)
         val mp3Track = AudioTrackItem(
             id = 2L,
             displayName = "song.mp3",

@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,11 +35,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiUiState
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.cover.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
+import com.example.ui.components.ModuleInterconnectStrip
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,15 +65,21 @@ import java.io.FileOutputStream
 @Composable
 fun CoverStudioScreen(
     track: AudioTrackItem?,
+    analysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit,
-    defaultProfile: com.example.core.models.ArtistProfile? = null
+    defaultProfile: com.example.core.models.ArtistProfile? = null,
+    onOpenNextModule: (ModuleType) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bitmapLock = remember { Any() }
     val undoStack = remember { CoverUndoStack() }
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
 
     var project by remember(track?.id) {
         mutableStateOf(
@@ -234,27 +250,31 @@ fun CoverStudioScreen(
             onBack = onBack,
             actions = {
                 IconButton(
-                    onClick = { undoStack.undo(project)?.let { project = it } },
+                    onClick = { project = undoStack.undo(project) },
                     enabled = undoStack.canUndo,
-                    modifier = Modifier.testTag("cover_undo_button")
+                    modifier = Modifier.size(48.dp).testTag("cover_undo_button")
                 ) {
-                    Icon(Icons.Default.Undo, contentDescription = "Annuler Cover")
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Annuler Cover")
                 }
                 IconButton(
-                    onClick = { undoStack.redo(project)?.let { project = it } },
+                    onClick = { project = undoStack.redo(project) },
                     enabled = undoStack.canRedo,
-                    modifier = Modifier.testTag("cover_redo_button")
+                    modifier = Modifier.size(48.dp).testTag("cover_redo_button")
                 ) {
-                    Icon(Icons.Default.Redo, contentDescription = "Rétablir Cover")
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Rétablir Cover")
                 }
             }
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             // Preview canvas
             item {
                 val bmp = previewBitmap?.takeIf { !it.isRecycled }
@@ -285,7 +305,7 @@ fun CoverStudioScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { mutateProject { CoverPatternRenderer.generateCoherentRandom(it) } },
-                        modifier = Modifier.weight(1f).testTag("cover_random_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_random_button")
                     ) {
                         Icon(Icons.Default.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -298,7 +318,7 @@ fun CoverStudioScreen(
                             }
                             onMessage("Smart Cover appliqué (couches modifiables)")
                         },
-                        modifier = Modifier.weight(1f).testTag("cover_smart_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_smart_button")
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -316,7 +336,7 @@ fun CoverStudioScreen(
                                 onMessage("Projet sauvegardé : ${f.name}")
                             }
                         },
-                        modifier = Modifier.weight(1f).testTag("cover_save_project_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_save_project_button")
                     ) {
                         Icon(Icons.Default.FolderCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -329,7 +349,7 @@ fun CoverStudioScreen(
                                 showProjectsDialog = true
                             }
                         },
-                        modifier = Modifier.weight(1f).testTag("cover_load_project_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_load_project_button")
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -363,6 +383,7 @@ fun CoverStudioScreen(
                                     lastExported = saved
                                     onMessage("Exporté PNG 1080px → ${saved.name}")
                                 } catch (e: Exception) {
+                                    UaoErrorLogStore.log(context, "COVER_STUDIO", "Export PNG Cover échoué : ${e.message ?: "Erreur"}", e)
                                     onMessage("Échec export Cover : ${e.message ?: "Erreur"}")
                                 } finally {
                                     exporting = false
@@ -370,7 +391,7 @@ fun CoverStudioScreen(
                             }
                         },
                         enabled = !exporting,
-                        modifier = Modifier.weight(1f).testTag("cover_export_png_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_export_png_button")
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -385,7 +406,7 @@ fun CoverStudioScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            modifier = Modifier.weight(1f).testTag("cover_pick_image_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_pick_image_button")
                         ) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -393,7 +414,7 @@ fun CoverStudioScreen(
                         }
                         OutlinedButton(
                             onClick = { safBackgroundTreePicker.launch(null) },
-                            modifier = Modifier.weight(1f).testTag("cover_saf_fonds_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_saf_fonds_button")
                         ) {
                             Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -401,7 +422,7 @@ fun CoverStudioScreen(
                         }
                         OutlinedButton(
                             onClick = { safStickerTreePicker.launch(null) },
-                            modifier = Modifier.weight(1f).testTag("cover_saf_stickers_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cover_saf_stickers_button")
                         ) {
                             Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -416,7 +437,8 @@ fun CoverStudioScreen(
                                 FilterChip(
                                     selected = project.backgroundUri.isBlank(),
                                     onClick = { mutateProject { it.copy(backgroundUri = "") } },
-                                    label = { Text("Aucun fond") }
+                                    label = { Text("Aucun fond") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                             items(safBackgrounds, key = { it.uriString }) { asset ->
@@ -463,7 +485,8 @@ fun CoverStudioScreen(
                             FilterChip(
                                 selected = project.patternType == pat,
                                 onClick = { mutateProject { it.copy(patternType = pat) } },
-                                label = { Text(pat.label, style = MaterialTheme.typography.labelSmall) }
+                                label = { Text(pat.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
                     }
@@ -489,7 +512,8 @@ fun CoverStudioScreen(
                                             .background(ComposeColor(pal.accentArgb))
                                     )
                                 },
-                                label = { Text(pal.label, style = MaterialTheme.typography.labelSmall) }
+                                label = { Text(pal.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
                     }
@@ -627,14 +651,43 @@ fun CoverStudioScreen(
 
             item {
                 ContextualAutoModuleCard(
-                    moduleTitle = "Cover Studio",
+                    moduleTitle = "Cover Studio IA",
+                    suggestion = autoSuggestion,
                     onRunAuto = {
-                        val (t, a, s) = com.example.core.autopilot.ContextualAutoEngine.suggestCoverFields(
+                        val (t, a, s) = ContextualAutoEngine.suggestCoverFields(
                             track, project.title, project.artist, defaultProfile
                         )
-                        mutateProject { it.copy(title = t, artist = a, subtitle = s) }
-                        onMessage("Typographie auto proposée (artwork conservé)")
+                        val styleSug = ContextualAutoEngine.suggestForCoverStyle(track, analysis)
+                        autoSuggestion = styleSug
+                        val pal = CoverProjectStore.curatedPalettes.firstOrNull { it.id == styleSug.coverSuggestedPaletteId }
+                        mutateProject { cur ->
+                            cur.copy(
+                                title = t,
+                                artist = a,
+                                subtitle = s,
+                                patternType = styleSug.coverSuggestedPattern ?: cur.patternType,
+                                primaryColorArgb = pal?.primaryArgb ?: cur.primaryColorArgb,
+                                secondaryColorArgb = pal?.secondaryArgb ?: cur.secondaryColorArgb,
+                                accentColorArgb = pal?.accentArgb ?: cur.accentColorArgb,
+                                textColorArgb = pal?.textArgb ?: cur.textColorArgb
+                            )
+                        }
+                        onMessage(styleSug.title)
                     }
+                )
+            }
+
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.COVER_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Palette & style adaptés à l'ambiance",
+                        "Texte & sous-titre percutants",
+                        "Vérifier contraste et lisibilité 1080px"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
                 )
             }
 
@@ -662,6 +715,19 @@ fun CoverStudioScreen(
                 item {
                     Text("Saved: UAO-DATA/OUTPUT/${f.name}", style = MaterialTheme.typography.bodySmall, color = NominalGreen)
                 }
+            }
+            item {
+                ModuleInterconnectStrip(
+                    targets = listOf(
+                        ModuleType.METADATA to "Tags (06)",
+                        ModuleType.EXPORT to "Export (09)",
+                        ModuleType.PROJECT_MANAGER to "Projets (22)",
+                        ModuleType.AI_CREATIVE to "Centre IA (17)",
+                        ModuleType.SOUNDCLOUD to "SoundCloud (19)"
+                    ),
+                    onOpenModule = onOpenNextModule
+                )
+            }
             }
         }
     }
@@ -743,15 +809,17 @@ private fun decodeSafeSampledExifBitmap(context: Context, uri: Uri, maxDimension
             BitmapFactory.decodeStream(it, null, decodeOpts)
         } ?: return null
 
-        applyExifOrientation(raw, orientation)
-    } catch (_: OutOfMemoryError) {
+        applyExifOrientation(raw, orientation, context)
+    } catch (oom: OutOfMemoryError) {
+        UaoErrorLogStore.log(context, "COVER_STUDIO", "Mémoire insuffisante lors du décodage image Cover", oom)
         null
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        UaoErrorLogStore.log(context, "COVER_STUDIO", "Échec décodage image Cover : ${e.message ?: "Erreur"}", e)
         null
     }
 }
 
-private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int, context: Context? = null): Bitmap {
     val matrix = Matrix()
     when (orientation) {
         ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
@@ -767,7 +835,8 @@ private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         if (rotated !== bitmap && !bitmap.isRecycled) bitmap.recycle()
         rotated
-    } catch (_: OutOfMemoryError) {
+    } catch (oom: OutOfMemoryError) {
+        context?.let { UaoErrorLogStore.log(it, "COVER_STUDIO", "Mémoire insuffisante rotation EXIF Cover", oom) }
         bitmap
     }
 }

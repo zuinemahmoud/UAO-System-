@@ -7,28 +7,36 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.AiUiState
 import com.example.core.ai.SmartAutoEngine
 import com.example.core.ai.SmartAutoPriority
+import com.example.core.intelligence.SmartIntelligenceOrchestrator
 import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.MasteringPlatformTarget
 import com.example.core.models.ModuleType
 import com.example.core.playback.PlaybackState
 import com.example.core.reports.UaoTxtReportBuilder
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.*
@@ -58,9 +66,15 @@ fun AnalyzeScreen(
     onApplyAction: (com.example.core.ai.AiRecommendedAction) -> Unit = {},
     onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
     canUndoAiAction: Boolean = false,
-    onUndoAiAction: () -> Unit = {}
+    onUndoAiAction: () -> Unit = {},
+    onSuggestCleanSetup: ((String) -> Unit)? = null,
+    onApplyCleanSuggestion: (() -> Unit)? = null,
+    onSuggestMasterSetup: ((String) -> Unit)? = null,
+    onApplyMasterSuggestion: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Aperçu, 1 = Spectre & Normes, 2 = IA & Actions
+
     val txtExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -73,6 +87,7 @@ fun AnalyzeScreen(
                 }
                 onMessage("TXT analysis report saved.")
             } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "ANALYZE", "Export rapport TXT échoué: ${e.message}", e)
                 onMessage("TXT export failed: ${e.message}")
             }
         }
@@ -86,6 +101,9 @@ fun AnalyzeScreen(
         (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
     } else null
 
+    val scoreSummary = remember(analysis) { analysis?.let { SmartIntelligenceOrchestrator.score(it) } }
+    val smartRec = remember(analysis, track?.id) { analysis?.let { SmartAutoEngine.analyzeAndRecommend(it, track) } }
+
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
             title = "01 · Analyze",
@@ -93,9 +111,15 @@ fun AnalyzeScreen(
             onBack = onBack
         )
 
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxHeight()
+                .widthIn(max = 860.dp)
+                .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -110,7 +134,6 @@ fun AnalyzeScreen(
                     onRunAuto = onContextualAuto
                 )
             }
-
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -121,251 +144,169 @@ fun AnalyzeScreen(
                         enabled = track != null,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("run_analyze_button")
                     ) {
                         Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (analysis == null) "Run Technical Analysis" else "Re-Analyze")
+                        Text(if (analysis == null) "Lancer l'analyse" else "Ré-analyser")
                     }
                     OutlinedButton(
                         onClick = onPlay,
                         enabled = track != null,
-                        modifier = Modifier.testTag("analyze_play_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("analyze_play_button")
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Play audio", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Lire la piste", modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            if (analysis == null) {
+            // 3-View Segmented Selector
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        label = { Text("Aperçu", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { stateDescription = if (selectedTab == 0) "Sélectionné" else "Non sélectionné" }.testTag("analyze_tab_overview")
+                    )
+                    FilterChip(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        label = { Text("Spectre", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { stateDescription = if (selectedTab == 1) "Sélectionné" else "Non sélectionné" }.testTag("analyze_tab_spectrum")
+                    )
+                    FilterChip(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        label = { Text("IA & Actions", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).semantics { stateDescription = if (selectedTab == 2) "Sélectionné" else "Non sélectionné" }.testTag("analyze_tab_ai")
+                    )
+                }
+            }
+
+            if (analysis == null && selectedTab != 2) {
                 item {
                     EmptyStatePanel(
                         icon = Icons.Default.Analytics,
-                        title = "Ready for technical inspection",
-                        subtitle = "Parses format, codec, sample rate, bit depth, channels, bitrate, duration, Sample Peak, 4× True Peak (dBTP), RMS, LUFS, LRA, clipping, silence regions, DC offset, stereo phase, and 10-band FFT spectrum — 100% locally."
+                        title = "Prêt pour l'inspection technique",
+                        subtitle = "Mesure localement : format, codec, fréquence, bits, canaux, débit, durée, Sample Peak, 4× True Peak (dBTP), RMS, LUFS, LRA, clipping, silences, offset DC, phase stéréo et spectre FFT 10 bandes."
                     )
                 }
-            } else {
-                // Waveform preview with live playhead when playing analyzed track
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            if (playheadFraction != null) "WAVEFORM PEAK ENVELOPE · LIVE PLAYHEAD" else "WAVEFORM PEAK ENVELOPE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        WaveformCanvas(peaks = analysis.waveformPeaks, playheadFraction = playheadFraction)
-                    }
-                }
+            } else when (selectedTab) {
+                0 -> {
+                    val a = analysis
+                    if (a != null) {
+                    val s = scoreSummary ?: SmartIntelligenceOrchestrator.score(a)
+                    val rec = smartRec ?: SmartAutoEngine.analyzeAndRecommend(a, track)
 
-                // Live meter bars
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            LevelMeterBar("SAMPLE PEAK (dBFS)", analysis.samplePeakDbfs)
-                            LevelMeterBar("TRUE PEAK 4× (dBTP)", analysis.truePeakDbtp)
-                            LevelMeterBar("RMS LEVEL (dBFS)", analysis.rmsDbfs)
-                            LevelMeterBar("INTEGRATED LOUDNESS (LUFS)", analysis.lufsIntegrated, minDb = -48.0, maxDb = 0.0)
+                    // Real Audio Health Score Card
+                    item {
+                        val scoreColor = when {
+                            s.overallScore >= 85 -> NominalGreen
+                            s.overallScore >= 65 -> PeakAmber
+                            else -> MaterialTheme.colorScheme.error
                         }
-                    }
-                }
-
-                // Primary KPI grid (2 columns)
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetricTile("Integrated LUFS", "%.1f".format(analysis.lufsIntegrated), Modifier.weight(1f), "Short-term max ${"%.1f".format(analysis.lufsShortTermMax)}")
-                        MetricTile(
-                            "True Peak 4×",
-                            "%.2f dBTP".format(analysis.truePeakDbtp),
-                            Modifier.weight(1f),
-                            "Sample ${"%.2f dBFS".format(analysis.samplePeakDbfs)}",
-                            accentColor = if (analysis.truePeakDbtp > -0.3) MaterialTheme.colorScheme.error else PeakAmber
-                        )
-                    }
-                }
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetricTile("RMS Level", "%.1f dBFS".format(analysis.rmsDbfs), Modifier.weight(1f), "Crest ${"%.1f dB".format(analysis.crestFactorDb)}")
-                        MetricTile("Loudness Range", "%.1f LU".format(analysis.loudnessRangeLu), Modifier.weight(1f), "Dynamic spread")
-                    }
-                }
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetricTile(
-                            "Clipping",
-                            "${analysis.clippingSamples}",
-                            Modifier.weight(1f),
-                            "${analysis.clippingEvents} event(s)",
-                            accentColor = if (analysis.clippingSamples > 0) MaterialTheme.colorScheme.error else NominalGreen
-                        )
-                        MetricTile(
-                            "Stereo Phase",
-                            "%.2f".format(analysis.stereoCorrelation),
-                            Modifier.weight(1f),
-                            if (analysis.stereoCorrelation >= 0) "Mono compatible" else "Phase risk",
-                            accentColor = if (analysis.stereoCorrelation < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                }
-
-                // 10-band FFT spectrum
-                item {
-                    SpectrumCanvas(bandsDbA = analysis.spectrumBandsDb, labelA = "Spectrum")
-                }
-
-                // Loudness Target Compliance card
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("PLATFORM LOUDNESS COMPLIANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            val targets = listOf(
-                                MasteringPlatformTarget.SPOTIFY,
-                                MasteringPlatformTarget.APPLE_MUSIC,
-                                MasteringPlatformTarget.PODCAST,
-                                MasteringPlatformTarget.CLUB_CD
-                            )
-                            targets.forEach { target ->
-                                val delta = analysis.lufsIntegrated - target.targetLufs
-                                val tpOk = analysis.truePeakDbtp <= target.ceilingDbtp + 0.05
-                                val lufsOk = abs(delta) <= 1.5
-                                val statusColor = when {
-                                    !tpOk -> MaterialTheme.colorScheme.error
-                                    lufsOk -> NominalGreen
-                                    else -> PeakAmber
-                                }
-                                val statusLabel = when {
-                                    !tpOk -> "TP HIGH"
-                                    lufsOk -> "READY"
-                                    else -> formatSignedDb(delta, "LU")
-                                }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, scoreColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .testTag("analyze_health_score_card"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(target.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("SCORE SANTÉ AUDIO", style = MaterialTheme.typography.labelSmall, color = scoreColor, modifier = Modifier.semantics { heading() })
                                         Text(
-                                            "Target ${"%.1f".format(target.targetLufs)} LUFS · max ${"%.1f".format(target.ceilingDbtp)} dBTP",
+                                            "${s.overallScore}/100 · ${rec.signalProfile}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            "${rec.warnings.size} alerte(s) · Confiance ${rec.confidencePercent}%",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(statusColor.copy(alpha = 0.14f))
-                                            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(scoreColor.copy(alpha = 0.16f))
+                                            .border(1.5.dp, scoreColor, RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                                        Text(
+                                            "${s.overallScore}",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = scoreColor
+                                        )
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ScoreMiniPill("Loudness", s.loudnessScore, Modifier.weight(1f))
+                                    ScoreMiniPill("Crêtes", s.peakSafetyScore, Modifier.weight(1f))
+                                    ScoreMiniPill("Stéréo", s.stereoScore, Modifier.weight(1f))
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (onSuggestCleanSetup != null) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                selectedTab = 2
+                                                onSuggestCleanSetup("Nettoyage intelligent selon l'analyse")
+                                            },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("analyze_quick_ai_clean")
+                                        ) {
+                                            Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Auto-Clean IA", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (onSuggestMasterSetup != null) {
+                                        Button(
+                                            onClick = {
+                                                selectedTab = 2
+                                                onSuggestMasterSetup("Auto-Master streaming adapté aux mesures")
+                                            },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("analyze_quick_ai_master")
+                                        ) {
+                                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Auto-Master", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Diagnostics / Issues
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("DIAGNOSTICS & ISSUES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            analysis.issues.forEach { issue ->
-                                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val isNominal = issue.startsWith("Nominal")
-                                    Icon(
-                                        imageVector = if (isNominal) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
-                                        contentDescription = null,
-                                        tint = if (isNominal) NominalGreen else PeakAmber,
-                                        modifier = Modifier.size(16.dp).padding(top = 2.dp)
-                                    )
-                                    Text(issue, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Offline conflict-resolving Smart Auto Recommendation (read-only / opt-in)
-                item {
-                    val rec = remember(analysis, track?.id) {
-                        SmartAutoEngine.analyzeAndRecommend(analysis, track)
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            .testTag("smart_auto_recommendation_card"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("SMART AUTO (OFFLINE · READ-ONLY)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                Text("${rec.confidencePercent}% · ${rec.signalProfile}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(rec.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    // Waveform preview with live playhead
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                "Safe preset: ${rec.suggestedPresetId} · Target: ${"%.0f".format(rec.suggestedTargetLufs)} LUFS",
+                                if (playheadFraction != null) "FORME D'ONDE · TÊTE DE LECTURE EN DIRECT" else "FORME D'ONDE (ENVELOPPE CRÊTES)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = NominalGreen
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            rec.rankedActions.forEach { action ->
-                                val badgeColor = when (action.priority) {
-                                    SmartAutoPriority.CRITICAL -> MaterialTheme.colorScheme.error
-                                    SmartAutoPriority.HIGH -> PeakAmber
-                                    SmartAutoPriority.NORMAL -> MaterialTheme.colorScheme.primary
-                                    SmartAutoPriority.INFO -> NominalGreen
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(badgeColor.copy(alpha = 0.14f))
-                                            .border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(action.priority.name, style = MaterialTheme.typography.labelSmall, color = badgeColor)
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(action.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                        Text("${action.moduleHint} — ${action.reason}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
+                            WaveformCanvas(peaks = a.waveformPeaks, playheadFraction = playheadFraction)
                         }
                     }
-                }
 
-                // Silence regions
-                if (analysis.silenceRegions.isNotEmpty()) {
+                    // Live meter bars
                     item {
                         Surface(
                             modifier = Modifier
@@ -374,112 +315,428 @@ fun AnalyzeScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface
                         ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("SILENCE REGIONS (${analysis.silenceRegions.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                analysis.silenceRegions.take(6).forEach { r ->
-                                    Text(
-                                        "${formatDuration(r.startMs)} → ${formatDuration(r.endMs)}  (${r.durationMs} ms)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LevelMeterBar("SAMPLE PEAK (dBFS)", a.samplePeakDbfs)
+                                LevelMeterBar("TRUE PEAK 4× (dBTP)", a.truePeakDbtp)
+                                LevelMeterBar("RMS LEVEL (dBFS)", a.rmsDbfs)
+                                LevelMeterBar("LOUDNESS INTÉGRÉ (LUFS)", a.lufsIntegrated, minDb = -48.0, maxDb = 0.0)
+                            }
+                        }
+                    }
+
+                    // Primary KPI grid (2 columns)
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MetricTile("LUFS intégré", "%.1f".format(a.lufsIntegrated), Modifier.weight(1f), "Short-term max ${"%.1f".format(a.lufsShortTermMax)}")
+                            MetricTile(
+                                "True Peak 4×",
+                                "%.2f dBTP".format(a.truePeakDbtp),
+                                Modifier.weight(1f),
+                                "Sample ${"%.2f dBFS".format(a.samplePeakDbfs)}",
+                                accentColor = if (a.truePeakDbtp > -0.3) MaterialTheme.colorScheme.error else PeakAmber
+                            )
+                        }
+                    }
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MetricTile("Niveau RMS", "%.1f dBFS".format(a.rmsDbfs), Modifier.weight(1f), "Crest ${"%.1f dB".format(a.crestFactorDb)}")
+                            MetricTile("Plage LRA", "%.1f LU".format(a.loudnessRangeLu), Modifier.weight(1f), "Dynamique")
+                        }
+                    }
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MetricTile(
+                                "Écrêtage",
+                                "${a.clippingSamples}",
+                                Modifier.weight(1f),
+                                "${a.clippingEvents} événement(s)",
+                                accentColor = if (a.clippingSamples > 0) MaterialTheme.colorScheme.error else NominalGreen
+                            )
+                            MetricTile(
+                                "Phase stéréo",
+                                "%.2f".format(a.stereoCorrelation),
+                                Modifier.weight(1f),
+                                if (a.stereoCorrelation >= 0) "Compatible mono" else "Risque phase",
+                                accentColor = if (a.stereoCorrelation < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+
+                    // Diagnostics / Issues
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("DIAGNOSTICS & ANOMALIES (${a.issues.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                a.issues.forEach { issue ->
+                                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val isNominal = issue.startsWith("Nominal")
+                                        Icon(
+                                            imageVector = if (isNominal) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                                            contentDescription = null,
+                                            tint = if (isNominal) NominalGreen else PeakAmber,
+                                            modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                                        )
+                                        Text(issue, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // Technical metadata table
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("TECHNICAL SPECIFICATIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            TechRow("Format", analysis.format)
-                            TechRow("Codec", analysis.codec)
-                            TechRow("Source Mode", analysis.containerDetails)
-                            TechRow("Duration", "${formatDuration(analysis.durationMs)} (${analysis.durationMs} ms)")
-                            TechRow("Sample Rate", "${analysis.sampleRate} Hz")
-                            TechRow("Bit Depth", if (analysis.bitDepth > 0) "${analysis.bitDepth}-bit" else "Non disponible")
-                            TechRow("Channels", when {
-                                analysis.channels <= 0 -> "Non disponible"
-                                analysis.channels == 1 -> "1 (Mono)"
-                                analysis.channels == 2 -> "2 (Stereo)"
-                                else -> "${analysis.channels} ch"
-                            })
-                            TechRow("Bitrate", if (analysis.bitrateKbps > 0) "${analysis.bitrateKbps} kbps" else "Non disponible")
-                            TechRow("File Size", formatBytes(analysis.sizeBytes))
-                            TechRow("DC Offset", "${formatDb(analysis.dcOffsetDb, "dBFS")} (${"%.4f".format(analysis.dcOffsetLinear)})")
-                            TechRow("SHA-256", analysis.sha256.take(28) + "…")
-                        }
+                    // Cross-module interconnectivity
+                    item {
+                        ModuleInterconnectStrip(
+                            targets = listOf(
+                                ModuleType.CLEANING to "Cleaning",
+                                ModuleType.MASTER to "Master V9",
+                                ModuleType.ENHANCE to "Enhance",
+                                ModuleType.COMPARE to "Compare",
+                                ModuleType.VOCAL_STUDIO to "Vocal Studio",
+                                ModuleType.FINGERPRINT to "Fingerprint",
+                                ModuleType.WATERMARK to "Watermark",
+                                ModuleType.METADATA to "Metadata",
+                                ModuleType.EXPORT to "Export"
+                            ),
+                            onOpenModule = onOpenNextModule
+                        )
+                    }
                     }
                 }
 
-                // Export & Share TXT report
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val base = PathSecurity.sanitizeBaseName(analysis.fileName)
-                                txtExporter.launch("${base}_analysis.txt")
-                            },
-                            modifier = Modifier.weight(1f).testTag("export_analysis_txt_button")
+                1 -> {
+                    val a = analysis
+                    if (a != null) {
+                    // 10-band FFT spectrum
+                    item {
+                        SpectrumCanvas(bandsDbA = a.spectrumBandsDb, labelA = "Spectre FFT 10 bandes")
+                    }
+
+                    // Extended 6-Platform Loudness Target Compliance card
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface
                         ) {
-                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export TXT", maxLines = 1)
-                        }
-                        if (storage != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    val txt = UaoTxtReportBuilder.formatAnalysisReport(analysis)
-                                    val file = storage.writeTextReportFile("analysis_${PathSecurity.sanitizeBaseName(analysis.fileName)}", txt)
-                                    val intent = storage.buildShareIntent(file, "text/plain")
-                                    context.startActivity(Intent.createChooser(intent, "Share TXT Report"))
-                                },
-                                modifier = Modifier.weight(1f).testTag("share_analysis_txt_button")
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Share TXT", maxLines = 1)
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CONFORMITÉ PLATEFORMES (6 CIBLES)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                val targets = listOf(
+                                    MasteringPlatformTarget.SPOTIFY,
+                                    MasteringPlatformTarget.APPLE_MUSIC,
+                                    MasteringPlatformTarget.YOUTUBE,
+                                    MasteringPlatformTarget.PODCAST,
+                                    MasteringPlatformTarget.CLUB_CD,
+                                    MasteringPlatformTarget.EBU_BROADCAST
+                                )
+                                targets.forEach { target ->
+                                    val delta = a.lufsIntegrated - target.targetLufs
+                                    val tpOk = a.truePeakDbtp <= target.ceilingDbtp + 0.05
+                                    val lufsOk = abs(delta) <= 1.5
+                                    val statusColor = when {
+                                        !tpOk -> MaterialTheme.colorScheme.error
+                                        lufsOk -> NominalGreen
+                                        else -> PeakAmber
+                                    }
+                                    val statusLabel = when {
+                                        !tpOk -> "TP HAUT"
+                                        lufsOk -> "CONFORME"
+                                        else -> formatSignedDb(delta, "LU")
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(target.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                            Text(
+                                                "Cible ${"%.1f".format(target.targetLufs)} LUFS · max ${"%.1f".format(target.ceilingDbtp)} dBTP",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(statusColor.copy(alpha = 0.14f))
+                                                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+
+                    // Silence regions
+                    if (a.silenceRegions.isNotEmpty()) {
+                        val totalSilenceMs = a.silenceRegions.sumOf { it.durationMs }
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("ZONES DE SILENCE (${a.silenceRegions.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text("Total : ${totalSilenceMs} ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    a.silenceRegions.take(8).forEach { r ->
+                                        Text(
+                                            "${formatDuration(r.startMs)} → ${formatDuration(r.endMs)}  (${r.durationMs} ms)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onOpenNextModule(ModuleType.CLEANING) },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Aller au Cleaning (Trim Silences)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Technical metadata table
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("SPÉCIFICATIONS TECHNIQUES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TechRow("Format", a.format)
+                                TechRow("Codec", a.codec)
+                                TechRow("Mode source", a.containerDetails)
+                                TechRow("Durée", "${formatDuration(a.durationMs)} (${a.durationMs} ms)")
+                                TechRow("Fréquence", "${a.sampleRate} Hz")
+                                TechRow("Profondeur", if (a.bitDepth > 0) "${a.bitDepth}-bit" else "Non disponible")
+                                TechRow("Canaux", when {
+                                    a.channels <= 0 -> "Non disponible"
+                                    a.channels == 1 -> "1 (Mono)"
+                                    a.channels == 2 -> "2 (Stéréo)"
+                                    else -> "${a.channels} ch"
+                                })
+                                TechRow("Débit", if (a.bitrateKbps > 0) "${a.bitrateKbps} kbps" else "Non disponible")
+                                TechRow("Taille", formatBytes(a.sizeBytes))
+                                TechRow("Offset DC", "${formatDb(a.dcOffsetDb, "dBFS")} (${"%.4f".format(a.dcOffsetLinear)})")
+                                TechRow("Clips / Évén.", "${a.clippingSamples} / ${a.clippingEvents}")
+                                TechRow("SHA-256", a.sha256.take(28) + "…")
+                            }
+                        }
+                    }
+
+                    // Export & Share TXT report
+                    item {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val base = PathSecurity.sanitizeBaseName(a.fileName)
+                                    txtExporter.launch("${base}_analysis.txt")
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_analysis_txt_button")
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export TXT", maxLines = 1)
+                            }
+                            if (storage != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            val txt = UaoTxtReportBuilder.formatAnalysisReport(a)
+                                            val file = storage.writeTextReportFile("analysis_${PathSecurity.sanitizeBaseName(a.fileName)}", txt)
+                                            val intent = storage.buildShareIntent(file, "text/plain")
+                                            context.startActivity(Intent.createChooser(intent, "Partager le rapport TXT"))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_analysis_txt_button")
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Partager TXT", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    }
                 }
 
-                // Quick next step actions
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { onOpenNextModule(ModuleType.CLEANING) }, modifier = Modifier.weight(1f)) {
-                            Text("Clean")
+                else -> {
+                    // Tab 2: IA & Actions
+                    if (smartRec != null) {
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .testTag("smart_auto_recommendation_card"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("SMART AUTO · PRIORITÉS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text("${smartRec.confidencePercent}% · ${smartRec.signalProfile}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(smartRec.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(
+                                        "Preset sûr : ${smartRec.suggestedPresetId} · Cible : ${"%.0f".format(smartRec.suggestedTargetLufs)} LUFS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NominalGreen
+                                    )
+                                    smartRec.rankedActions.forEach { action ->
+                                        val badgeColor = when (action.priority) {
+                                            SmartAutoPriority.CRITICAL -> MaterialTheme.colorScheme.error
+                                            SmartAutoPriority.HIGH -> PeakAmber
+                                            SmartAutoPriority.NORMAL -> MaterialTheme.colorScheme.primary
+                                            SmartAutoPriority.INFO -> NominalGreen
+                                        }
+                                        val jumpModule = resolveModuleFromHint(action.moduleHint)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(badgeColor.copy(alpha = 0.14f))
+                                                            .border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(action.priority.name, style = MaterialTheme.typography.labelSmall, color = badgeColor)
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(action.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                                        Text("${action.moduleHint} — ${action.reason}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                                if (jumpModule != null) {
+                                                    OutlinedButton(
+                                                        onClick = { onOpenNextModule(jumpModule) },
+                                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                                    ) {
+                                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Ouvrir ${jumpModule.title}")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Button(onClick = { onOpenNextModule(ModuleType.MASTER) }, modifier = Modifier.weight(1f)) {
-                            Text("Master V9")
-                        }
+                    }
+
+                    item {
+                        UaoAiAssistantCard(
+                            module = ModuleType.ANALYZE,
+                            aiState = aiState,
+                            quickPrompts = listOf(
+                                "Diagnostiquer les mesures",
+                                "Auto-Clean adapté aux défauts",
+                                "Auto-Master streaming",
+                                "Que corriger avant master ?",
+                                "Optimiser pour voix / podcast"
+                            ),
+                            onAsk = onAskAi,
+                            onClear = onClearAi,
+                            onSuggestCleanSetup = onSuggestCleanSetup,
+                            onApplyCleanSuggestion = onApplyCleanSuggestion,
+                            onSuggestMasterSetup = onSuggestMasterSetup,
+                            onApplyMasterSuggestion = onApplyMasterSuggestion,
+                            onUpdateActionParam = onUpdateActionParam,
+                            onPreviewAction = onPreviewAction,
+                            onApplyAction = onApplyAction,
+                            onApplyAllActions = onApplyAllActions,
+                            canUndoAiAction = canUndoAiAction,
+                            onUndoAiAction = onUndoAiAction
+                        )
+                    }
+                    item {
+                        ModuleInterconnectStrip(
+                            targets = listOf(
+                                ModuleType.CLEANING to "Cleaning",
+                                ModuleType.MASTER to "Master V9",
+                                ModuleType.ENHANCE to "Enhance",
+                                ModuleType.COMPARE to "Compare",
+                                ModuleType.EXPORT to "Export"
+                            ),
+                            onOpenModule = onOpenNextModule
+                        )
                     }
                 }
             }
-
-            item {
-                UaoAiAssistantCard(
-                    module = ModuleType.ANALYZE,
-                    aiState = aiState,
-                    quickPrompts = listOf("Diagnostiquer les mesures", "Que corriger avant master ?"),
-                    onAsk = onAskAi,
-                    onClear = onClearAi,
-                    onUpdateActionParam = onUpdateActionParam,
-                    onPreviewAction = onPreviewAction,
-                    onApplyAction = onApplyAction,
-                    onApplyAllActions = onApplyAllActions,
-                    canUndoAiAction = canUndoAiAction,
-                    onUndoAiAction = onUndoAiAction
-                )
-            }
         }
+        }
+    }
+}
+
+@Composable
+private fun ScoreMiniPill(label: String, score: Int, modifier: Modifier = Modifier) {
+    val tint = when {
+        score >= 85 -> NominalGreen
+        score >= 65 -> PeakAmber
+        else -> MaterialTheme.colorScheme.error
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint.copy(alpha = 0.12f),
+        modifier = modifier.border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text("$score/100", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = tint)
+        }
+    }
+}
+
+private fun resolveModuleFromHint(hint: String): ModuleType? {
+    val u = hint.uppercase()
+    return when {
+        "CLEAN" in u -> ModuleType.CLEANING
+        "MASTER" in u -> ModuleType.MASTER
+        "ENHANCE" in u -> ModuleType.ENHANCE
+        "COVER" in u -> ModuleType.COVER_STUDIO
+        "METADATA" in u -> ModuleType.METADATA
+        "CONSOLE" in u -> ModuleType.LIVE_CONSOLE
+        "EXPORT" in u -> ModuleType.EXPORT
+        else -> null
     }
 }
 

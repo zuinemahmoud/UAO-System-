@@ -9,16 +9,26 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,13 +41,22 @@ import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.EngineAvailability
 import com.example.core.models.ModuleType
+import com.example.core.runtime.EngineAvailabilityStatus
+import com.example.core.runtime.EngineCapabilityRegistry
 import com.example.core.runtime.HardwareAdaptationEngine
+import com.example.core.runtime.UaoRuntimeDiagnostics
 import com.example.data.db.OperationReportEntity
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.AnimatedDiagnosticIcon
+import com.example.ui.components.AnimatedSendJobIcon
+import com.example.ui.components.LocalActiveThemeId
+import com.example.ui.components.LocalVariedIconColors
 import com.example.ui.components.MetricTile
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
+import com.example.ui.components.moduleAccentColors
+import com.example.ui.theme.LocalUaoTokens
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
 import java.text.SimpleDateFormat
@@ -100,9 +119,23 @@ fun DashboardScreen(
     onOpenAiCenter: () -> Unit = {},
     onOpenLlmCenter: () -> Unit = {},
     onOpenOptions: () -> Unit = {},
-    onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {}
+    onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {},
+    pendingActionCount: Int = 0,
+    onOpenSmartAction: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tokens = LocalUaoTokens.current
+    val activeThemeId = LocalActiveThemeId.current
+    val variedColors = LocalVariedIconColors.current
+    val sendBg = tokens.success
+    val sendFg = if (sendBg.luminance() > 0.5f) MaterialTheme.colorScheme.onPrimary else Color.White
+    var moduleQuery by remember { mutableStateOf("") }
+    var moduleCategory by remember { mutableStateOf("Tous") }
+    var showAllEngines by remember { mutableStateOf(false) }
+    val registryEntries = remember { EngineCapabilityRegistry.collectSnapshot(context = context, tempDir = context.cacheDir) }
+    val availableEngineCount = remember(registryEntries) {
+        registryEntries.count { it.status == EngineAvailabilityStatus.AVAILABLE }
+    }
     val hw = remember { HardwareAdaptationEngine.detect(context) }
     val studioQuickActions = remember(tracks.size, activeTrack?.id) {
         QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.STUDIO)
@@ -153,15 +186,62 @@ fun DashboardScreen(
             }
         )
 
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxHeight()
+                .widthIn(max = 880.dp)
+                .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
                 ActiveTrackBanner(track = activeTrack, onChangeTrack = onOpenLibrary)
+            }
+
+            // Prominent Send-Job / Calculations Action Banner (theme-aware distinct accent)
+            item {
+                Button(
+                    onClick = onOpenSmartAction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = sendBg,
+                        contentColor = sendFg
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
+                        .testTag("dashboard_send_job_button")
+                ) {
+                    AnimatedSendJobIcon(
+                        tint = sendFg,
+                        stripeColor = sendBg,
+                        size = 22.dp,
+                        active = pendingActionCount > 0
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (pendingActionCount > 0) {
+                            "Workflow · Voir calculs ($pendingActionCount en attente)"
+                        } else {
+                            "Workflow · Calculs, Diagnostic & Envoi"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             // 2x2 Studio KPI Grid
@@ -226,7 +306,8 @@ fun DashboardScreen(
                                     "QUICK ACTIONS STUDIO",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 Text(
                                     "Lanceurs directs · favoris · accès IA & LLM",
@@ -268,7 +349,7 @@ fun DashboardScreen(
                                 onClick = { onOpenModule(ModuleType.COMPARE) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_compare_button")
                             ) {
-                                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Compare", maxLines = 1)
                             }
@@ -276,7 +357,7 @@ fun DashboardScreen(
                                 onClick = { onOpenModule(ModuleType.BATCH) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_batch_button")
                             ) {
-                                Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Batch", maxLines = 1)
                             }
@@ -381,7 +462,7 @@ fun DashboardScreen(
                             )
                         }
                         Icon(
-                            imageVector = Icons.Default.ArrowForward,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -410,7 +491,8 @@ fun DashboardScreen(
                                     "LÉA · WORKFLOW RECOMMANDÉ (${topLeaPlan.category.uppercase(Locale.ROOT)})",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 Text(
                                     "${hw.availableRamMb} Mo libres",
@@ -465,8 +547,8 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("RECENT OPERATIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = onOpenReports) { Text("View all") }
+                            Text("RECENT OPERATIONS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
+                            TextButton(onClick = onOpenReports, modifier = Modifier.heightIn(min = 48.dp)) { Text("View all") }
                         }
                         if (reports.isEmpty()) {
                             Text(
@@ -519,17 +601,56 @@ fun DashboardScreen(
                 }
             }
 
-            // Engine & privacy readiness strip
+            // Complete Studio Diagnostic & Export Card
             item {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                    shape = RoundedCornerShape(12.dp),
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .testTag("dashboard_diagnostic_card"),
+                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("ENGINE & PRIVACY STATUS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                AnimatedDiagnosticIcon(
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    size = 20.dp
+                                )
+                                Column {
+                                    Text(
+                                        "DIAGNOSTIC COMPLET DU STUDIO",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.semantics { heading() }
+                                    )
+                                    Text(
+                                        "Android ${android.os.Build.VERSION.SDK_INT} · ${hw.availableRamMb}/${hw.totalRamMb} Mo RAM · $availableEngineCount/${registryEntries.size} moteurs prêts",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { showAllEngines = !showAllEngines },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_diag_toggle_engines")
+                            ) {
+                                Text(if (showAllEngines) "Réduire" else "Détails", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusPill("Kotlin DSP", availability.pureKotlinDsp, NominalGreen, Modifier.weight(1f))
                             StatusPill("SAF Only", true, NominalGreen, Modifier.weight(1f))
@@ -540,11 +661,293 @@ fun DashboardScreen(
                             StatusPill("Smart Intel", availability.smartIntelligenceNative, NominalGreen, Modifier.weight(1f))
                             StatusPill("FFmpeg Opt", availability.ffmpegBundled, PeakAmber, Modifier.weight(1f))
                         }
+
+                        if (showAllEngines) {
+                            HorizontalDivider()
+                            registryEntries.forEach { engine ->
+                                val isOk = engine.status == EngineAvailabilityStatus.AVAILABLE
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            "${engine.name} · v${engine.version}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            engine.capabilities.joinToString(" · ").ifBlank { engine.license },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isOk) "PRÊT" else engine.status.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isOk) tokens.success else tokens.warning
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val txt = UaoRuntimeDiagnostics.exportText(
+                                            context = context,
+                                            tempDir = context.cacheDir,
+                                            apiLevel = android.os.Build.VERSION.SDK_INT,
+                                            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList()
+                                        )
+                                        val outFile = java.io.File(context.cacheDir, "uao_diagnostic.txt")
+                                        outFile.writeText(txt)
+                                        android.widget.Toast.makeText(context, "Diagnostic TXT prêt (${txt.length} car.)", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_diag_export_txt")
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Export TXT", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val json = UaoRuntimeDiagnostics.exportJson(
+                                            context = context,
+                                            tempDir = context.cacheDir,
+                                            apiLevel = android.os.Build.VERSION.SDK_INT,
+                                            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList()
+                                        )
+                                        val outFile = java.io.File(context.cacheDir, "uao_diagnostic.json")
+                                        outFile.writeText(json)
+                                        android.widget.Toast.makeText(context, "Diagnostic JSON prêt (${json.length} car.)", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_diag_export_json")
+                            ) {
+                                Icon(Icons.Default.DataObject, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Export JSON", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Full 26 Modules Explorer — Options, Infos & Direct Launch
+            item {
+                val categories = listOf("Tous", "Audio", "IA", "Studio", "Outils")
+                val filteredModules = remember(moduleQuery, moduleCategory) {
+                    val q = moduleQuery.trim().lowercase(Locale.ROOT)
+                    ModuleType.entries.filter { mod ->
+                        val cat = dashboardModuleCategory(mod)
+                        val catOk = moduleCategory == "Tous" || cat == moduleCategory
+                        val textOk = q.isEmpty() ||
+                            mod.title.lowercase(Locale.ROOT).contains(q) ||
+                            mod.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                            mod.number.contains(q)
+                        catOk && textOk
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .testTag("dashboard_all_modules_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "TOUS LES ${ModuleType.entries.size} MODULES · OPTIONS & INFOS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                Text(
+                                    "Accès direct, rôle exact, mode non destructif & outils optionnels",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = moduleQuery,
+                            onValueChange = { moduleQuery = it },
+                            placeholder = { Text("Filtrer un module (Cleaning, Master, MIDI, IA…)…") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (moduleQuery.isNotEmpty()) {
+                                    IconButton(onClick = { moduleQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Effacer la recherche")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("dashboard_modules_search")
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(categories, key = { it }) { cat ->
+                                FilterChip(
+                                    selected = moduleCategory == cat,
+                                    onClick = { moduleCategory = cat },
+                                    label = { Text(cat, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_mod_cat_${cat.lowercase(Locale.ROOT)}")
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            filteredModules.forEach { mod ->
+                                val iconColors = moduleAccentColors(mod, activeThemeId, variedColors)
+                                Surface(
+                                    onClick = { onOpenModule(mod) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, iconColors.border, RoundedCornerShape(12.dp))
+                                        .testTag("dashboard_module_item_${mod.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(iconColors.container)
+                                                .border(1.dp, iconColors.border, RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = dashboardModuleIcon(mod),
+                                                contentDescription = null,
+                                                tint = iconColors.content,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    "${mod.number} · ${mod.title}",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (mod.isNonDestructive) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = tokens.success.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            "Sûr",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = tokens.success,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                mod.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            mod.optionalToolNote?.let { note ->
+                                                Text(
+                                                    "Optionnel : $note",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.warning,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Ouvrir ${mod.title}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+        }
     }
+}
+
+private fun dashboardModuleCategory(mod: ModuleType): String = when (mod) {
+    ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.COMPARE, ModuleType.EXPORT, ModuleType.AUDIO_EDITOR -> "Audio"
+    ModuleType.AI_CREATIVE, ModuleType.MODEL_MANAGER, ModuleType.QUICK_ACTIONS -> "IA"
+    ModuleType.VOCAL_STUDIO, ModuleType.SAMPLE_STUDIO, ModuleType.FX_RACK, ModuleType.MIDI_STUDIO, ModuleType.LIVE_CONSOLE, ModuleType.VISUALIZER_STUDIO, ModuleType.COVER_STUDIO -> "Studio"
+    else -> "Outils"
+}
+
+private fun dashboardModuleIcon(mod: ModuleType) = when (mod) {
+    ModuleType.ANALYZE -> Icons.Default.Analytics
+    ModuleType.CLEANING -> Icons.Default.CleaningServices
+    ModuleType.MASTER -> Icons.Default.Tune
+    ModuleType.ENHANCE -> Icons.Default.AutoAwesome
+    ModuleType.COMPARE -> Icons.AutoMirrored.Filled.CompareArrows
+    ModuleType.METADATA -> Icons.Default.Style
+    ModuleType.FINGERPRINT -> Icons.Default.Fingerprint
+    ModuleType.WATERMARK -> Icons.Default.VerifiedUser
+    ModuleType.EXPORT -> Icons.Default.FileDownload
+    ModuleType.BATCH -> Icons.AutoMirrored.Filled.PlaylistPlay
+    ModuleType.PRESETS -> Icons.Default.Bookmarks
+    ModuleType.REPORTS -> Icons.Default.Assessment
+    ModuleType.AUDIO_EDITOR -> Icons.Default.ContentCut
+    ModuleType.VOCAL_STUDIO -> Icons.Default.Mic
+    ModuleType.SAMPLE_STUDIO -> Icons.Default.GraphicEq
+    ModuleType.FX_RACK -> Icons.Default.Equalizer
+    ModuleType.AI_CREATIVE -> Icons.Default.EditNote
+    ModuleType.MODEL_MANAGER -> Icons.Default.Memory
+    ModuleType.SOUNDCLOUD -> Icons.Default.Cloud
+    ModuleType.HELP_ABOUT -> Icons.Default.Info
+    ModuleType.MIDI_STUDIO -> Icons.Default.Piano
+    ModuleType.PROJECT_MANAGER -> Icons.Default.Folder
+    ModuleType.LIVE_CONSOLE -> Icons.Default.Tune
+    ModuleType.VISUALIZER_STUDIO -> Icons.AutoMirrored.Filled.ShowChart
+    ModuleType.COVER_STUDIO -> Icons.Default.Image
+    ModuleType.QUICK_ACTIONS -> Icons.Default.Bolt
 }
 
 @Composable

@@ -162,12 +162,12 @@ object AutopilotOrchestrator {
             }
 
             // Log initial Analyze execution
-            val analyzeTool = AudioToolRegistry.getTool("uao_analyzer_bs1770", availability)!!
+            val (analyzeId, analyzeVer) = toolIdAndVersion("uao_analyzer_bs1770", availability)
             executedDin.add(
                 DinStepRecord(
                     stepName = AutopilotStepType.ANALYZE.title,
-                    engineId = analyzeTool.id,
-                    engineVersion = analyzeTool.version,
+                    engineId = analyzeId,
+                    engineVersion = analyzeVer,
                     status = AutopilotStepStatus.COMPLETED,
                     reason = "Initial signal inspection",
                     parameters = plan.steps.firstOrNull()?.exactParameters ?: emptyMap(),
@@ -244,31 +244,33 @@ object AutopilotOrchestrator {
                         { controlState() == PauseControlState.CANCELED }
                     )
                     val verdict = QualityGuardian.evaluateStep(AutopilotStepType.CLEAN, currentAnalysis, afterClean, cleanParams = cParams)
-                    val tool = AudioToolRegistry.getTool("uao_cleaner", availability)!!
+                    val (toolIdClean, toolVerClean) = toolIdAndVersion("uao_cleaner", availability)
                     if (verdict.triggerRollback) {
                         warnings.add("Cleaning rollback: ${verdict.reason}")
                         val fb = verdict.fallbackCleanParams
                         if (fb != null) {
                             val fbOut = newTemp("ap_clean_fb")
                             AudioCleaner.cleanWav(currentCheckpointWav, fbOut, fb, currentAnalysis.dcOffsetLinear) { controlState() == PauseControlState.CANCELED }
-                            val fbAfter = AudioAnalyzer.analyzeWav(fbOut, fbOut, MediaDecoder.probe(fbOut), -48.0, 350, false, chunk)
+                            val fbAfter = AudioAnalyzer.analyzeWav(fbOut, fbOut, MediaDecoder.probe(fbOut), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                             val fbVerdict = QualityGuardian.evaluateStep(AutopilotStepType.CLEAN, currentAnalysis, fbAfter, cleanParams = fb)
                             if (fbVerdict.accepted) {
                                 currentCheckpointWav = fbOut
                                 currentAnalysis = fbAfter
+                                dspModifiedAudio = true
                                 completedStepNames.add(AutopilotStepType.CLEAN.name)
                                 markStep(AutopilotStepType.CLEAN, AutopilotStepStatus.COMPLETED, "Conservative fallback applied after Guardian rollback", fbVerdict.reason, System.currentTimeMillis() - t0)
-                                executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, "Fallback clean succeeded", cleanStep.exactParameters, System.currentTimeMillis() - t0, fbVerdict.reason))
+                                executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, toolIdClean, toolVerClean, AutopilotStepStatus.COMPLETED, "Fallback clean succeeded", cleanStep.exactParameters, System.currentTimeMillis() - t0, fbVerdict.reason))
+                                saveCheckpointSnapshot("RUNNING")
                             } else {
                                 outClean.delete()
                                 fbOut.delete()
                                 markStep(AutopilotStepType.CLEAN, AutopilotStepStatus.ROLLED_BACK, verdict.reason, "Kept clean pre-step buffer", System.currentTimeMillis() - t0)
-                                executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, tool.id, tool.version, AutopilotStepStatus.ROLLED_BACK, verdict.reason, cleanStep.exactParameters, System.currentTimeMillis() - t0, verdict.metricsDeltaSummary))
+                                executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, toolIdClean, toolVerClean, AutopilotStepStatus.ROLLED_BACK, verdict.reason, cleanStep.exactParameters, System.currentTimeMillis() - t0, verdict.metricsDeltaSummary))
                             }
                         } else {
                             outClean.delete()
                             markStep(AutopilotStepType.CLEAN, AutopilotStepStatus.ROLLED_BACK, verdict.reason, null, System.currentTimeMillis() - t0)
-                            executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, tool.id, tool.version, AutopilotStepStatus.ROLLED_BACK, verdict.reason, cleanStep.exactParameters, System.currentTimeMillis() - t0, verdict.metricsDeltaSummary))
+                            executedDin.add(DinStepRecord(AutopilotStepType.CLEAN.title, toolIdClean, toolVerClean, AutopilotStepStatus.ROLLED_BACK, verdict.reason, cleanStep.exactParameters, System.currentTimeMillis() - t0, verdict.metricsDeltaSummary))
                         }
                     } else {
                         currentCheckpointWav = outClean
@@ -280,7 +282,7 @@ object AutopilotOrchestrator {
                         markStep(AutopilotStepType.CLEAN, AutopilotStepStatus.COMPLETED, cleanStep.reason, verdict.reason, dur)
                         executedDin.add(
                             DinStepRecord(
-                                AutopilotStepType.CLEAN.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED,
+                                AutopilotStepType.CLEAN.title, toolIdClean, toolVerClean, AutopilotStepStatus.COMPLETED,
                                 "Clicks=${stats.clicksRepaired}, DeClip=${stats.deClippedSamples}, DC=${"%.4f".format(stats.dcRemovedLinear)}",
                                 cleanStep.exactParameters, dur, verdict.reason
                             )
@@ -307,13 +309,13 @@ object AutopilotOrchestrator {
                         AudioEnhancer.enhanceWav(currentCheckpointWav, outEnh, eParams, currentAnalysis.rmsDbfs) { controlState() == PauseControlState.CANCELED }
                         val afterEnh = AudioAnalyzer.analyzeWav(outEnh, outEnh, MediaDecoder.probe(outEnh), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                         val verdict = QualityGuardian.evaluateStep(AutopilotStepType.ENHANCE, currentAnalysis, afterEnh)
-                        val tool = AudioToolRegistry.getTool("uao_enhancer", availability)!!
+                        val (enhId, enhVer) = toolIdAndVersion("uao_enhancer", availability)
                         val dur = System.currentTimeMillis() - t0
                         if (verdict.triggerRollback) {
                             outEnh.delete()
                             warnings.add("Enhance rollback: ${verdict.reason}")
                             markStep(AutopilotStepType.ENHANCE, AutopilotStepStatus.ROLLED_BACK, verdict.reason, "Kept checkpoint before Enhance", dur)
-                            executedDin.add(DinStepRecord(AutopilotStepType.ENHANCE.title, tool.id, tool.version, AutopilotStepStatus.ROLLED_BACK, verdict.reason, enhStep.exactParameters, dur, verdict.metricsDeltaSummary))
+                            executedDin.add(DinStepRecord(AutopilotStepType.ENHANCE.title, enhId, enhVer, AutopilotStepStatus.ROLLED_BACK, verdict.reason, enhStep.exactParameters, dur, verdict.metricsDeltaSummary))
                         } else {
                             currentCheckpointWav = outEnh
                             currentAnalysis = afterEnh
@@ -321,7 +323,7 @@ object AutopilotOrchestrator {
                             completedStepNames.add(AutopilotStepType.ENHANCE.name)
                             validations.add("Enhance Guardian: ${verdict.metricsDeltaSummary}")
                             markStep(AutopilotStepType.ENHANCE, AutopilotStepStatus.COMPLETED, enhStep.reason, verdict.reason, dur)
-                            executedDin.add(DinStepRecord(AutopilotStepType.ENHANCE.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, enhStep.reason, enhStep.exactParameters, dur, verdict.reason))
+                            executedDin.add(DinStepRecord(AutopilotStepType.ENHANCE.title, enhId, enhVer, AutopilotStepStatus.COMPLETED, enhStep.reason, enhStep.exactParameters, dur, verdict.reason))
                             saveCheckpointSnapshot("RUNNING")
                         }
                     }
@@ -366,7 +368,7 @@ object AutopilotOrchestrator {
                         val afterMaster = AudioAnalyzer.analyzeWav(outMaster, outMaster, MediaDecoder.probe(outMaster), -48.0, 350, false, chunk) { controlState() == PauseControlState.CANCELED }
                         val verdict = QualityGuardian.evaluateStep(AutopilotStepType.MASTER, currentAnalysis, afterMaster, masterParams = mParams)
                         val toolId = if (mParams.useMfthReferenceChain) "mfth_reference_chain" else "uao_master_v9"
-                        val tool = AudioToolRegistry.getTool(toolId, availability)!!
+                        val (mastId, mastVer) = toolIdAndVersion(toolId, availability)
                         val dur = System.currentTimeMillis() - t0
                         if (verdict.triggerRollback) {
                             warnings.add("Master rollback: ${verdict.reason}")
@@ -385,16 +387,17 @@ object AutopilotOrchestrator {
                                     validations.add("Master fallback verified: ${fbVerdict.metricsDeltaSummary}")
                                     markStep(AutopilotStepType.MASTER, AutopilotStepStatus.COMPLETED, "MFTH gentle fallback applied after rollback", fbVerdict.reason, System.currentTimeMillis() - t0)
                                     executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, "mfth_reference_chain", "1.0", AutopilotStepStatus.COMPLETED, "Fallback after Guardian rollback", masterStep.exactParameters, System.currentTimeMillis() - t0, fbVerdict.reason))
+                                    saveCheckpointSnapshot("RUNNING")
                                 } else {
                                     outMaster.delete()
                                     fbOut.delete()
                                     markStep(AutopilotStepType.MASTER, AutopilotStepStatus.ROLLED_BACK, verdict.reason, null, dur)
-                                    executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, tool.id, tool.version, AutopilotStepStatus.ROLLED_BACK, verdict.reason, masterStep.exactParameters, dur, verdict.metricsDeltaSummary))
+                                    executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, mastId, mastVer, AutopilotStepStatus.ROLLED_BACK, verdict.reason, masterStep.exactParameters, dur, verdict.metricsDeltaSummary))
                                 }
                             } else {
                                 outMaster.delete()
                                 markStep(AutopilotStepType.MASTER, AutopilotStepStatus.ROLLED_BACK, verdict.reason, null, dur)
-                                executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, tool.id, tool.version, AutopilotStepStatus.ROLLED_BACK, verdict.reason, masterStep.exactParameters, dur, verdict.metricsDeltaSummary))
+                                executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, mastId, mastVer, AutopilotStepStatus.ROLLED_BACK, verdict.reason, masterStep.exactParameters, dur, verdict.metricsDeltaSummary))
                             }
                         } else {
                             currentCheckpointWav = outMaster
@@ -403,7 +406,7 @@ object AutopilotOrchestrator {
                             completedStepNames.add(AutopilotStepType.MASTER.name)
                             validations.add("Master Guardian: ${verdict.metricsDeltaSummary}")
                             markStep(AutopilotStepType.MASTER, AutopilotStepStatus.COMPLETED, masterStep.reason, verdict.reason, dur)
-                            executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, masterStep.reason, masterStep.exactParameters, dur, verdict.reason))
+                            executedDin.add(DinStepRecord(AutopilotStepType.MASTER.title, mastId, mastVer, AutopilotStepStatus.COMPLETED, masterStep.reason, masterStep.exactParameters, dur, verdict.reason))
                             saveCheckpointSnapshot("RUNNING")
                         }
                     }
@@ -426,7 +429,7 @@ object AutopilotOrchestrator {
                             outWm, prefs.watermarkPayload, { controlState() == PauseControlState.CANCELED }
                         )
                         val dur = System.currentTimeMillis() - t0
-                        val tool = AudioToolRegistry.getTool("uao_watermarker_bpsk", availability)!!
+                        val (wmId, wmVer) = toolIdAndVersion("uao_watermarker_bpsk", availability)
                         if (wmDetect.detected) {
                             currentCheckpointWav = outWm
                             dspModifiedAudio = true
@@ -439,7 +442,7 @@ object AutopilotOrchestrator {
                             )
                             validations.add("Watermark verified (${(wmDetect.confidence * 100).toInt()}% match)")
                             markStep(AutopilotStepType.WATERMARK, AutopilotStepStatus.COMPLETED, wmReport.layerNote, "Verified", dur)
-                            executedDin.add(DinStepRecord(AutopilotStepType.WATERMARK.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, wmReport.layerNote, wmStep.exactParameters, dur, "DETECTED"))
+                            executedDin.add(DinStepRecord(AutopilotStepType.WATERMARK.title, wmId, wmVer, AutopilotStepStatus.COMPLETED, wmReport.layerNote, wmStep.exactParameters, dur, "DETECTED"))
                         } else {
                             outWm.delete()
                             wmReport = DinWatermarkReport(
@@ -451,7 +454,7 @@ object AutopilotOrchestrator {
                             )
                             warnings.add(wmReport.layerNote)
                             markStep(AutopilotStepType.WATERMARK, AutopilotStepStatus.NEEDS_VALIDATION, wmReport.layerNote, "Not verified", dur)
-                            executedDin.add(DinStepRecord(AutopilotStepType.WATERMARK.title, tool.id, tool.version, AutopilotStepStatus.NEEDS_VALIDATION, wmReport.layerNote, wmStep.exactParameters, dur, "NOT_VERIFIED"))
+                            executedDin.add(DinStepRecord(AutopilotStepType.WATERMARK.title, wmId, wmVer, AutopilotStepStatus.NEEDS_VALIDATION, wmReport.layerNote, wmStep.exactParameters, dur, "NOT_VERIFIED"))
                         }
                     }
                 }
@@ -482,20 +485,20 @@ object AutopilotOrchestrator {
                         } else {
                             val qa = AudioQualityVerifier.verifyExportPostDecode(src, shaBefore, tempOut, tempVerifyDec)
                             exportReport = qa
-                            val tool = AudioToolRegistry.getTool("uao_converter_wav_aac", availability)!!
+                            val (expId, expVer) = toolIdAndVersion("uao_converter_wav_aac", availability)
                             val dur = System.currentTimeMillis() - t0
                             if (!qa.passed) {
                                 AudioQualityVerifier.quarantineOrDeleteFailedExport(tempOut)
                                 errors.add("Export Post-Decode QA FAILED (unvalidated output blocked): ${qa.errors.joinToString("; ")}")
                                 markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.FAILED, "Blocked by Export QA", qa.formatSummary(), dur)
-                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, tool.id, tool.version, AutopilotStepStatus.FAILED, "Post-decode QA rejected unvalidated export", expStep.exactParameters, dur, qa.formatSummary()))
+                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, expId, expVer, AutopilotStepStatus.FAILED, "Post-decode QA rejected unvalidated export", expStep.exactParameters, dur, qa.formatSummary()))
                             } else {
                                 PathSecurity.atomicCommit(tempOut, finalOut, storage.dataRoot)
                                 finalExportTrack = repository.registerOutputFile(finalOut, track.id)
                                 validations.add("Export Post-Decode QA: ${qa.formatSummary()}")
                                 if (qa.warnings.isNotEmpty()) warnings.addAll(qa.warnings)
                                 markStep(AutopilotStepType.EXPORT, AutopilotStepStatus.COMPLETED, msg, qa.formatSummary(), dur)
-                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, msg, expStep.exactParameters, dur, qa.formatSummary()))
+                                executedDin.add(DinStepRecord(AutopilotStepType.EXPORT.title, expId, expVer, AutopilotStepStatus.COMPLETED, msg, expStep.exactParameters, dur, qa.formatSummary()))
                             }
                         }
                     }
@@ -521,10 +524,10 @@ object AutopilotOrchestrator {
                         sha256Digest = shaBefore,
                         duplicateFiles = dupes
                     )
-                    val tool = AudioToolRegistry.getTool("uao_fingerprinter_fft", availability)!!
+                    val (fpId, fpVer) = toolIdAndVersion("uao_fingerprinter_fft", availability)
                     val dur = System.currentTimeMillis() - t0
                     markStep(AutopilotStepType.FINGERPRINT, AutopilotStepStatus.COMPLETED, "Acoustic Print ${fp.compactCode} (${fp.peakCount} peaks)", null, dur)
-                    executedDin.add(DinStepRecord(AutopilotStepType.FINGERPRINT.title, tool.id, tool.version, AutopilotStepStatus.COMPLETED, "Acoustic ${fp.compactCode}, SHA-256 dupes=${dupes.size}", emptyMap(), dur, fp.compactCode))
+                    executedDin.add(DinStepRecord(AutopilotStepType.FINGERPRINT.title, fpId, fpVer, AutopilotStepStatus.COMPLETED, "Acoustic ${fp.compactCode}, SHA-256 dupes=${dupes.size}", emptyMap(), dur, fp.compactCode))
                 }
             }
 
@@ -594,7 +597,7 @@ object AutopilotOrchestrator {
                 else -> "COMPLETED"
             }
 
-            if (finalStatus == "COMPLETED" || finalStatus == "COMPLETED_NO_OP" || finalStatus == "CANCELED" || finalStatus == "FAILED") {
+            if (finalStatus != "PAUSED") {
                 AutopilotJobStore.clearCheckpoint(storage.tempDir)
             }
 
@@ -826,5 +829,10 @@ object AutopilotOrchestrator {
             trackNumber = wavMeta["trackNumber"] ?: "",
             comment = wavMeta["comment"] ?: ""
         )
+    }
+
+    private fun toolIdAndVersion(id: String, availability: EngineAvailability): Pair<String, String> {
+        val tool = AudioToolRegistry.getTool(id, availability)
+        return if (tool != null) tool.id to tool.version else id to "native"
     }
 }

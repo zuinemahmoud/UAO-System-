@@ -11,4 +11,7 @@
     <exclude domain="file" path="UAO-DATA/MUSIC/" />
     <exclude domain="file" path="UAO-DATA/OUTPUT/" />
     <exclude domain="file" path="UAO-DATA/REFERENCES/" />
+    <exclude domain="file" path="UAO-DATA/MODELS/" />
+    <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+    <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
 </full-backup-content>

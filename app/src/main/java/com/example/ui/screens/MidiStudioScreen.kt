@@ -22,20 +22,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiUiState
 import com.example.core.ai.BasicPitchEngine
 import com.example.core.ai.ModelCatalog
 import com.example.core.ai.ModelOrchestrator
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.SoftSynth
 import com.example.core.audio.WavCodec
+import com.example.core.autopilot.ContextualAutoEngine
+import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.midi.*
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.ModuleInterconnectStrip
 import com.example.ui.components.StudioTopHeader
+import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.isExpertExperience
 import kotlinx.coroutines.Dispatchers
@@ -47,16 +59,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun MidiStudioScreen(
     track: AudioTrackItem?,
+    audioAnalysis: AnalysisResult? = null,
+    aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
-    onMessage: (String) -> Unit
+    onAskAi: (String) -> Unit = {},
+    onClearAi: () -> Unit = {},
+    onMessage: (String) -> Unit,
+    onOpenNextModule: (ModuleType) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isExpert = isExpertExperience()
+    var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
 
     var bpm by remember { mutableIntStateOf(120) }
     var rootPitchClass by remember { mutableIntStateOf(0) } // 0 = C
@@ -117,6 +135,7 @@ fun MidiStudioScreen(
                 importedSummary = summary
                 onMessage("MIDI parsed: ${summary.noteCount} notes · ${summary.estimatedBpm} BPM")
             } catch (e: Exception) {
+                UaoErrorLogStore.log(context, "MIDI_STUDIO", "MIDI import error: ${e.message ?: "Invalid file"}", e)
                 onMessage("MIDI import error: ${e.message ?: "Invalid file"}")
             }
         }
@@ -128,12 +147,44 @@ fun MidiStudioScreen(
             subtitle = "OFFLINE GENERATOR · SOFTSYNTH · BASIC PITCH & SMF .MID",
             onBack = onBack
         )
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+
+            item {
+                ContextualAutoModuleCard(
+                    moduleTitle = "MIDI Studio",
+                    suggestion = autoSuggestion,
+                    onRunAuto = {
+                        val s = ContextualAutoEngine.suggestForMidi(track, analysis, audioAnalysis)
+                        autoSuggestion = s
+                        s.midiSuggestedBpm?.let { bpm = it }
+                        s.midiSuggestedRoot?.let { rootPitchClass = it }
+                        s.midiSuggestedScale?.let { selectedScale = it }
+                        s.midiSuggestedRole?.let { selectedRole = it }
+                        genSeed += 13L
+                        pattern = MidiGenerator.generate(
+                            MidiGenParams(
+                                role = selectedRole,
+                                rootPitchClass = rootPitchClass,
+                                scale = selectedScale,
+                                bpm = bpm,
+                                bars = bars,
+                                seed = genSeed
+                            )
+                        )
+                        statusBanner = s.title
+                        onMessage(s.title)
+                    }
+                )
+            }
 
             // Offline Generator Card
             item {
@@ -146,7 +197,8 @@ fun MidiStudioScreen(
                         Text(
                             "${stringResource(R.string.midi_generator_title)} · $bpm BPM · ${MidiEngine.NOTE_NAMES[rootPitchClass]} ${selectedScale.label} · $bars bar(s)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
                         )
                         Slider(
                             value = bpm.toFloat(),
@@ -157,11 +209,22 @@ fun MidiStudioScreen(
                             valueRange = 60f..180f
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(MidiEngine.NOTE_NAMES.indices.toList()) { pc ->
+                                FilterChip(
+                                    selected = rootPitchClass == pc,
+                                    onClick = { rootPitchClass = pc },
+                                    label = { Text(MidiEngine.NOTE_NAMES[pc]) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(MidiGenRole.entries) { role ->
                                 FilterChip(
                                     selected = selectedRole == role,
                                     onClick = { selectedRole = role },
-                                    label = { Text(role.label) }
+                                    label = { Text(role.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                         }
@@ -171,7 +234,8 @@ fun MidiStudioScreen(
                                     FilterChip(
                                         selected = selectedScale == sc,
                                         onClick = { selectedScale = sc },
-                                        label = { Text(sc.label) }
+                                        label = { Text(sc.label) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
                             }
@@ -192,7 +256,7 @@ fun MidiStudioScreen(
                                     )
                                     statusBanner = "Generated ${pattern.notes.size} notes (${selectedRole.label})"
                                 },
-                                modifier = Modifier.weight(1f).testTag("midi_generate_button")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_generate_button")
                             ) { Text(stringResource(R.string.midi_generate_button), maxLines = 1) }
                             if (isExpert) {
                                 OutlinedButton(
@@ -208,16 +272,16 @@ fun MidiStudioScreen(
                                         statusBanner = "Applied variation (${pattern.notes.size} notes)"
                                     },
                                     enabled = pattern.notes.isNotEmpty(),
-                                    modifier = Modifier.weight(1f).testTag("midi_variation_button")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_variation_button")
                                 ) { Text(stringResource(R.string.midi_variation_button), maxLines = 1) }
                                 OutlinedButton(
                                     onClick = { bars = if (bars == 1) 2 else 1 },
-                                    modifier = Modifier.widthIn(min = 68.dp)
+                                    modifier = Modifier.widthIn(min = 68.dp).heightIn(min = 48.dp)
                                 ) { Text("${bars}B", maxLines = 1) }
                             }
                             OutlinedButton(
                                 onClick = { pattern = pattern.copy(notes = emptyList()) },
-                                modifier = Modifier.widthIn(min = 72.dp)
+                                modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp)
                             ) { Text("Clear", maxLines = 1) }
                         }
                         if (!isExpert) {
@@ -246,14 +310,18 @@ fun MidiStudioScreen(
                                 stringResource(R.string.midi_synth_title)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(SoftSynth.BUILT_IN_PRESETS, key = { it.id }) { preset ->
                                 FilterChip(
                                     selected = selectedPreset.id == preset.id,
                                     onClick = { selectedPreset = preset },
-                                    label = { Text(preset.name) }
+                                    label = { Text(preset.name) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .semantics { stateDescription = if (selectedPreset.id == preset.id) "Preset sélectionné" else "Inactif" }
                                 )
                             }
                         }
@@ -295,6 +363,7 @@ fun MidiStudioScreen(
                                             for (step in 0 until visibleSteps) {
                                                 val active = pattern.notes.any { it.pitch == pitch && it.startStep == step }
                                                 val isBeat = step % 4 == 0
+                                                val cellNote = MidiEngine.noteName(pitch)
                                                 Box(
                                                     modifier = Modifier
                                                         .size(30.dp)
@@ -306,6 +375,10 @@ fun MidiStudioScreen(
                                                                 else -> MaterialTheme.colorScheme.surfaceVariant
                                                             }
                                                         )
+                                                        .semantics {
+                                                            contentDescription = "Note $cellNote, pas ${step + 1}"
+                                                            stateDescription = if (active) "Active" else "Vide"
+                                                        }
                                                         .clickable {
                                                             val nextNotes = if (active) {
                                                                 pattern.notes.filterNot { it.pitch == pitch && it.startStep == step }
@@ -353,6 +426,7 @@ fun MidiStudioScreen(
                                         onPlayOutput(wavFile.absolutePath, wavFile.name)
                                         onMessage("SoftSynth (${selectedPreset.name}) → ${wavFile.name}")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "MIDI_STUDIO", "SoftSynth WAV render error: ${e.message ?: "Failed"}", e)
                                         onMessage("Synth error: ${e.message ?: "Failed"}")
                                     } finally {
                                         busy = false
@@ -360,7 +434,7 @@ fun MidiStudioScreen(
                                 }
                             },
                             enabled = pattern.notes.isNotEmpty() && !busy,
-                            modifier = Modifier.weight(1f).testTag("midi_preview_wav_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_preview_wav_button")
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -384,12 +458,13 @@ fun MidiStudioScreen(
                                         lastMidFile = midFile
                                         onMessage("Saved real SMF MIDI → ${midFile.name}")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "MIDI_STUDIO", "SMF MIDI export error: ${e.message ?: "Failed"}", e)
                                         onMessage("MIDI export error: ${e.message ?: "Failed"}")
                                     }
                                 }
                             },
                             enabled = pattern.notes.isNotEmpty(),
-                            modifier = Modifier.weight(1f).testTag("midi_export_mid_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_export_mid_button")
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -427,6 +502,7 @@ fun MidiStudioScreen(
                                         }
                                         onMessage("Key: ${res.estimatedKey} ${res.mode} (${(res.confidence * 100).toInt()}%) · ${res.suggestedNotes.size} notes")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "MIDI_STUDIO", "Audio-to-MIDI error: ${e.message ?: "Failed"}", e)
                                         onMessage("Audio-to-MIDI error: ${e.message ?: "Failed"}")
                                     } finally {
                                         busy = false
@@ -434,7 +510,7 @@ fun MidiStudioScreen(
                                 }
                             },
                             enabled = track != null && !busy,
-                            modifier = Modifier.weight(1f).testTag("midi_transcribe_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_transcribe_button")
                         ) { Text("Audio → Key", maxLines = 1) }
 
                         OutlinedButton(
@@ -475,6 +551,7 @@ fun MidiStudioScreen(
                                         statusBanner = "Basic Pitch (${tx.backendUsed}): ${tx.noteCount} notes across ${tx.windowsProcessed} windows"
                                         onMessage(statusBanner ?: "Done")
                                     } catch (e: Exception) {
+                                        UaoErrorLogStore.log(context, "MIDI_STUDIO", "Basic Pitch error: ${e.message ?: "Failed"}", e)
                                         onMessage("Basic Pitch error: ${e.message ?: "Failed"}")
                                     } finally {
                                         busy = false
@@ -482,18 +559,21 @@ fun MidiStudioScreen(
                                 }
                             },
                             enabled = track != null && !busy,
-                            modifier = Modifier.weight(1f).testTag("midi_basic_pitch_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("midi_basic_pitch_button")
                         ) { Text(stringResource(R.string.midi_basic_pitch_button), maxLines = 1) }
 
                         OutlinedButton(
                             onClick = { midiImporter.launch(arrayOf("audio/midi", "audio/x-midi", "*/*")) },
-                            modifier = Modifier.weight(0.9f)
+                            modifier = Modifier.weight(0.9f).heightIn(min = 48.dp)
                         ) { Text("Inspect", maxLines = 1) }
                     }
                     if (busy) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             LinearProgressIndicator(modifier = Modifier.weight(1f))
-                            TextButton(onClick = { cancelFlag.set(true) }) { Text(stringResource(R.string.action_cancel)) }
+                            TextButton(
+                                onClick = { cancelFlag.set(true) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text(stringResource(R.string.action_cancel)) }
                         }
                     }
                     statusBanner?.let {
@@ -540,10 +620,38 @@ fun MidiStudioScreen(
             }
             lastPreviewWav?.let { f ->
                 item {
-                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { onPlayOutput(f.absolutePath, f.name) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Replay SoftSynth WAV")
                     }
                 }
+            }
+            item {
+                UaoAiAssistantCard(
+                    module = ModuleType.MIDI_STUDIO,
+                    aiState = aiState,
+                    quickPrompts = listOf(
+                        "Proposer progression d'accords adaptée",
+                        "Quel synthé SoftSynth choisir ?",
+                        "Quantification & Basic Pitch LiteRT",
+                        "Tonalité idéale selon l'analyse audio"
+                    ),
+                    onAsk = onAskAi,
+                    onClear = onClearAi
+                )
+            }
+            item {
+                ModuleInterconnectStrip(
+                    targets = listOf(
+                        ModuleType.AUDIO_EDITOR to "Audio Editor",
+                        ModuleType.SAMPLE_STUDIO to "Sample Studio",
+                        ModuleType.MASTER to "Master V9",
+                        ModuleType.AI_CREATIVE to "Centre IA",
+                        ModuleType.PROJECT_MANAGER to "Projets",
+                        ModuleType.EXPORT to "Export"
+                    ),
+                    onOpenModule = onOpenNextModule
+                )
+            }
             }
         }
     }

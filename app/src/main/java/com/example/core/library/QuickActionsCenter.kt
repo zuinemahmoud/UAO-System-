@@ -3,10 +3,12 @@ package com.example.core.library
 import android.content.Context
 import androidx.core.content.edit
 import com.example.core.intelligence.AudioIntelligenceReport
+import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.ModuleType
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 data class QuickActionSpec(
     val id: String,
@@ -48,6 +50,15 @@ data class ManagedQuickAction(
     val hardwareCompatible: Boolean
 )
 
+data class QuickWorkflowChain(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val category: String,
+    val steps: List<ModuleType>,
+    val runsAutoHq: Boolean = false
+)
+
 /**
  * V9 Quick Actions Center Registry & Contextual AI Recommender.
  * Every action maps strictly to an existing real UAO module/engine — zero decorative placeholders.
@@ -64,15 +75,23 @@ object QuickActionsCenter {
     private val defaultLibraryOrder = listOf(
         "analyze", "fingerprint", "metadata", "cover_editor",
         "compare", "convert", "duplicate_scan", "track_identify",
-        "generate_report", "mastering", "clean_restore", "batch_queue",
-        "watermark", "chromaprint", "midi_extract", "vocal_stems", "ai_assistant"
+        "generate_report", "mastering", "clean_restore", "enhance_clarity",
+        "batch_queue", "presets_vault", "watermark", "chromaprint",
+        "midi_extract", "vocal_stems", "audio_editor", "sample_studio",
+        "fx_rack", "live_console", "visualizer_studio", "project_manager",
+        "soundcloud_prep", "ai_assistant", "model_manager", "help_wiki_about",
+        "quick_actions_hub"
     )
 
     private val defaultStudioOrder = listOf(
-        "analyze", "clean_restore", "mastering", "compare",
-        "convert", "batch_queue", "vocal_stems", "midi_extract",
-        "ai_assistant", "fingerprint", "chromaprint", "watermark",
-        "metadata", "cover_editor", "generate_report", "track_identify", "duplicate_scan"
+        "analyze", "clean_restore", "mastering", "enhance_clarity",
+        "compare", "audio_editor", "vocal_stems", "fx_rack",
+        "sample_studio", "midi_extract", "live_console", "convert",
+        "batch_queue", "presets_vault", "project_manager", "ai_assistant",
+        "model_manager", "cover_editor", "visualizer_studio", "fingerprint",
+        "chromaprint", "watermark", "metadata", "track_identify",
+        "duplicate_scan", "soundcloud_prep", "generate_report", "help_wiki_about",
+        "quick_actions_hub"
     )
 
     val allActions: List<QuickActionSpec> = listOf(
@@ -81,18 +100,69 @@ object QuickActionsCenter {
         QuickActionSpec("ai_assistant", "Smart Assistant", "AI", ModuleType.AI_CREATIVE, "Text / Metrics", "Offline Smart Intel / Optional LAN", false, false, "Offline Smart Intelligence & optional external AI studio"),
         QuickActionSpec("mastering", "Mastering V9", "DSP", ModuleType.MASTER, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", true, true, "Adaptive LUFS/TP mastering preserving original"),
         QuickActionSpec("clean_restore", "Clean / Restore", "DSP", ModuleType.CLEANING, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", true, true, "DC fix, HPF, de-hum, de-clip, click repair & gate"),
+        QuickActionSpec("enhance_clarity", "Enhance & Clarté", "DSP", ModuleType.ENHANCE, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", false, true, "Warmth, presence, clarity shelf, transient punch & exciter"),
+        QuickActionSpec("fx_rack", "FX Rack Temps Réel", "DSP", ModuleType.FX_RACK, "WAV, FLAC, MP3, M4A, OGG", "Offline DSP", false, false, "Chaîne EQ, compresseur, reverb, delay & modulation temps réel"),
         QuickActionSpec("convert", "Convert / Export", "Export", ModuleType.EXPORT, "WAV/FLAC/MP3/Opus/AAC", "MediaCodec for AAC", true, true, "Verified transcode with bit-depth & TPDF dither"),
+        QuickActionSpec("soundcloud_prep", "SoundCloud Ready", "Export", ModuleType.SOUNDCLOUD, "All supported", "Strict compliance check", false, false, "Contrôle conformité -14 LUFS / -1.0 dBTP & lien officiel"),
         QuickActionSpec("fingerprint", "Fingerprint", "Identity", ModuleType.FINGERPRINT, "All supported", "None (offline)", true, false, "SHA-256 + FFT constellation signature"),
         QuickActionSpec("chromaprint", "Chromaprint FP1", "Identity", ModuleType.FINGERPRINT, "All supported", "None (pure-Kotlin offline)", true, false, "FP1 chroma/Haar fingerprint & duplicate check"),
         QuickActionSpec("watermark", "Watermark", "Identity", ModuleType.WATERMARK, "WAV, FLAC (copy)", "Keystore HMAC secret", false, true, "16.2 kHz BPSK embed/detect & overwrite guard"),
         QuickActionSpec("metadata", "Metadata Editor", "Identity", ModuleType.METADATA, "FLAC, MP3, WAV, OGG, M4A*", "Sidecar for M4A/APE", true, true, "Multi-container tag edit with unknown-tag preservation"),
         QuickActionSpec("cover_editor", "Cover Editor", "Media", ModuleType.COVER_STUDIO, "Images + Audio", "Photo Picker / SAF", false, false, "Layers, procedural patterns, typography & PNG export"),
+        QuickActionSpec("visualizer_studio", "Visualizer Studio", "Media", ModuleType.VISUALIZER_STUDIO, "All supported", "Offline DSP", false, false, "Spectre, phase stéréo, vecteurs & rendu visuel réactif"),
         QuickActionSpec("track_identify", "Track Identification", "Identity", ModuleType.METADATA, "All supported", "Consent + network", false, false, "MusicBrainz WS/2 & AcoustID v2 lookup"),
         QuickActionSpec("duplicate_scan", "Duplicate Detection", "Identity", ModuleType.FINGERPRINT, "Library tracks", "2+ tracks", true, false, "Exact SHA-256 & acoustic similarity scan"),
         QuickActionSpec("generate_report", "Generate Report", "Reports", ModuleType.REPORTS, "All analyzed", "Analysis run", false, false, "JSON, TXT & multi-page PDF dossier"),
         QuickActionSpec("batch_queue", "Batch Processing", "Workflow", ModuleType.BATCH, "All supported", "1+ tracks", true, true, "Sequential adaptive-RAM queue with isolated errors"),
+        QuickActionSpec("presets_vault", "Presets Vault", "Presets", ModuleType.PRESETS, "JSON Presets", "None (offline)", false, false, "Préréglages Clean/Master/Export, diff A/B & import/export"),
+        QuickActionSpec("project_manager", "Gestionnaire Projets", "Workflow", ModuleType.PROJECT_MANAGER, "Studio Projects", "Local DB", false, false, "Sessions, snapshots, notes de mixage & reprise rapide"),
+        QuickActionSpec("quick_actions_hub", "Actions Rapides", "Workflow", ModuleType.QUICK_ACTIONS, "All modules", "None (offline)", false, false, "Hub intelligent favoris, chaînes 1-clic & workflows Léa"),
         QuickActionSpec("midi_extract", "Audio-to-MIDI", "Creative", ModuleType.MIDI_STUDIO, "WAV, FLAC, MP3, M4A", "Bundled Basic Pitch LiteRT", false, true, "Polyphonic transcription & piano roll"),
-        QuickActionSpec("vocal_stems", "Vocal & 4-Stem DSP", "Creative", ModuleType.VOCAL_STUDIO, "WAV, FLAC, MP3, M4A", "Offline DSP", false, true, "HPSS/Mid-Side stem split & vocal chain")
+        QuickActionSpec("vocal_stems", "Vocal & 4-Stem DSP", "Creative", ModuleType.VOCAL_STUDIO, "WAV, FLAC, MP3, M4A", "Offline DSP", false, true, "HPSS/Mid-Side stem split & vocal chain"),
+        QuickActionSpec("audio_editor", "Audio Editor", "Creative", ModuleType.AUDIO_EDITOR, "WAV, FLAC, MP3, M4A", "Non-destructive copy", false, true, "Trim, split, fades, gain & édition waveform précise"),
+        QuickActionSpec("sample_studio", "Sample Studio", "Creative", ModuleType.SAMPLE_STUDIO, "WAV, FLAC, MP3, M4A", "Offline DSP", false, false, "Découpe transients, pitch/stretch & pads de slicing"),
+        QuickActionSpec("live_console", "Console LIVE", "Creative", ModuleType.LIVE_CONSOLE, "WAV, FLAC, MP3, M4A", "Micro optionnel", false, false, "Monitoring temps réel, routage & performance studio"),
+        QuickActionSpec("model_manager", "Modèles IA & LLM", "AI", ModuleType.MODEL_MANAGER, "GGUF / LiteRT", "RAM locale / LAN", false, false, "Inventaire GGUF/BasicPitch, profils RAM & LLM local"),
+        QuickActionSpec("help_wiki_about", "Wiki & À propos", "Core", ModuleType.HELP_ABOUT, "Documentation", "Offline", false, false, "Guides modules, architecture UAO & À propos MFTH Studio")
+    )
+
+    fun quickWorkflowChains(): List<QuickWorkflowChain> = listOf(
+        QuickWorkflowChain(
+            id = "chain_auto_hq",
+            title = "Auto-Norme Internationale HQ",
+            subtitle = "Analyse + Clean + Master -14 LUFS + Export prêt diffusion en 1 clic",
+            category = "Master",
+            steps = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.EXPORT),
+            runsAutoHq = true
+        ),
+        QuickWorkflowChain(
+            id = "chain_clean_master",
+            title = "Restauration + Master + Compare",
+            subtitle = "Corrige les défauts puis lance Master V9 avec écoute A/B égalisée",
+            category = "Studio",
+            steps = listOf(ModuleType.CLEANING, ModuleType.MASTER, ModuleType.COMPARE)
+        ),
+        QuickWorkflowChain(
+            id = "chain_vocal_pro",
+            title = "Chaîne Voix & Mixage",
+            subtitle = "Nettoyage, séparation stems vocaux, FX Rack et clarté finale",
+            category = "Voix",
+            steps = listOf(ModuleType.CLEANING, ModuleType.VOCAL_STUDIO, ModuleType.FX_RACK, ModuleType.ENHANCE)
+        ),
+        QuickWorkflowChain(
+            id = "chain_release_audit",
+            title = "Dossier Release & Protection",
+            subtitle = "Empreinte acoustique, tags complets, tatouage Watermark et rapport PDF",
+            category = "Release",
+            steps = listOf(ModuleType.FINGERPRINT, ModuleType.METADATA, ModuleType.WATERMARK, ModuleType.REPORTS)
+        ),
+        QuickWorkflowChain(
+            id = "chain_creative_beat",
+            title = "Édition & Extraction Créative",
+            subtitle = "Édition waveform, slicing Sample Studio et transcription MIDI",
+            category = "Créatif",
+            steps = listOf(ModuleType.AUDIO_EDITOR, ModuleType.SAMPLE_STUDIO, ModuleType.MIDI_STUDIO)
+        )
     )
 
     fun isCompatible(spec: QuickActionSpec, track: AudioTrackItem?): Boolean {
@@ -111,8 +181,11 @@ object QuickActionsCenter {
                 if (hasAsset) true to "LiteRT prêt (${hw.ramTier.label})"
                 else false to "Modèle LiteRT absent"
             }
-            "vocal_stems", "batch_queue", "mastering" -> true to "${hw.ramTier.label} (${hw.recommendedMode.label})"
+            "vocal_stems", "batch_queue", "mastering", "enhance_clarity", "fx_rack", "model_manager" ->
+                true to "${hw.ramTier.label} (${hw.recommendedMode.label})"
             "ai_assistant" -> true to "Smart Intel hors ligne"
+            "soundcloud_prep" -> true to "Conformité -14 LUFS"
+            "help_wiki_about" -> true to "Docs & MFTH Studio"
             else -> true to "Natif hors ligne"
         }
     }
@@ -250,6 +323,158 @@ object QuickActionsCenter {
         return recs
     }
 
+    fun recommendActionsFromAnalysis(
+        track: AudioTrackItem,
+        analysis: AnalysisResult?,
+        activeModule: ModuleType? = null
+    ): List<AiQuickActionRecommendation> {
+        val matchingAnalysis = analysis?.takeIf {
+            it.filePath == track.filePath ||
+                (track.sha256.isNotBlank() && it.sha256.equals(track.sha256, ignoreCase = true))
+        }
+        val recs = mutableListOf<AiQuickActionRecommendation>()
+
+        fun addUnique(rec: AiQuickActionRecommendation) {
+            if (recs.none { it.actionId == rec.actionId }) recs.add(rec)
+        }
+
+        if (matchingAnalysis == null) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "analyze",
+                    title = "Analyser (BS.1770)",
+                    reason = "Aucune mesure LUFS/True Peak pour ${track.displayName}. Lancez l'audit avant traitement.",
+                    requiresConfirmation = false
+                )
+            )
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "fingerprint",
+                    title = "Empreinte & Doublons",
+                    reason = "Protégez la piste avec une signature SHA-256 + Chromaprint FP1 hors ligne.",
+                    requiresConfirmation = false
+                )
+            )
+        } else {
+            if (matchingAnalysis.clippingSamples > 0L || kotlin.math.abs(matchingAnalysis.dcOffsetLinear) > 0.008) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "clean_restore",
+                        title = "Cleaning De-Clip",
+                        reason = "Clipping (${matchingAnalysis.clippingSamples} éch.) ou DC offset détecté : restaurez avant mastering.",
+                        requiresConfirmation = true
+                    )
+                )
+            }
+            if (matchingAnalysis.truePeakDbtp > -0.9 ||
+                matchingAnalysis.lufsIntegrated < -19.0 ||
+                matchingAnalysis.lufsIntegrated > -9.0
+            ) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "mastering",
+                        title = "Master -14 LUFS",
+                        reason = "Actuel ${"%.1f".format(Locale.US, matchingAnalysis.lufsIntegrated)} LUFS · TP ${"%.1f".format(Locale.US, matchingAnalysis.truePeakDbtp)} dBTP : équilibrez le rendu.",
+                        requiresConfirmation = true
+                    )
+                )
+            }
+            if (matchingAnalysis.clippingSamples == 0L &&
+                matchingAnalysis.truePeakDbtp <= -0.9 &&
+                matchingAnalysis.lufsIntegrated in -19.0..-9.0
+            ) {
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "convert",
+                        title = "Exporter Master",
+                        reason = "Signal sain (${"%.1f".format(Locale.US, matchingAnalysis.lufsIntegrated)} LUFS, 0 clipping) : prêt pour FLAC / WAV / AAC.",
+                        requiresConfirmation = true
+                    )
+                )
+                addUnique(
+                    AiQuickActionRecommendation(
+                        actionId = "compare",
+                        title = "Comparer A/B",
+                        reason = "Validez l'écoute à volume égalisé avant export final.",
+                        requiresConfirmation = false
+                    )
+                )
+            }
+        }
+
+        if (track.artist.isBlank() || track.album.isBlank()) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "metadata",
+                    title = "Compléter Tags",
+                    reason = if (track.artist.isBlank()) {
+                        "Artiste manquant : complétez les métadonnées sans ré-encoder."
+                    } else {
+                        "Album manquant : enrichissez les tags ID3/Vorbis hors ligne."
+                    },
+                    requiresConfirmation = false
+                )
+            )
+        }
+
+        when (activeModule) {
+            ModuleType.VOCAL_STUDIO -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "clean_restore",
+                    title = "Nettoyer Voix",
+                    reason = "Coupe-bas et de-click transparents avant traitement vocal.",
+                    requiresConfirmation = true
+                )
+            )
+            ModuleType.MASTER -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "compare",
+                    title = "Comparer A/B",
+                    reason = "Évaluez le master à loudness compensée.",
+                    requiresConfirmation = false
+                )
+            )
+            ModuleType.AUDIO_EDITOR, ModuleType.SAMPLE_STUDIO -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "vocal_stems",
+                    title = "Stems & Voix",
+                    reason = "Séparation HPSS/Mid-Side hors ligne pour isoler voix ou instrumentale.",
+                    requiresConfirmation = true
+                )
+            )
+            ModuleType.ENHANCE, ModuleType.FX_RACK -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "mastering",
+                    title = "Finaliser Master V9",
+                    reason = "Stabilisez loudness et crêtes True Peak après traitement tonal.",
+                    requiresConfirmation = true
+                )
+            )
+            ModuleType.SOUNDCLOUD -> addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "cover_editor",
+                    title = "Pochette Release",
+                    reason = "Préparez une pochette 3000 px pour accompagner la piste.",
+                    requiresConfirmation = false
+                )
+            )
+            else -> {}
+        }
+
+        if (recs.size < 3) {
+            addUnique(
+                AiQuickActionRecommendation(
+                    actionId = "generate_report",
+                    title = "Rapport Audit",
+                    reason = "Générez un dossier JSON/TXT/PDF vérifiable pour ${track.displayName}.",
+                    requiresConfirmation = false
+                )
+            )
+        }
+
+        return recs.take(4)
+    }
+
     fun loadFavoriteIds(context: Context): Set<String> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FAVORITES, null)
             ?: return setOf("analyze", "mastering", "fingerprint", "metadata")
@@ -296,6 +521,12 @@ object QuickActionsCenter {
             }
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    fun clearHistory(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            remove(KEY_HISTORY)
         }
     }
 }

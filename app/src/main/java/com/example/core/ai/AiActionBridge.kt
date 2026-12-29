@@ -116,6 +116,189 @@ object AiActionBridge {
             )
         }
 
+        val subBand = analysis.spectrumBandsDb.getOrNull(0) ?: -40.0
+        val lowBand = analysis.spectrumBandsDb.getOrNull(1) ?: -35.0
+        val hissBand = analysis.spectrumBandsDb.getOrNull(9) ?: -45.0
+        val wantsVoice = "voix" in q || "voice" in q || "podcast" in q
+        val wantsVinyl = "vinyle" in q || "vinyl" in q || "clic" in q || "click" in q || "pop" in q
+        val wantsHum = "hum" in q || "50hz" in q || "50 hz" in q || "60hz" in q || "60 hz" in q || "ronflement" in q || "buzz" in q
+        val wantsNoise = "bruit" in q || "noise" in q || "souffle" in q || "hiss" in q || wantsVoice
+
+        if (subBand > -22.0 || wantsVoice || "rumble" in q || "boum" in q) {
+            val hpfTarget = if (wantsVoice) 80f else 42f
+            actions += AiRecommendedAction(
+                id = "act_sub_rumble",
+                problemIdentified = if (subBand > -22.0) "Énergie infra-grave élevée (${"%.1f".format(subBand)} dB)" else "Filtrage infra-grave conseillé",
+                explanation = "Les fréquences sub-soniques consomment du headroom sans enrichir la clarté.",
+                recommendedCorrection = "Activer le filtre passe-haut Butterworth à ${hpfTarget.toInt()} Hz.",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter(
+                        key = "highPassEnabled",
+                        label = "Activer HPF",
+                        unit = "",
+                        value = 1f,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        isBoolean = true,
+                        boolValue = true
+                    ),
+                    AiActionParameter(
+                        key = "cleanHighPassHz",
+                        label = "Coupure HPF",
+                        unit = "Hz",
+                        value = hpfTarget,
+                        minValue = 20f,
+                        maxValue = 120f
+                    )
+                ),
+                expectedResult = "Grave plus propre et headroom libéré avant compression/limiteur.",
+                confidence = if (subBand > -22.0) 0.87f else 0.78f,
+                sourceLabel = providerLabel
+            )
+        }
+
+        if (wantsHum || (subBand > -16.0 && lowBand > -16.0)) {
+            val humFreq = if ("60" in q) 60f else 50f
+            actions += AiRecommendedAction(
+                id = "act_dehum",
+                problemIdentified = if (wantsHum) "Ronflement secteur demandé (${humFreq.toInt()} Hz)" else "Résonance grave basse suspectée",
+                explanation = "Un notch sur ${humFreq.toInt()} Hz et sa 2e harmonique réduit le bourdonnement secteur.",
+                recommendedCorrection = "Activer le filtre De-Hum à ${humFreq.toInt()} Hz.",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter(
+                        key = "deHumEnabled",
+                        label = "Activer De-Hum",
+                        unit = "",
+                        value = 1f,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        isBoolean = true,
+                        boolValue = true
+                    ),
+                    AiActionParameter(
+                        key = "deHumHz",
+                        label = "Fréquence secteur",
+                        unit = "Hz",
+                        value = humFreq,
+                        minValue = 50f,
+                        maxValue = 60f
+                    )
+                ),
+                expectedResult = "Atténuation ciblée du buzz 50/60 Hz sans creuser le mix.",
+                confidence = if (wantsHum) 0.89f else 0.72f,
+                sourceLabel = providerLabel
+            )
+        }
+
+        if (analysis.clippingEvents >= 2 || wantsVinyl) {
+            val sens = if (wantsVinyl || analysis.clippingEvents >= 5) 0.78f else 0.65f
+            actions += AiRecommendedAction(
+                id = "act_click_repair",
+                problemIdentified = if (analysis.clippingEvents >= 2) "${analysis.clippingEvents} transitoires / clics détectés" else "Réparation préventive clics & pops",
+                explanation = "L'interpolation d'impulsions supprime les micro-clics secs tout en préservant les attaques.",
+                recommendedCorrection = "Activer Impulse Click Repair (sensibilité ${(sens * 100).toInt()}%).",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter(
+                        key = "clickRepairEnabled",
+                        label = "Activer Click Repair",
+                        unit = "",
+                        value = 1f,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        isBoolean = true,
+                        boolValue = true
+                    ),
+                    AiActionParameter(
+                        key = "clickSensitivity",
+                        label = "Sensibilité",
+                        unit = "",
+                        value = sens,
+                        minValue = 0.2f,
+                        maxValue = 0.95f
+                    )
+                ),
+                expectedResult = "Disparition des crépitements et micro-clics numériques.",
+                confidence = if (analysis.clippingEvents >= 2) 0.86f else 0.79f,
+                sourceLabel = providerLabel
+            )
+        }
+
+        if (wantsNoise || (hissBand > -26.0 && analysis.crestFactorDb > 10.0)) {
+            val gateDb = if (wantsVoice) -46f else -54f
+            actions += AiRecommendedAction(
+                id = "act_noise_gate",
+                problemIdentified = if (wantsNoise) "Réduction du bruit de fond / souffle" else "Niveau aigu résiduel élevé (${"%.1f".format(hissBand)} dB)",
+                explanation = "Un noise gate doux réduit le souffle dans les pauses sans couper les fins de phrases.",
+                recommendedCorrection = "Activer Soft Noise Gate (seuil ${gateDb.toInt()} dB).",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter(
+                        key = "noiseGateEnabled",
+                        label = "Activer Noise Gate",
+                        unit = "",
+                        value = 1f,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        isBoolean = true,
+                        boolValue = true
+                    ),
+                    AiActionParameter(
+                        key = "noiseGateThresholdDb",
+                        label = "Seuil Gate",
+                        unit = "dB",
+                        value = gateDb,
+                        minValue = -70f,
+                        maxValue = -28f
+                    )
+                ),
+                expectedResult = "Pauses plus silencieuses et meilleure intelligibilité vocale.",
+                confidence = if (wantsVoice) 0.85f else 0.74f,
+                sourceLabel = providerLabel
+            )
+        }
+
+        if (analysis.silenceRegions.isNotEmpty()) {
+            val totalSilenceMs = analysis.silenceRegions.sumOf { it.durationMs }
+            actions += AiRecommendedAction(
+                id = "act_trim_silence",
+                problemIdentified = "${analysis.silenceRegions.size} silence(s) détecté(s) (${totalSilenceMs} ms)",
+                explanation = "Des blancs de début ou de fin peuvent rallonger inutilement la piste.",
+                recommendedCorrection = "Activer la coupe automatique des silences d'extrémités.",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter(
+                        key = "trimEdges",
+                        label = "Couper silences début/fin",
+                        unit = "",
+                        value = 1f,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        isBoolean = true,
+                        boolValue = true
+                    ),
+                    AiActionParameter(
+                        key = "silenceDetectThresholdDb",
+                        label = "Seuil silence",
+                        unit = "dB",
+                        value = -48f,
+                        minValue = -66f,
+                        maxValue = -30f
+                    )
+                ),
+                expectedResult = "Démarrage et fin nets sans supprimer les respirations internes.",
+                confidence = 0.88f,
+                sourceLabel = providerLabel
+            )
+        }
+
         val lufsDelta = targetLufs - analysis.lufsIntegrated.toFloat()
         if (kotlin.math.abs(lufsDelta) >= 0.8f || analysis.truePeakDbtp > -1.0) {
             actions += AiRecommendedAction(
@@ -314,8 +497,62 @@ object AiActionBridge {
                     appliedParts += "DC-Remove=${if (b) "ON" else "OFF"}"
                 }
                 "highPassHz" -> {
-                    m = m.copy(highPassHz = v)
+                    if (action.targetEngine == UaoTargetEngine.CLEANING_ENGINE) {
+                        c = c.copy(highPassEnabled = true, highPassHz = v.coerceIn(20f, 120f))
+                    } else {
+                        m = m.copy(highPassHz = v)
+                    }
                     appliedParts += "HPF=${"%.0f".format(v)}Hz"
+                }
+                "highPassEnabled" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(highPassEnabled = b)
+                    appliedParts += "HPF=${if (b) "ON" else "OFF"}"
+                }
+                "cleanHighPassHz" -> {
+                    val clamped = v.coerceIn(20f, 120f)
+                    c = c.copy(highPassEnabled = true, highPassHz = clamped)
+                    appliedParts += "CleanHPF=${"%.0f".format(clamped)}Hz"
+                }
+                "deHumEnabled" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(deHumEnabled = b)
+                    appliedParts += "De-Hum=${if (b) "ON" else "OFF"}"
+                }
+                "deHumHz" -> {
+                    val hz = if (v >= 55f) 60 else 50
+                    c = c.copy(deHumEnabled = true, deHumHz = hz)
+                    appliedParts += "De-Hum=${hz}Hz"
+                }
+                "clickRepairEnabled" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(clickRepairEnabled = b)
+                    appliedParts += "ClickRepair=${if (b) "ON" else "OFF"}"
+                }
+                "clickSensitivity" -> {
+                    val clamped = v.coerceIn(0.2f, 0.95f)
+                    c = c.copy(clickRepairEnabled = true, clickSensitivity = clamped)
+                    appliedParts += "ClickSens=${(clamped * 100).toInt()}%"
+                }
+                "noiseGateEnabled" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(noiseGateEnabled = b)
+                    appliedParts += "Gate=${if (b) "ON" else "OFF"}"
+                }
+                "noiseGateThresholdDb" -> {
+                    val clamped = v.coerceIn(-70f, -28f)
+                    c = c.copy(noiseGateEnabled = true, noiseGateThresholdDb = clamped)
+                    appliedParts += "Gate=${"%.0f".format(clamped)}dB"
+                }
+                "trimEdges" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(trimEdges = b)
+                    appliedParts += "TrimEdges=${if (b) "ON" else "OFF"}"
+                }
+                "silenceDetectThresholdDb" -> {
+                    val clamped = v.coerceIn(-66f, -30f)
+                    c = c.copy(silenceDetectThresholdDb = clamped)
+                    appliedParts += "SilenceThresh=${"%.0f".format(clamped)}dB"
                 }
                 "lowShelfDb" -> {
                     m = m.copy(lowShelfDb = v)

@@ -280,6 +280,54 @@ object SoftSynth {
             filterResonance = 0.08f,
             gain = 0.22f,
             note = "Retro 8-bit square wave lead"
+        ),
+        SynthPreset(
+            id = "organ_tone",
+            name = "Warm Organ",
+            oscillator = OscillatorType.SINE,
+            secondaryOsc = OscillatorType.TRIANGLE,
+            secondaryMix = 0.50f,
+            detuneCents = 3f,
+            attackMs = 8f,
+            decayMs = 40f,
+            sustain = 0.92f,
+            releaseMs = 60f,
+            filterCutoffHz = 3200f,
+            filterResonance = 0.10f,
+            gain = 0.26f,
+            note = "Sustained drawbar-style studio organ"
+        ),
+        SynthPreset(
+            id = "fm_glass",
+            name = "Glass Keys",
+            oscillator = OscillatorType.SINE,
+            secondaryOsc = OscillatorType.SAWTOOTH,
+            secondaryMix = 0.16f,
+            detuneCents = 6f,
+            attackMs = 3f,
+            decayMs = 360f,
+            sustain = 0.18f,
+            releaseMs = 420f,
+            filterCutoffHz = 5400f,
+            filterResonance = 0.18f,
+            gain = 0.27f,
+            note = "Airy crystalline synth keys for pop & ambient"
+        ),
+        SynthPreset(
+            id = "warm_analog_bass",
+            name = "Analog Fat Bass",
+            oscillator = OscillatorType.SAWTOOTH,
+            secondaryOsc = OscillatorType.SAWTOOTH,
+            secondaryMix = 0.48f,
+            detuneCents = 7f,
+            attackMs = 6f,
+            decayMs = 190f,
+            sustain = 0.60f,
+            releaseMs = 110f,
+            filterCutoffHz = 760f,
+            filterResonance = 0.34f,
+            gain = 0.33f,
+            note = "Dual detuned saw analog bass with warm cutoff"
         )
     )
 

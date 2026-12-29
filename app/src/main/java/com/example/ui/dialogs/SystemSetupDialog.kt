@@ -331,12 +331,14 @@ fun SystemSetupDialog(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.fromParts("package", context.packageName, null)
+                                        runCatching {
+                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                            context.startActivity(intent)
                                         }
-                                        context.startActivity(intent)
                                     },
-                                    modifier = Modifier.weight(1f).testTag("open_settings_btn")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_settings_btn")
                                 ) {
                                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))

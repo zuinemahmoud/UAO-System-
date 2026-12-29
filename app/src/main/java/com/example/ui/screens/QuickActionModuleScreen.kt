@@ -30,6 +30,7 @@ import com.example.core.models.ModuleType
 import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.ui.ActiveJobState
 import com.example.ui.components.LeaWorkflowPlanCard
+import com.example.ui.components.ModuleInterconnectStrip
 import com.example.ui.components.StudioTopHeader
 import java.util.Locale
 
@@ -42,7 +43,8 @@ fun QuickActionModuleScreen(
     onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit,
     onOpenOptions: () -> Unit,
     onChangeTrack: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRunAutoHq: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val hw = remember { HardwareAdaptationEngine.detect(context) }
@@ -52,12 +54,12 @@ fun QuickActionModuleScreen(
     var history by remember { mutableStateOf(QuickActionsCenter.loadHistory(context)) }
 
     val categories = remember {
-        listOf("Tout", "Favoris", "Léa", "Core", "DSP", "Identity", "Export", "Creative", "Presets")
+        listOf("Tout", "Favoris", "Chaînes", "Léa", "Core", "DSP", "Identity", "Export", "Creative", "Media", "AI", "Reports", "Workflow", "Presets")
     }
 
     val recommendations = remember(activeTrack?.id, latestAnalysis?.analyzedAt) {
         if (activeTrack == null) emptyList()
-        else QuickActionsCenter.recommendActionsForTrack(activeTrack, null)
+        else QuickActionsCenter.recommendActionsFromAnalysis(activeTrack, latestAnalysis, ModuleType.QUICK_ACTIONS)
     }
 
     val leaPlans = remember(activeTrack?.id, latestAnalysis?.analyzedAt, search, hw.availableRamMb) {
@@ -78,7 +80,7 @@ fun QuickActionModuleScreen(
             val catOk = when (selectedCategory) {
                 "Tout" -> true
                 "Favoris" -> spec.id in favoriteIds
-                "Léa", "Presets" -> false
+                "Léa", "Presets", "Chaînes" -> false
                 else -> spec.category.equals(selectedCategory, ignoreCase = true)
             }
             val qOk = q.isEmpty() ||
@@ -371,6 +373,107 @@ fun QuickActionModuleScreen(
                 }
             }
 
+            // 3b. 1-Tap Multi-Module Chains
+            if (selectedCategory == "Tout" || selectedCategory == "Chaînes") {
+                val q = search.trim().lowercase(Locale.ROOT)
+                val chains = QuickActionsCenter.quickWorkflowChains().filter { c ->
+                    q.isEmpty() ||
+                        c.title.lowercase(Locale.ROOT).contains(q) ||
+                        c.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                        c.steps.any { it.title.lowercase(Locale.ROOT).contains(q) }
+                }
+                if (chains.isNotEmpty()) {
+                    item {
+                        Text(
+                            "CHAÎNES MULTI-MODULES (1 CLIC)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(chains, key = { it.id }) { chain ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .width(270.dp)
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                        .testTag("qa_chain_${chain.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                chain.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    chain.category,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            chain.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            chain.steps.joinToString(" → ") { it.shortTitle },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (chain.runsAutoHq && onRunAutoHq != null) {
+                                                    onRunAutoHq()
+                                                } else {
+                                                    chain.steps.firstOrNull()?.let(onOpenModule)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("qa_chain_launch_${chain.id}")
+                                        ) {
+                                            Icon(
+                                                if (chain.runsAutoHq) Icons.Default.AutoAwesome else Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (chain.runsAutoHq && onRunAutoHq != null) "Auto-HQ 1 clic" else "Démarrer")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Léa Calculated Workflows (visible in Tout & Léa)
             if (selectedCategory == "Tout" || selectedCategory == "Léa") {
                 item {
@@ -558,12 +661,27 @@ fun QuickActionModuleScreen(
             // 7. Recent Usage History
             if (selectedCategory == "Tout" && history.isNotEmpty()) {
                 item {
-                    Text(
-                        "UTILISÉS RÉCEMMENT",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "UTILISÉS RÉCEMMENT",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = {
+                                QuickActionsCenter.clearHistory(context)
+                                history = emptyList()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("qa_clear_history_button")
+                        ) {
+                            Text("Effacer")
+                        }
+                    }
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -578,6 +696,23 @@ fun QuickActionModuleScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                ModuleInterconnectStrip(
+                    targets = listOf(
+                        ModuleType.ANALYZE to "Analyze",
+                        ModuleType.CLEANING to "Cleaning",
+                        ModuleType.MASTER to "Master V9",
+                        ModuleType.ENHANCE to "Enhance",
+                        ModuleType.AUDIO_EDITOR to "Editor",
+                        ModuleType.FX_RACK to "FX Rack",
+                        ModuleType.AI_CREATIVE to "Centre IA",
+                        ModuleType.EXPORT to "Export",
+                        ModuleType.REPORTS to "Rapports"
+                    ),
+                    onOpenModule = onOpenModule
+                )
             }
         }
     }

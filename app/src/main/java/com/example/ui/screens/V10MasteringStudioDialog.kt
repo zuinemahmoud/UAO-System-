@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -275,7 +279,10 @@ fun V10MasteringStudioDialog(
                                         selectedPreset = p
                                         updateChain(p.nodes)
                                     },
-                                    label = { Text(p.name, maxLines = 1) }
+                                    label = { Text(p.name, maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                                        stateDescription = if (selectedPreset.id == p.id) "Sélectionné" else "Non sélectionné"
+                                    }
                                 )
                             }
                         }
@@ -284,18 +291,18 @@ fun V10MasteringStudioDialog(
                                 onClick = { chainNodes = chainHistory.undo() },
                                 enabled = chainHistory.canUndo(),
                                 modifier = Modifier.testTag("v10_undo_button")
-                            ) { Icon(Icons.Default.Undo, contentDescription = "Undo chain edit") }
+                            ) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo chain edit") }
                             IconButton(
                                 onClick = { chainNodes = chainHistory.redo() },
                                 enabled = chainHistory.canRedo(),
                                 modifier = Modifier.testTag("v10_redo_button")
-                            ) { Icon(Icons.Default.Redo, contentDescription = "Redo chain edit") }
-                            TextButton(onClick = { showSavePresetDialog = true }) { Text("Save") }
+                            ) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo chain edit") }
+                            TextButton(onClick = { showSavePresetDialog = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save") }
                             TextButton(onClick = {
                                 exportJsonPreview = V10ModularDspChain.exportPresetJson(
                                     selectedPreset.copy(nodes = chainNodes)
                                 )
-                            }) { Text("JSON") }
+                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("JSON") }
                         }
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 240.dp),

@@ -149,7 +149,7 @@ class UaoMasterEvolutionTest {
     fun localizationSupportsEnglishFrenchAndArabicModeLabels() {
         val base = ApplicationProvider.getApplicationContext<Context>()
         val frCtx = base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(Locale.FRENCH) })
-        val arCtx = base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(Locale("ar")) })
+        val arCtx = base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(Locale.forLanguageTag("ar")) })
 
         assertTrue(frCtx.getString(R.string.mode_listen_library).contains("Écoute"))
         assertEquals("المكتبة", arCtx.getString(R.string.nav_library))

@@ -173,7 +173,7 @@ object TrackIntelligenceBuilder {
         tabs[TrackIntelTab.ARTWORK] = listOf(
             LabeledValue("Embedded Cover", if (metaInv?.hasEmbeddedArtwork == true) "Present" else "None detected", if (metaInv?.hasEmbeddedArtwork == true) "Verified" else UNKNOWN),
             LabeledValue("MIME Type", metaInv?.artworkMime?.ifBlank { UNAVAILABLE } ?: UNAVAILABLE),
-            LabeledValue("Size", if ((metaInv?.artworkBytesSize ?: 0) > 0) "${metaInv!!.artworkBytesSize} bytes" else UNAVAILABLE)
+            LabeledValue("Size", (metaInv?.artworkBytesSize ?: 0).takeIf { it > 0 }?.let { "$it bytes" } ?: UNAVAILABLE)
         )
 
         // 8. AI & Diagnostic

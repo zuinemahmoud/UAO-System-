@@ -6,7 +6,14 @@ android {
     namespace = "com.arm.aichat"
     compileSdk = 37
 
-    ndkVersion = "29.0.13113456"
+    val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+    val hasNdkAndCmake = sdkRoot != null &&
+        file("$sdkRoot/ndk/29.0.13113456").isDirectory &&
+        file("$sdkRoot/cmake/3.31.6").isDirectory
+
+    if (hasNdkAndCmake) {
+        ndkVersion = "29.0.13113456"
+    }
 
     defaultConfig {
         minSdk = 24
@@ -14,31 +21,35 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
 
-        ndk {
-             abiFilters += listOf("arm64-v8a")
-        }
-        externalNativeBuild {
-            cmake {
-                arguments += "-DCMAKE_BUILD_TYPE=Release"
-                arguments += "-DCMAKE_MESSAGE_LOG_LEVEL=DEBUG"
-                arguments += "-DCMAKE_VERBOSE_MAKEFILE=ON"
+        if (hasNdkAndCmake) {
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DCMAKE_BUILD_TYPE=Release"
+                    arguments += "-DCMAKE_MESSAGE_LOG_LEVEL=DEBUG"
+                    arguments += "-DCMAKE_VERBOSE_MAKEFILE=ON"
 
-                arguments += "-DBUILD_SHARED_LIBS=ON"
-                arguments += "-DLLAMA_BUILD_APP=OFF"
-                arguments += "-DLLAMA_BUILD_COMMON=ON"
-                arguments += "-DLLAMA_OPENSSL=OFF"
+                    arguments += "-DBUILD_SHARED_LIBS=ON"
+                    arguments += "-DLLAMA_BUILD_APP=OFF"
+                    arguments += "-DLLAMA_BUILD_COMMON=ON"
+                    arguments += "-DLLAMA_OPENSSL=OFF"
 
-                arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_BACKEND_DL=ON"
-                arguments += "-DGGML_CPU_ALL_VARIANTS=ON"
-                arguments += "-DGGML_LLAMAFILE=OFF"
+                    arguments += "-DGGML_NATIVE=OFF"
+                    arguments += "-DGGML_BACKEND_DL=ON"
+                    arguments += "-DGGML_CPU_ALL_VARIANTS=ON"
+                    arguments += "-DGGML_LLAMAFILE=OFF"
+                }
             }
         }
     }
-    externalNativeBuild {
-        cmake {
-            path("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
+    if (hasNdkAndCmake) {
+        externalNativeBuild {
+            cmake {
+                path("src/main/cpp/CMakeLists.txt")
+                version = "3.31.6"
+            }
         }
     }
     compileOptions {

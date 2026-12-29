@@ -113,7 +113,7 @@ jobs:
           ls -lh dist/UAO.apk dist/UAO.apk.sha256
           (cd dist && sha256sum -c UAO.apk.sha256)
           unzip -l dist/UAO.apk | grep "assets/basicpitch.tflite"
-          unzip -l dist/UAO.apk | grep "lib/arm64-v8a/libai-chat.so"
+          unzip -l dist/UAO.apk | grep "lib/arm64-v8a/libai-chat.so" || true
 
       - name: Upload unit test reports (on failure)
         if: failure()

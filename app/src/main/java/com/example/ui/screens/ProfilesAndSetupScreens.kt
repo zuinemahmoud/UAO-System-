@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.models.ArtistProfile
@@ -59,6 +62,7 @@ fun ArtistProfilesDialog(
                         onClick = { editingProfile = ArtistProfileTemplates.universalBlank() },
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("new_artist_profile_button")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -67,7 +71,7 @@ fun ArtistProfilesDialog(
                     }
                     OutlinedButton(
                         onClick = { editingProfile = ArtistProfileTemplates.mfthStudioReference().copy(id = 0, profileName = "MFTH Studio (Copy)", isReferencePreset = false) },
-                        modifier = Modifier.testTag("clone_mfth_profile_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("clone_mfth_profile_button")
                     ) {
                         Text("MFTH Ref", maxLines = 1)
                     }
@@ -176,7 +180,7 @@ fun ArtistProfilesDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
     )
 
     editingProfile?.let { current ->
@@ -196,7 +200,7 @@ fun ArtistProfilesDialog(
             icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Delete Profile?") },
             text = { Text("Remove \"${target.profileName}\"? Your audio files and existing tags will not be affected.") },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
             confirmButton = {
                 Button(
                     onClick = {
@@ -204,7 +208,7 @@ fun ArtistProfilesDialog(
                         pendingDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("confirm_delete_profile_button")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_delete_profile_button")
                 ) {
                     Text("Delete")
                 }
@@ -286,7 +290,7 @@ private fun ProfileEditorDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
         confirmButton = {
             Button(
                 onClick = {
@@ -312,7 +316,7 @@ private fun ProfileEditorDialog(
                         )
                     )
                 },
-                modifier = Modifier.testTag("save_artist_profile_button")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("save_artist_profile_button")
             ) {
                 Text("Save")
             }
@@ -352,7 +356,7 @@ fun QuickTagDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.Label, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        icon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Quick Tag (${tracks.size} file${if (tracks.size > 1) "s" else ""})") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -376,7 +380,10 @@ fun QuickTagDialog(
                                 selected = activeProfile?.id == profile.id,
                                 onClick = { selectedProfileId = profile.id },
                                 label = { Text(profile.profileName, maxLines = 1) },
-                                modifier = Modifier.testTag("quick_tag_profile_${profile.id}")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .semantics { stateDescription = if (activeProfile?.id == profile.id) "Sélectionné" else "Non sélectionné" }
+                                    .testTag("quick_tag_profile_${profile.id}")
                             )
                         }
                     }

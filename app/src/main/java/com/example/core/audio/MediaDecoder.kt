@@ -366,20 +366,27 @@ object MediaDecoder {
             var doubleScratch = DoubleArray(4096)
 
             try {
+                var stalledIterations = 0
                 while (!outputDone) {
                     if (isCancelled()) throw InterruptedException("Decoding canceled")
+                    var progressed = false
 
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx) ?: continue
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
+                            progressed = true
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            if (inBuf == null) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                             } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                                extractor.advance()
+                                val sampleSize = extractor.readSampleData(inBuf, 0)
+                                if (sampleSize < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                    extractor.advance()
+                                }
                             }
                         }
                     }
@@ -387,11 +394,13 @@ object MediaDecoder {
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            progressed = true
                             val outFmt = codec.outputFormat
                             sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                             channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
                         }
                         outIdx >= 0 -> {
+                            progressed = true
                             if (writer == null) {
                                 writer = WavCodec.StreamingWavWriter(tempWavFile, sampleRate, channels, 16)
                             }
@@ -413,6 +422,14 @@ object MediaDecoder {
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 outputDone = true
                             }
+                        }
+                    }
+                    if (progressed) {
+                        stalledIterations = 0
+                    } else {
+                        stalledIterations++
+                        if (stalledIterations > 500) {
+                            throw IOException("MediaCodec decode stalled on ${sourceFile.name}")
                         }
                     }
                 }

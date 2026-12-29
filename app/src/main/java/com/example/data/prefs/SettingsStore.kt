@@ -28,12 +28,44 @@ enum class AppExperienceTier(val label: String, val shortLabel: String) {
     }
 }
 
+/**
+ * Interactive quick-access options unlocked in the main interface when Simple IA mode is selected.
+ */
+enum class SimpleAiQuickOption(val label: String, val subtitle: String) {
+    AUTO_HQ("Auto HQ", "Master normes -14 LUFS"),
+    VOICE_AI("Voix IA", "Commandes STT / TTS"),
+    LIBRARY_OUTPUT("Bibliothèque & Output", "Dernier export & pistes"),
+    AI_MODELS("Centre IA & LLM", "OmniInfer / APIs / GGUF"),
+    QUICK_EXPORT("Export rapide", "WAV / FLAC / MP3 / OPUS"),
+    STUDIO_TOOLS("Modules & Réglages", "26 outils & Thèmes");
+
+    companion object {
+        const val DEFAULT_CSV = "AUTO_HQ,VOICE_AI,LIBRARY_OUTPUT,AI_MODELS"
+
+        fun parseSet(csv: String?): Set<SimpleAiQuickOption> {
+            val raw = csv?.trim().orEmpty()
+            if (raw.isEmpty()) return defaultSet()
+            if (raw == "NONE") return emptySet()
+            return raw.split(',')
+                .mapNotNull { token -> entries.firstOrNull { it.name.equals(token.trim(), ignoreCase = true) } }
+                .toSet()
+        }
+
+        fun serialize(options: Set<SimpleAiQuickOption>): String =
+            if (options.isEmpty()) "NONE"
+            else entries.filter { it in options }.joinToString(",") { it.name }
+
+        fun defaultSet(): Set<SimpleAiQuickOption> = setOf(AUTO_HQ, VOICE_AI, LIBRARY_OUTPUT, AI_MODELS)
+    }
+}
+
 data class UaoPreferences(
     val darkTheme: Boolean = true,
     val themeId: String = "DARK_STUDIO",
     val uiExperienceMode: String = "NORMAL",
     val appExperienceTier: String = "SIMPLE",
     val lowRamMode: Boolean = true,
+    val ecoPowerMode: Boolean = false,
     val performanceMode: String = "AUTO",
     val manualChunkFrames: Int = 0,
     val manualParallelWorkers: Int = 0,
@@ -69,7 +101,20 @@ data class UaoPreferences(
     val defaultMonoMakerHz: Float = 110f,
     val defaultLoudnessMatchAb: Boolean = true,
     val defaultPlaybackSpeed: Float = 1.0f,
-    val playerAutoPlayNext: Boolean = true
+    val playerAutoPlayNext: Boolean = true,
+    // New Unified Player & Smart Floating Button preferences
+    val fullscreenPlayerMode: String = "COVER",
+    val miniPlayerStyle: String = "AUTO", // BAR, BUTTON, AUTO
+    val floatingButtonX: Float = 0.96f,
+    val floatingButtonY: Float = 0.72f,
+    val floatingOverlayEnabled: Boolean = false,
+    val lastTrackId: Long = -1L,
+    val lastPositionMs: Int = 0,
+    val animatedIconsEnabled: Boolean = true,
+    val variedIconColors: Boolean = true,
+    val uiFontScale: Float = 1.0f,
+    val simpleAiOptionsCsv: String = SimpleAiQuickOption.DEFAULT_CSV,
+    val simpleShowBottomBar: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -80,6 +125,7 @@ class SettingsStore(private val context: Context) {
         val UI_EXPERIENCE_MODE = stringPreferencesKey("ui_experience_mode")
         val APP_EXPERIENCE_TIER = stringPreferencesKey("app_experience_tier")
         val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode")
+        val ECO_POWER_MODE = booleanPreferencesKey("eco_power_mode")
         val PERFORMANCE_MODE = stringPreferencesKey("performance_mode")
         val MANUAL_CHUNK_FRAMES = intPreferencesKey("manual_chunk_frames")
         val MANUAL_PARALLEL_WORKERS = intPreferencesKey("manual_parallel_workers")
@@ -116,6 +162,18 @@ class SettingsStore(private val context: Context) {
         val DEFAULT_LOUDNESS_MATCH_AB = booleanPreferencesKey("default_loudness_match_ab")
         val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
         val PLAYER_AUTO_PLAY_NEXT = booleanPreferencesKey("player_auto_play_next")
+        val FULLSCREEN_PLAYER_MODE = stringPreferencesKey("fullscreen_player_mode")
+        val MINI_PLAYER_STYLE = stringPreferencesKey("mini_player_style")
+        val FLOATING_BTN_X = floatPreferencesKey("floating_btn_x")
+        val FLOATING_BTN_Y = floatPreferencesKey("floating_btn_y")
+        val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
+        val LAST_TRACK_ID = longPreferencesKey("last_track_id")
+        val LAST_POSITION_MS = intPreferencesKey("last_position_ms")
+        val ANIMATED_ICONS_ENABLED = booleanPreferencesKey("animated_icons_enabled")
+        val VARIED_ICON_COLORS = booleanPreferencesKey("varied_icon_colors")
+        val UI_FONT_SCALE = floatPreferencesKey("ui_font_scale")
+        val SIMPLE_AI_OPTIONS_CSV = stringPreferencesKey("simple_ai_options_csv")
+        val SIMPLE_SHOW_BOTTOM_BAR = booleanPreferencesKey("simple_show_bottom_bar")
     }
 
     val preferencesFlow: Flow<UaoPreferences> = context.uaoDataStore.data.map { prefs ->
@@ -127,6 +185,7 @@ class SettingsStore(private val context: Context) {
             uiExperienceMode = prefs[Keys.UI_EXPERIENCE_MODE] ?: "NORMAL",
             appExperienceTier = prefs[Keys.APP_EXPERIENCE_TIER] ?: "SIMPLE",
             lowRamMode = prefs[Keys.LOW_RAM_MODE] ?: false,
+            ecoPowerMode = prefs[Keys.ECO_POWER_MODE] ?: false,
             performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: "AUTO",
             manualChunkFrames = prefs[Keys.MANUAL_CHUNK_FRAMES] ?: 0,
             manualParallelWorkers = prefs[Keys.MANUAL_PARALLEL_WORKERS] ?: 0,
@@ -161,7 +220,21 @@ class SettingsStore(private val context: Context) {
             defaultMonoMakerHz = prefs[Keys.DEFAULT_MONO_MAKER_HZ] ?: 110f,
             defaultLoudnessMatchAb = prefs[Keys.DEFAULT_LOUDNESS_MATCH_AB] ?: true,
             defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f,
-            playerAutoPlayNext = prefs[Keys.PLAYER_AUTO_PLAY_NEXT] ?: true
+            playerAutoPlayNext = prefs[Keys.PLAYER_AUTO_PLAY_NEXT] ?: true,
+            fullscreenPlayerMode = prefs[Keys.FULLSCREEN_PLAYER_MODE]
+                ?: com.example.core.models.FullscreenPlayerMode.fromId(prefs[Keys.PLAYER_MODE]).name,
+            miniPlayerStyle = prefs[Keys.MINI_PLAYER_STYLE]
+                ?: com.example.core.models.MiniPlayerStyle.AUTO.name,
+            floatingButtonX = (prefs[Keys.FLOATING_BTN_X] ?: 0.96f).coerceIn(0f, 1f),
+            floatingButtonY = (prefs[Keys.FLOATING_BTN_Y] ?: 0.72f).coerceIn(0.08f, 0.92f),
+            floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY_ENABLED] ?: false,
+            lastTrackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
+            lastPositionMs = (prefs[Keys.LAST_POSITION_MS] ?: 0).coerceAtLeast(0),
+            animatedIconsEnabled = prefs[Keys.ANIMATED_ICONS_ENABLED] ?: true,
+            variedIconColors = prefs[Keys.VARIED_ICON_COLORS] ?: true,
+            uiFontScale = (prefs[Keys.UI_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.35f),
+            simpleAiOptionsCsv = prefs[Keys.SIMPLE_AI_OPTIONS_CSV] ?: SimpleAiQuickOption.DEFAULT_CSV,
+            simpleShowBottomBar = prefs[Keys.SIMPLE_SHOW_BOTTOM_BAR] ?: true
         )
     }
 
@@ -191,10 +264,27 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setSimpleAiOptions(options: Set<SimpleAiQuickOption>, showBottomBar: Boolean = true) {
+        context.uaoDataStore.edit {
+            it[Keys.SIMPLE_AI_OPTIONS_CSV] = SimpleAiQuickOption.serialize(options)
+            it[Keys.SIMPLE_SHOW_BOTTOM_BAR] = showBottomBar
+        }
+    }
+
     suspend fun setLowRamMode(enabled: Boolean) {
         context.uaoDataStore.edit {
             it[Keys.LOW_RAM_MODE] = enabled
             if (enabled) it[Keys.PERFORMANCE_MODE] = "ECONOMY"
+        }
+    }
+
+    suspend fun setEcoPowerMode(enabled: Boolean) {
+        context.uaoDataStore.edit {
+            it[Keys.ECO_POWER_MODE] = enabled
+            if (enabled) {
+                it[Keys.LOW_RAM_MODE] = true
+                it[Keys.PERFORMANCE_MODE] = "ECONOMY"
+            }
         }
     }
 
@@ -229,6 +319,51 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setPlayerMode(modeName: String) {
         context.uaoDataStore.edit { it[Keys.PLAYER_MODE] = modeName }
+    }
+
+    suspend fun setFullscreenPlayerMode(modeName: String) {
+        context.uaoDataStore.edit {
+            it[Keys.FULLSCREEN_PLAYER_MODE] = modeName
+            it[Keys.PLAYER_MODE] = when (modeName.uppercase()) {
+                "LIST" -> "EXPANDED_SHEET"
+                "DETAIL" -> "EXPANDED_SHEET"
+                else -> "LARGE_COVER"
+            }
+        }
+    }
+
+    suspend fun setMiniPlayerStyle(styleName: String) {
+        context.uaoDataStore.edit { it[Keys.MINI_PLAYER_STYLE] = styleName }
+    }
+
+    suspend fun saveFloatingButtonPosition(normX: Float, normY: Float) {
+        context.uaoDataStore.edit {
+            it[Keys.FLOATING_BTN_X] = normX.coerceIn(0f, 1f)
+            it[Keys.FLOATING_BTN_Y] = normY.coerceIn(0.08f, 0.92f)
+        }
+    }
+
+    suspend fun setFloatingOverlayEnabled(enabled: Boolean) {
+        context.uaoDataStore.edit { it[Keys.FLOATING_OVERLAY_ENABLED] = enabled }
+    }
+
+    suspend fun saveLastPlayback(trackId: Long, positionMs: Int) {
+        context.uaoDataStore.edit {
+            it[Keys.LAST_TRACK_ID] = trackId
+            it[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun setAnimatedIconsEnabled(enabled: Boolean) {
+        context.uaoDataStore.edit { it[Keys.ANIMATED_ICONS_ENABLED] = enabled }
+    }
+
+    suspend fun setVariedIconColors(enabled: Boolean) {
+        context.uaoDataStore.edit { it[Keys.VARIED_ICON_COLORS] = enabled }
+    }
+
+    suspend fun setUiFontScale(scale: Float) {
+        context.uaoDataStore.edit { it[Keys.UI_FONT_SCALE] = scale.coerceIn(0.85f, 1.35f) }
     }
 
     suspend fun setPlayerVolume(volume: Float) {
@@ -295,6 +430,7 @@ class SettingsStore(private val context: Context) {
             it[Keys.APP_EXPERIENCE_TIER] = "SIMPLE"
             it[Keys.PERFORMANCE_MODE] = "AUTO"
             it[Keys.LOW_RAM_MODE] = false
+            it[Keys.ECO_POWER_MODE] = false
             it[Keys.MANUAL_CHUNK_FRAMES] = 0
             it[Keys.MANUAL_PARALLEL_WORKERS] = 0
             it[Keys.MANUAL_MAX_RAM_MB] = 0
@@ -317,6 +453,9 @@ class SettingsStore(private val context: Context) {
             it[Keys.DEFAULT_LOUDNESS_MATCH_AB] = true
             it[Keys.DEFAULT_PLAYBACK_SPEED] = 1.0f
             it[Keys.PLAYER_AUTO_PLAY_NEXT] = true
+            it[Keys.ANIMATED_ICONS_ENABLED] = true
+            it[Keys.VARIED_ICON_COLORS] = true
+            it[Keys.UI_FONT_SCALE] = 1.0f
         }
     }
 

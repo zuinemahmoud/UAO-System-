@@ -9,8 +9,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,9 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.library.QuickActionsCenter
 import com.example.core.library.TrackEditionInspector
 import com.example.core.library.WorkspaceTarget
@@ -40,9 +48,9 @@ import com.example.data.db.OperationReportEntity
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.UaoUiState
 import com.example.ui.components.*
-import com.example.ui.dialogs.VlcPlayerDialog
 import com.example.ui.theme.NominalGreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -62,6 +70,10 @@ fun LibraryScreen(
     onClearMulti: () -> Unit,
     onSendToBatch: () -> Unit,
     onPlayTrack: (AudioTrackItem) -> Unit,
+    onPlayNext: (AudioTrackItem) -> Unit = {},
+    onAddToQueue: (AudioTrackItem) -> Unit = {},
+    onOpenFullscreenPlayer: () -> Unit = {},
+    onResumeLastTrack: () -> Unit = {},
     onDeleteTrack: (AudioTrackItem) -> Unit,
     onToggleTheme: () -> Unit,
     darkTheme: Boolean,
@@ -100,16 +112,16 @@ fun LibraryScreen(
     integratedPlayerSlot: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var showSyntheticDialog by remember { mutableStateOf(false) }
     var showPlaylistsDialog by remember { mutableStateOf(false) }
     var showFoldersDialog by remember { mutableStateOf(false) }
     var showProfilesDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
-    var showV9PlayerDialog by remember { mutableStateOf(false) }
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
-    var showVlcPlayer by remember { mutableStateOf(false) }
 
     val libraryQuickActions = remember(tracks.size, uiState.selectedTrackId) {
         QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.LIBRARY)
@@ -199,7 +211,7 @@ fun LibraryScreen(
             actions = {
                 IconButton(
                     onClick = onOpenOptions,
-                    modifier = Modifier.testTag("library_open_options_button")
+                    modifier = Modifier.size(48.dp).testTag("library_open_options_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Tune,
@@ -208,7 +220,7 @@ fun LibraryScreen(
                 }
                 IconButton(
                     onClick = onToggleTheme,
-                    modifier = Modifier.testTag("theme_toggle_button")
+                    modifier = Modifier.size(48.dp).testTag("theme_toggle_button")
                 ) {
                     Icon(
                         imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -219,14 +231,26 @@ fun LibraryScreen(
         )
 
         if (integratedPlayerSlot != null) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                integratedPlayerSlot()
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    integratedPlayerSlot()
+                }
             }
         }
 
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxHeight()
+                .widthIn(max = 900.dp)
+                .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
@@ -241,6 +265,7 @@ fun LibraryScreen(
                         onClick = { audioPicker.launch(arrayOf("audio/*")) },
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("import_audio_button")
                     ) {
                         Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -251,6 +276,7 @@ fun LibraryScreen(
                         onClick = { showSyntheticDialog = true },
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("generate_test_signal_button")
                     ) {
                         Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -277,16 +303,19 @@ fun LibraryScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = onClearMulti) { Text("Clear") }
+                            TextButton(
+                                onClick = onClearMulti,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Clear") }
                             FilledTonalButton(
                                 onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
-                                modifier = Modifier.padding(end = 6.dp).testTag("quick_tag_banner_button")
+                                modifier = Modifier.padding(end = 6.dp).heightIn(min = 48.dp).testTag("quick_tag_banner_button")
                             ) {
                                 Text("Tag")
                             }
                             Button(
                                 onClick = onSendToBatch,
-                                modifier = Modifier.testTag("send_to_batch_button")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("send_to_batch_button")
                             ) {
                                 Text("Batch")
                             }
@@ -304,7 +333,10 @@ fun LibraryScreen(
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
+                            IconButton(
+                                onClick = { onSearchChange("") },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(Icons.Default.Close, contentDescription = "Clear search")
                             }
                         }
@@ -355,7 +387,7 @@ fun LibraryScreen(
                                 val icon = when (style) {
                                     LibraryDisplayStyle.DETAILS -> Icons.Default.ViewAgenda
                                     LibraryDisplayStyle.COVER -> Icons.Default.GridView
-                                    LibraryDisplayStyle.LIST -> Icons.Default.ViewList
+                                    LibraryDisplayStyle.LIST -> Icons.AutoMirrored.Filled.ViewList
                                 }
                                 val selected = effectiveStyle == style && uiState.libraryViewMode != LibraryViewMode.PLAYLISTS
                                 FilterChip(
@@ -397,7 +429,7 @@ fun LibraryScreen(
                     OutlinedButton(
                         onClick = { showFoldersDialog = true },
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("watch_folder_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("watch_folder_button")
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -406,16 +438,16 @@ fun LibraryScreen(
                     OutlinedButton(
                         onClick = { showPlaylistsDialog = true },
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("playlists_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("playlists_button")
                     ) {
-                        Icon(Icons.Default.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Lists (${playlists.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
                         onClick = onRunHealthScan,
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("health_scan_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("health_scan_button")
                     ) {
                         Icon(Icons.Default.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -432,29 +464,48 @@ fun LibraryScreen(
                     OutlinedButton(
                         onClick = { showProfilesDialog = true },
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("artist_profiles_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("artist_profiles_button")
                     ) {
                         Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Profiles (${artistProfiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = { showV9PlayerDialog = true },
+                        onClick = onOpenFullscreenPlayer,
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("v9_player_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_player_button")
                     ) {
                         Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Now Playing", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.player_open_fullscreen), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     }
-                    OutlinedButton(
-                        onClick = { showVlcPlayer = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("v12_vlc_player_button")
-                    ) {
-                        Icon(Icons.Default.QueuePlayNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Multi-Player", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    if (preferences.lastTrackId > 0L) {
+                        OutlinedButton(
+                            onClick = onResumeLastTrack,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_resume_last_button")
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.player_resume_last), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else if (uiState.selectedTrackId != null && filtered.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val targetIdx = filtered.indexOfFirst { it.id == uiState.selectedTrackId }
+                                if (targetIdx >= 0) {
+                                    scope.launch {
+                                        listState.animateScrollToItem((targetIdx + 6).coerceAtMost(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1))
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_jump_current_button")
+                        ) {
+                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.player_queue_jump_current), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
@@ -499,7 +550,7 @@ fun LibraryScreen(
                                         )
                                     },
                                     label = { Text(itemAction.spec.title, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag("lib_quick_${itemAction.spec.id}")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("lib_quick_${itemAction.spec.id}")
                                 )
                             }
                         }
@@ -513,8 +564,9 @@ fun LibraryScreen(
                     AssistChip(
                         onClick = { onSelectPlaylist(null) },
                         label = { Text("Playlist: $activePlName · Clear") },
-                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Clear playlist filter", modifier = Modifier.size(16.dp)) }
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Clear playlist filter", modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -539,7 +591,7 @@ fun LibraryScreen(
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             },
-                            modifier = Modifier.weight(1f).testTag("folder_tab_${folder.lowercase()}")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("folder_tab_${folder.lowercase()}")
                         )
                     }
                 }
@@ -554,7 +606,7 @@ fun LibraryScreen(
                             selected = uiState.formatFilter == fmt,
                             onClick = { onFilterChange(fmt) },
                             label = { Text(fmt) },
-                            modifier = Modifier.testTag("filter_chip_${fmt.lowercase()}")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("filter_chip_${fmt.lowercase()}")
                         )
                     }
                 }
@@ -576,8 +628,11 @@ fun LibraryScreen(
                     }
                     var sortExpanded by remember { mutableStateOf(false) }
                     Box {
-                        TextButton(onClick = { sortExpanded = true }) {
-                            Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                        TextButton(
+                            onClick = { sortExpanded = true },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(uiState.sortMode.label)
                         }
@@ -639,7 +694,9 @@ fun LibraryScreen(
                                         onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
                                         onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                         modifier = Modifier.weight(1f),
-                                        editionInfo = editionByTrackId[track.id]
+                                        editionInfo = editionByTrackId[track.id],
+                                        onPlayNext = { onPlayNext(track) },
+                                        onAddToQueue = { onAddToQueue(track) }
                                     )
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -681,7 +738,9 @@ fun LibraryScreen(
                                                 onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
                                                 onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                                 modifier = Modifier.weight(1f),
-                                                editionInfo = editionByTrackId[track.id]
+                                                editionInfo = editionByTrackId[track.id],
+                                                onPlayNext = { onPlayNext(track) },
+                                                onAddToQueue = { onAddToQueue(track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -703,7 +762,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -719,7 +780,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     }
                                 }
@@ -759,7 +822,9 @@ fun LibraryScreen(
                                                 onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
                                                 onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                                 modifier = Modifier.weight(1f),
-                                                editionInfo = editionByTrackId[track.id]
+                                                editionInfo = editionByTrackId[track.id],
+                                                onPlayNext = { onPlayNext(track) },
+                                                onAddToQueue = { onAddToQueue(track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -781,7 +846,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -797,7 +864,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     }
                                 }
@@ -837,7 +906,9 @@ fun LibraryScreen(
                                                 onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
                                                 onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                                 modifier = Modifier.weight(1f),
-                                                editionInfo = editionByTrackId[track.id]
+                                                editionInfo = editionByTrackId[track.id],
+                                                onPlayNext = { onPlayNext(track) },
+                                                onAddToQueue = { onAddToQueue(track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -859,7 +930,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -875,7 +948,9 @@ fun LibraryScreen(
                                             onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                             onQuickActions = { v9QuickActionsTarget = true to track },
                                             onDelete = { onDeleteTrack(track) },
-                                            editionInfo = editionByTrackId[track.id]
+                                            editionInfo = editionByTrackId[track.id],
+                                            onPlayNext = { onPlayNext(track) },
+                                            onAddToQueue = { onAddToQueue(track) }
                                         )
                                     }
                                 }
@@ -908,7 +983,9 @@ fun LibraryScreen(
                                                 onAnalyze = { onSelectTrack(track); onOpenModule(ModuleType.ANALYZE, track) },
                                                 onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                                 modifier = Modifier.weight(1f),
-                                                editionInfo = editionByTrackId[track.id]
+                                                editionInfo = editionByTrackId[track.id],
+                                                onPlayNext = { onPlayNext(track) },
+                                                onAddToQueue = { onAddToQueue(track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -931,7 +1008,9 @@ fun LibraryScreen(
                                         onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                         onQuickActions = { v9QuickActionsTarget = true to track },
                                         onDelete = { onDeleteTrack(track) },
-                                        editionInfo = editionByTrackId[track.id]
+                                        editionInfo = editionByTrackId[track.id],
+                                        onPlayNext = { onPlayNext(track) },
+                                        onAddToQueue = { onAddToQueue(track) }
                                     )
                                 }
                             }
@@ -951,7 +1030,9 @@ fun LibraryScreen(
                                         onMaster = { onSelectTrack(track); onOpenModule(ModuleType.MASTER, track) },
                                         onQuickActions = { v9QuickActionsTarget = true to track },
                                         onDelete = { onDeleteTrack(track) },
-                                        editionInfo = editionByTrackId[track.id]
+                                        editionInfo = editionByTrackId[track.id],
+                                        onPlayNext = { onPlayNext(track) },
+                                        onAddToQueue = { onAddToQueue(track) }
                                     )
                                 }
                             }
@@ -959,6 +1040,7 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1031,9 +1113,10 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    if (!edInfo?.badges.isNullOrEmpty()) {
+                    val badges = edInfo?.badges.orEmpty()
+                    if (badges.isNotEmpty()) {
                         Text(
-                            text = "Traitements : ${edInfo!!.badges.joinToString(" · ") { it.fullLabel }}",
+                            text = "Traitements : ${badges.joinToString(" · ") { it.fullLabel }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = NominalGreen,
                             fontWeight = FontWeight.SemiBold
@@ -1092,20 +1175,20 @@ fun LibraryScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text("Ouvrir dans Studio :", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) }, modifier = Modifier.weight(1f)) {
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                             Text("Analyze", maxLines = 1)
                         }
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }, modifier = Modifier.weight(1f)) {
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                             Text("Master", maxLines = 1)
                         }
-                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.CLEANING, t) }, modifier = Modifier.weight(1f)) {
+                        FilledTonalButton(onClick = { detailTrack = null; onOpenModule(ModuleType.CLEANING, t) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                             Text("Clean", maxLines = 1)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { detailTrack = null; onOpenModule(ModuleType.METADATA, t) },
-                            modifier = Modifier.weight(1f).testTag("detail_edit_tags_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_edit_tags_button")
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1116,9 +1199,9 @@ fun LibraryScreen(
                                 detailTrack = null
                                 quickTagTargets = listOf(t)
                             },
-                            modifier = Modifier.weight(1f).testTag("detail_quick_tag_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_quick_tag_button")
                         ) {
-                            Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Quick Tag", maxLines = 1)
                         }
@@ -1126,7 +1209,7 @@ fun LibraryScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { detailTrack = null; v9IntelTrack = t },
-                            modifier = Modifier.weight(1f).testTag("detail_v9_intel_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_v9_intel_button")
                         ) {
                             Icon(Icons.Default.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1134,7 +1217,7 @@ fun LibraryScreen(
                         }
                         OutlinedButton(
                             onClick = { detailTrack = null; v9QuickActionsTarget = true to t },
-                            modifier = Modifier.weight(1f).testTag("detail_v9_actions_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_v9_actions_button")
                         ) {
                             Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1149,14 +1232,20 @@ fun LibraryScreen(
                                 AssistChip(
                                     onClick = { onAddTrackToPlaylist(pl.id, t.id, pl.name) },
                                     label = { Text(pl.name, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { detailTrack = null }) { Text("Fermer") } }
+            confirmButton = {
+                TextButton(
+                    onClick = { detailTrack = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Fermer") }
+            }
         )
     }
 
@@ -1210,24 +1299,6 @@ fun LibraryScreen(
         )
     }
 
-    if (showV9PlayerDialog) {
-        val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-        V9NowPlayingDialog(
-            tracks = tracks,
-            initialTrack = current,
-            onPlayTrack = onPlayTrack,
-            onOpenTrackIntel = { t ->
-                showV9PlayerDialog = false
-                v9IntelTrack = t
-            },
-            onOpenQuickActions = { t ->
-                showV9PlayerDialog = false
-                v9QuickActionsTarget = true to t
-            },
-            onDismiss = { showV9PlayerDialog = false }
-        )
-    }
-
     v9IntelTrack?.let { t ->
         V9TrackIntelligenceDialog(
             track = t,
@@ -1235,6 +1306,16 @@ fun LibraryScreen(
             onOpenQuickActions = { target ->
                 v9IntelTrack = null
                 v9QuickActionsTarget = true to target
+            },
+            onOpenModule = { module, target ->
+                v9IntelTrack = null
+                onSelectTrack(target)
+                onOpenModule(module, target)
+            },
+            onRunAnalyze = { target ->
+                v9IntelTrack = null
+                onSelectTrack(target)
+                onOpenModule(ModuleType.ANALYZE, target)
             },
             onDismiss = { v9IntelTrack = null }
         )
@@ -1249,16 +1330,6 @@ fun LibraryScreen(
                 onOpenModule(module, t)
             },
             onDismiss = { v9QuickActionsTarget = false to null }
-        )
-    }
-
-    if (showVlcPlayer) {
-        val current = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-        VlcPlayerDialog(
-            tracks = tracks,
-            initialTrack = current,
-            onPlayTrack = onPlayTrack,
-            onDismissRequest = { showVlcPlayer = false }
         )
     }
 }

@@ -96,7 +96,12 @@ object CoverProjectStore {
         CoverPalette("ember", "Braise", 0xFF1C0F13.toInt(), 0xFF451A1C.toInt(), 0xFFFB923C.toInt(), 0xFFFFF7ED.toInt()),
         CoverPalette("forest", "Forêt", 0xFF0B1F17.toInt(), 0xFF14532D.toInt(), 0xFF4ADE80.toInt(), 0xFFF0FDF4.toInt()),
         CoverPalette("violet", "Studio", 0xFF1E1033.toInt(), 0xFF3B1D60.toInt(), 0xFFC084FC.toInt(), 0xFFFAF5FF.toInt()),
-        CoverPalette("ivory", "Ivoire", 0xFFF5F5F4.toInt(), 0xFFE7E5E4.toInt(), 0xFF0F172A.toInt(), 0xFF1C1917.toInt())
+        CoverPalette("ivory", "Ivoire", 0xFFF5F5F4.toInt(), 0xFFE7E5E4.toInt(), 0xFF0F172A.toInt(), 0xFF1C1917.toInt()),
+        CoverPalette("cobalt", "Cobalt", 0xFF0A1628.toInt(), 0xFF16325C.toInt(), 0xFF60A5FA.toInt(), 0xFFF0F9FF.toInt()),
+        CoverPalette("terracotta", "Terre", 0xFF23130E.toInt(), 0xFF5A2A1C.toInt(), 0xFFF59E0B.toInt(), 0xFFFFFBEB.toInt()),
+        CoverPalette("neon_dusk", "Néon", 0xFF0C0A18.toInt(), 0xFF2B144A.toInt(), 0xFF22D3EE.toInt(), 0xFFECFEFF.toInt()),
+        CoverPalette("mono_carbon", "Carbone", 0xFF09090B.toInt(), 0xFF27272A.toInt(), 0xFFE4E4E7.toInt(), 0xFFFAFAFA.toInt()),
+        CoverPalette("gold_noir", "Or Noir", 0xFF111214.toInt(), 0xFF26231C.toInt(), 0xFFEAB308.toInt(), 0xFFFEFCE8.toInt())
     )
 
     private fun projectsDir(storage: UaoStorageManager): File {

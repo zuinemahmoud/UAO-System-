@@ -7,6 +7,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,6 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.library.LibraryHealthSummary
@@ -39,7 +44,7 @@ fun PlaylistsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Playlists & Collections") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -71,7 +76,7 @@ fun PlaylistsDialog(
                 }
 
                 if (activePlaylistId != null) {
-                    TextButton(onClick = { onSelectPlaylist(null); onDismiss() }) {
+                    TextButton(onClick = { onSelectPlaylist(null); onDismiss() }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(Icons.Default.FilterAltOff, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Show all library tracks")
@@ -101,6 +106,7 @@ fun PlaylistsDialog(
                                         RoundedCornerShape(10.dp)
                                     )
                                     .clickable { onSelectPlaylist(pl.id); onDismiss() }
+                                    .semantics { stateDescription = if (selected) "Sélectionné" else "Non sélectionné" }
                                     .testTag("playlist_item_${pl.id}"),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
                             ) {
@@ -108,7 +114,7 @@ fun PlaylistsDialog(
                                     modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         pl.name,
@@ -130,7 +136,7 @@ fun PlaylistsDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
     )
 }
 
@@ -159,6 +165,7 @@ fun WatchedFoldersDialog(
                     onClick = onPickNewFolder,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("pick_watched_folder_button")
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -216,7 +223,7 @@ fun WatchedFoldersDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
     )
 }
 
@@ -270,7 +277,7 @@ fun LibraryHealthDialog(
                     }
                 }
                 if (summary.duplicateGroups.isNotEmpty()) {
-                    item { Text("Exact SHA-256 Duplicates", style = MaterialTheme.typography.titleSmall) }
+                    item { Text("Exact SHA-256 Duplicates", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() }) }
                     items(summary.duplicateGroups, key = { it.sha256 }) { grp ->
                         Surface(
                             modifier = Modifier
@@ -288,7 +295,7 @@ fun LibraryHealthDialog(
                     }
                 }
                 if (summary.issueTracks.isNotEmpty()) {
-                    item { Text("Missing / Empty / Corrupt Files", style = MaterialTheme.typography.titleSmall) }
+                    item { Text("Missing / Empty / Corrupt Files", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() }) }
                     items(summary.issueTracks, key = { it.trackId }) { issue ->
                         Surface(
                             modifier = Modifier
@@ -307,7 +314,7 @@ fun LibraryHealthDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onRescan) { Text("Rescan") } },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        dismissButton = { TextButton(onClick = onRescan, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rescan") } },
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
     )
 }

@@ -4,7 +4,9 @@ import android.content.Context
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
 import com.example.core.security.PathSecurity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 
 data class GgufMetadataInfo(
@@ -70,6 +73,13 @@ data class LlmInferenceConfig(
     val systemPrompt: String = "You are UAO Audio Studio. Use only the supplied technical context."
 )
 
+enum class LlmRuntimeStatus(val label: String) {
+    STOPPED("Arrêté"),
+    LOADING("Chargement…"),
+    RUNNING("Actif"),
+    ERROR("Erreur")
+}
+
 /**
  * GGUF metadata parser, extensive LLM Center configuration, and safe model-file utilities backed by llama.cpp inference.
  */
@@ -83,9 +93,27 @@ object LocalLlmRuntimeEngine {
     private val _activeModel = MutableStateFlow<ActiveLoadedModel?>(null)
     val activeModel: StateFlow<ActiveLoadedModel?> = _activeModel.asStateFlow()
 
+    private val _runtimeStatus = MutableStateFlow(LlmRuntimeStatus.STOPPED)
+    val runtimeStatus: StateFlow<LlmRuntimeStatus> = _runtimeStatus.asStateFlow()
+
+    private val _lastRuntimeError = MutableStateFlow<String?>(null)
+    val lastRuntimeError: StateFlow<String?> = _lastRuntimeError.asStateFlow()
+
+    private val _isGenerating = MutableStateFlow(false)
+    val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
+
+    @Volatile
+    private var activeGenerationJob: Job? = null
+
     fun isModelLoaded(): Boolean = _activeModel.value != null
 
     fun getLoadedModelId(): String? = _activeModel.value?.spec?.id
+
+    fun cancelActiveGeneration() {
+        activeGenerationJob?.cancel(CancellationException("Génération annulée par l'utilisateur"))
+        activeGenerationJob = null
+        _isGenerating.value = false
+    }
 
     fun getInferenceConfig(context: Context): LlmInferenceConfig {
         val prefs = context.getSharedPreferences(PREFS_LLM_CONFIG, Context.MODE_PRIVATE)
@@ -322,6 +350,8 @@ object LocalLlmRuntimeEngine {
         contextLimit: Int = 1024
     ): Result<ActiveLoadedModel> = runtimeMutex.withLock {
         withContext(Dispatchers.IO) {
+            _runtimeStatus.value = LlmRuntimeStatus.LOADING
+            _lastRuntimeError.value = null
             runCatching {
                 val metadata = parseGgufHeader(modelFile)
                 require(metadata.isValidGguf) { metadata.error ?: "Invalid GGUF model file" }
@@ -363,12 +393,18 @@ object LocalLlmRuntimeEngine {
                     contextLimit = effectiveContextLimit
                 )
                 _activeModel.value = active
+                _runtimeStatus.value = LlmRuntimeStatus.RUNNING
                 active
+            }.onFailure { err ->
+                _lastRuntimeError.value = err.message ?: "Échec de chargement du modèle"
+                _runtimeStatus.value = LlmRuntimeStatus.ERROR
+                com.example.core.runtime.UaoErrorLogStore.log(context, "LOCAL_LLM", "loadModel failed (${spec.name}): ${err.message}", err)
             }
         }
     }
 
     fun unloadModel() {
+        cancelActiveGeneration()
         val engine = llamaEngine
         if (engine != null) {
             if (engine.state.value is InferenceEngine.State.ModelReady ||
@@ -378,6 +414,8 @@ object LocalLlmRuntimeEngine {
             }
         }
         _activeModel.value = null
+        _lastRuntimeError.value = null
+        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         System.gc()
     }
 
@@ -391,6 +429,7 @@ object LocalLlmRuntimeEngine {
     }
 
     private fun unloadModelInternal() {
+        cancelActiveGeneration()
         val engine = llamaEngine
         if (engine != null) {
             if (engine.state.value is InferenceEngine.State.ModelReady ||
@@ -400,6 +439,7 @@ object LocalLlmRuntimeEngine {
             }
         }
         _activeModel.value = null
+        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         System.gc()
     }
 
@@ -483,15 +523,35 @@ object LocalLlmRuntimeEngine {
         }
         val sys = systemPromptOverride?.takeIf { it.isNotBlank() }
             ?: "You are UAO Audio Studio. Use only the supplied technical context."
-        engine.setSystemPrompt(sys)
-        val response = StringBuilder()
-        engine.sendUserPrompt(prompt, predictLength = maxTokens.coerceIn(16, 2048)).collect { token ->
-            if (token.isNotEmpty()) {
-                response.append(token)
-                onToken(token)
+        activeGenerationJob = coroutineContext[Job]
+        _isGenerating.value = true
+        _runtimeStatus.value = LlmRuntimeStatus.RUNNING
+        _lastRuntimeError.value = null
+        try {
+            engine.setSystemPrompt(sys)
+            val response = StringBuilder()
+            engine.sendUserPrompt(prompt, predictLength = maxTokens.coerceIn(16, 2048)).collect { token ->
+                if (token.isNotEmpty()) {
+                    response.append(token)
+                    onToken(token)
+                }
+            }
+            response.toString()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            _lastRuntimeError.value = e.message ?: "Erreur inférence LLM locale"
+            _runtimeStatus.value = LlmRuntimeStatus.ERROR
+            throw e
+        } finally {
+            activeGenerationJob = null
+            _isGenerating.value = false
+            if (_activeModel.value != null && _runtimeStatus.value != LlmRuntimeStatus.ERROR) {
+                _runtimeStatus.value = LlmRuntimeStatus.RUNNING
+            } else if (_activeModel.value == null) {
+                _runtimeStatus.value = LlmRuntimeStatus.STOPPED
             }
         }
-        response.toString()
     }
 
     // -------------------------------------------------------------------------
