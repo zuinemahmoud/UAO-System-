@@ -35,7 +35,7 @@ data class SmartQueueState(
 }
 
 /**
- * V9 VLC-Class Queue, Favorites, Resume Positions, History & Gesture Preferences Controller.
+ * V9 Lecteur Queue, Favorites, Resume Positions, History & Gesture Preferences Controller.
  * Coordinates directly with [AbAudioPlayer] and [UaoPlaybackService] — zero duplicate audio player.
  */
 object SmartPlaybackQueue {

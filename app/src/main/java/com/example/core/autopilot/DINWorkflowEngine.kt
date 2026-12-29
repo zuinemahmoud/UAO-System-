@@ -203,6 +203,16 @@ object DINWorkflowEngine {
             return cp
         }
 
+        var cachedForensic: ForensicAudioReport? = null
+        fun decodeAudioToWav(source: File, outWav: File, isCancelled: () -> Boolean) {
+            when {
+                WavCodec.isWavFile(source) -> WavCodec.copyWavBitPerfect(source, outWav)
+                source.extension.equals("flac", ignoreCase = true) ->
+                    FlacDecoder.decodeFlacToWav(source, outWav, isCancelled)
+                else -> MediaDecoder.decodeToTempWav(source, outWav, isCancelled)
+            }
+        }
+
         try {
             // 1. FORENSIC ANALYSIS (Always baseline)
             emit(DinWorkflowStage.FORENSIC_ANALYSIS, 0.08f, "Analyse forensique conteneur & BS.1770-4…")
@@ -211,6 +221,7 @@ object DINWorkflowEngine {
                 tempDir = storage.tempDir,
                 isCancelled = { controlState() == PauseControlState.CANCELED }
             )
+            cachedForensic = forensic
             completedStages.add(DinWorkflowStage.FORENSIC_ANALYSIS.name)
             executedStages.add(DinWorkflowStage.FORENSIC_ANALYSIS)
             stageNotes[DinWorkflowStage.FORENSIC_ANALYSIS.name] =
@@ -372,11 +383,7 @@ object DINWorkflowEngine {
                 val targetAudio = canonicalMasterFile ?: workingTarget
                 val decWav = File.createTempFile("v7_wm_in_", ".wav", storage.tempDir).also { tempArtifacts.add(it) }
                 val wmWav = File.createTempFile("v7_wm_out_", ".wav", storage.tempDir).also { tempArtifacts.add(it) }
-                if (WavCodec.isWavFile(targetAudio)) {
-                    WavCodec.copyWavBitPerfect(targetAudio, decWav)
-                } else {
-                    FlacDecoder.decodeFlacToWav(targetAudio, decWav) { controlState() == PauseControlState.CANCELED }
-                }
+                decodeAudioToWav(targetAudio, decWav) { controlState() == PauseControlState.CANCELED }
                 val protId = WatermarkEngine.buildProtectionId(request.watermarkOwnerLabel, shaBefore)
                 val spec = WatermarkProtectionSpec(
                     protectionId = protId,
@@ -554,8 +561,7 @@ object DINWorkflowEngine {
                 emit(DinWorkflowStage.STEMS_INTEROP_AUDIT, 0.88f, "Séparation 4 Stems & audit interopérabilité…")
                 val auditWav = File.createTempFile("v7_audit_src_", ".wav", storage.tempDir).also { tempArtifacts.add(it) }
                 val targetAudio = canonicalMasterFile ?: src
-                if (WavCodec.isWavFile(targetAudio)) WavCodec.copyWavBitPerfect(targetAudio, auditWav)
-                else FlacDecoder.decodeFlacToWav(targetAudio, auditWav)
+                decodeAudioToWav(targetAudio, auditWav) { controlState() == PauseControlState.CANCELED }
 
                 val stemsDir = File(storage.outputDir, "stems_${PathSecurity.sanitizeBaseName(src.nameWithoutExtension)}").apply { mkdirs() }
                 val sep = StemSeparatorEngine.separate4Stems(
@@ -659,8 +665,10 @@ object DINWorkflowEngine {
             )
         } catch (_: InterruptedException) {
             ProcessingCheckpointStore.clear(storage.tempDir)
-            val shaAfterCancel = if (src.exists()) PathSecurity.sha256(src) else ""
-            val minimalForensic = AudioAnalysisEngine.analyzeFile(src, storage.tempDir)
+            val shaAfterCancel = runCatching { if (src.exists()) PathSecurity.sha256(src) else "" }.getOrDefault("")
+            val minimalForensic = cachedForensic
+                ?: runCatching { AudioAnalysisEngine.analyzeFile(src, storage.tempDir) }.getOrNull()
+                ?: emptyCanceledForensicReport(src, shaBefore)
             val fallbackPlan = MasteringOrchestrator.buildDeterministicPlan(minimalForensic, request.goal, request.preferMfthReference)
             return@withContext DinWorkflowResult(
                 jobId = jobId,
@@ -809,4 +817,93 @@ object DINWorkflowEngine {
         checkpointSaved = cp,
         totalDurationMs = System.currentTimeMillis() - t0
     )
+
+    private fun emptyCanceledForensicReport(src: File, sha: String): ForensicAudioReport {
+        val ext = src.extension.lowercase()
+        val container = com.example.core.analysis.ContainerForensicReport(
+            fileName = src.name,
+            filePath = src.absolutePath,
+            fileExtension = ext,
+            detectedContainer = ext.uppercase().ifBlank { "UNKNOWN" },
+            detectedCodec = "UNKNOWN",
+            detectedMime = "audio/*",
+            extensionMismatch = false,
+            isLossless = ext == "wav" || ext == "flac",
+            sizeBytes = if (src.exists()) src.length() else 0L,
+            durationMs = 0L,
+            sampleRate = 48000,
+            channels = 2,
+            bitDepth = 16,
+            bitrateKbps = 0,
+            totalFrames = 0L,
+            totalSamples = 0L,
+            sha256 = sha,
+            presentTagSummary = emptyMap()
+        )
+        val metrics = com.example.core.analysis.AcousticForensicMetrics(
+            lufsIntegrated = -99.0,
+            lufsMomentaryMax = -99.0,
+            lufsShortTermMax = -99.0,
+            loudnessRangeLu = 0.0,
+            truePeakDbtp = -99.0,
+            samplePeakDbfs = -99.0,
+            rmsDbfs = -99.0,
+            dynamicRangeDb = 0.0,
+            crestFactorDb = 0.0,
+            dcOffsetLinear = 0.0,
+            dcOffsetDb = -99.0,
+            clippingSamples = 0L,
+            clippingEvents = 0,
+            potentialClippingSamples = 0L,
+            leadingSilenceMs = 0L,
+            trailingSilenceMs = 0L,
+            totalSilenceMs = 0L,
+            spectrumBandsDb = List(10) { -60.0 },
+            stereoBalanceDb = 0.0,
+            stereoCorrelation = 1.0,
+            stereoWidthRatio = 0.0,
+            noiseFloorDbfs = -99.0,
+            hum50HzRatio = 0.0,
+            hum60HzRatio = 0.0,
+            clickTransientsDetected = 0
+        )
+        val baseAnalysis = com.example.core.models.AnalysisResult(
+            fileName = src.name,
+            filePath = src.absolutePath,
+            format = container.detectedContainer,
+            codec = container.detectedCodec,
+            containerDetails = "Annulé avant inspection complète",
+            durationMs = 0L,
+            sampleRate = 48000,
+            bitDepth = 16,
+            channels = 2,
+            bitrateKbps = 0,
+            sizeBytes = container.sizeBytes,
+            samplePeakDbfs = -99.0,
+            truePeakDbtp = -99.0,
+            rmsDbfs = -99.0,
+            lufsIntegrated = -99.0,
+            lufsShortTermMax = -99.0,
+            loudnessRangeLu = 0.0,
+            crestFactorDb = 0.0,
+            dcOffsetDb = -99.0,
+            dcOffsetLinear = 0.0,
+            stereoCorrelation = 1.0,
+            clippingSamples = 0L,
+            clippingEvents = 0,
+            silenceRegions = emptyList(),
+            totalSilenceMs = 0L,
+            spectrumBandsDb = List(10) { -60.0 },
+            waveformPeaks = emptyList(),
+            sha256 = sha,
+            issues = emptyList(),
+            isLossyDecoded = !container.isLossless
+        )
+        return ForensicAudioReport(
+            container = container,
+            metrics = metrics,
+            baseAnalysis = baseAnalysis,
+            objectiveFindings = emptyList()
+        )
+    }
 }

@@ -30,6 +30,7 @@ class UaoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.core.runtime.UaoErrorLogStore.installCrashHandler(this)
         storageManager = UaoStorageManager(this)
         database = UaoDatabase.getInstance(this)
         repository = UaoRepository(database, storageManager)

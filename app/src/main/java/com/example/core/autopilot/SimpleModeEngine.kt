@@ -116,6 +116,147 @@ object SimpleModeEngine {
         )
     }
 
+    /**
+     * One-tap Automatic High-Quality proposal targeting international loudness & true-peak norms
+     * (ITU-R BS.1770-4 / EBU R128). Always runs full non-destructive cleaning + enhance + mastering
+     * + verified export based strictly on real measured analysis metrics.
+     */
+    fun buildAutoInternationalProposal(
+        track: AudioTrackItem?,
+        analysis: AnalysisResult,
+        goalTarget: SimpleGoalTarget = SimpleGoalTarget.STREAMING,
+        exportFormat: ExportFormat = ExportFormat.WAV_24
+    ): SimpleModeProposal {
+        val measuredLufs = analysis.lufsIntegrated
+        val measuredTp = analysis.truePeakDbtp
+        val measuredCorr = analysis.stereoCorrelation
+        val clips = analysis.clippingSamples
+        val hasHumIssue = analysis.issues.any { it.contains("hum", ignoreCase = true) || it.contains("50", true) || it.contains("60", true) }
+        val autoDeHumHz = if (analysis.issues.any { it.contains("60", true) }) 60 else 50
+        val autoDeClip = clips > 0L || measuredTp > -0.25
+        val isQuiet = measuredLufs < -19.0
+        val isVeryDynamic = analysis.crestFactorDb > 12.0
+        val style = when {
+            isVeryDynamic -> SimpleStylePreset.ACOUSTIC_NATURAL
+            goalTarget == SimpleGoalTarget.APPLE_PODCAST -> SimpleStylePreset.VOCAL_CLARITY
+            goalTarget == SimpleGoalTarget.CLUB_URBAN -> SimpleStylePreset.URBAN_PUNCH
+            else -> SimpleStylePreset.BALANCED
+        }
+        val safeWidth = if (measuredCorr < 0.30) minOf(style.stereoWidth, 1.02f) else style.stereoWidth
+        val monoHz = if (measuredCorr < 0.35) maxOf(style.monoMakerHz, 135f) else style.monoMakerHz
+        val dynamicThreshold = (measuredLufs - 3.5).coerceIn(-22.0, -12.0).toFloat()
+        val lufsDelta = (goalTarget.targetLufs - measuredLufs).coerceIn(-12.0, 14.0)
+        val tpMargin = goalTarget.ceilingDbtp - measuredTp
+
+        val cleanParams = CleanParams(
+            removeDcOffset = true,
+            highPassEnabled = true,
+            highPassHz = if (style == SimpleStylePreset.VOCAL_CLARITY) 48f else style.highPassHz,
+            deHumEnabled = hasHumIssue,
+            deHumHz = autoDeHumHz,
+            deClipEnabled = autoDeClip,
+            clickRepairEnabled = true,
+            clickSensitivity = if (autoDeClip) 0.72f else 0.58f,
+            noiseGateEnabled = isQuiet && analysis.issues.any {
+                it.contains("noise", true) || it.contains("bruit", true) || it.contains("souffle", true) || it.contains("hiss", true)
+            },
+            noiseGateThresholdDb = -52f
+        )
+
+        val enh = style.enhanceProfile
+        val enhanceParams = EnhanceParams(
+            profileName = enh.label,
+            warmthDb = enh.warmthDb,
+            clarityDb = enh.clarityDb,
+            presenceDb = enh.presenceDb,
+            exciterAmount = enh.exciter,
+            transientPunch = enh.transientPunch,
+            stereoWidth = safeWidth,
+            targetRmsDbfs = (goalTarget.targetLufs - 2.0f).coerceIn(-22f, -12f),
+            limiterCeilingDb = goalTarget.ceilingDbtp
+        )
+
+        val masterParams = MasterParams(
+            presetName = "Auto HQ · ${goalTarget.label}",
+            targetLufs = goalTarget.targetLufs,
+            ceilingDbtp = goalTarget.ceilingDbtp,
+            highPassHz = style.highPassHz,
+            lowShelfDb = style.lowShelfDb,
+            lowMidDipDb = style.lowMidDipDb,
+            presenceDb = style.presenceDb,
+            airShelfDb = style.airShelfDb,
+            sideAirDb = if (safeWidth > 1.05f) 0.6f else 0.2f,
+            monoMakerHz = monoHz,
+            deEsserAmount = if (style == SimpleStylePreset.VOCAL_CLARITY) 0.42f else 0.24f,
+            multibandEnabled = true,
+            saturationDrive = style.saturationDrive,
+            softClipEnabled = goalTarget.targetLufs >= -12.5f,
+            compThresholdDb = dynamicThreshold,
+            compRatio = style.compRatio,
+            stereoWidth = safeWidth,
+            outputBitDepth = 24,
+            useMfthReferenceChain = false
+        )
+
+        val exportParams = ExportParams(
+            format = exportFormat,
+            sampleRate = analysis.sampleRate.coerceIn(44100, 96000),
+            channels = analysis.channels.coerceIn(1, 2),
+            qualityLevel = ExportQualityLevel.MAXIMUM,
+            preserveSourceSampleRate = true,
+            verifyAfterExport = true
+        )
+
+        val pipelineConfig = PipelineConfig(
+            enableCleaning = true,
+            enableEnhance = true,
+            enableMaster = true,
+            enableWatermark = false,
+            watermarkPayload = track?.displayName?.take(24) ?: "UAO-STUDIO",
+            enableExport = true
+        )
+
+        val steps = buildList {
+            add("1. Nettoyage complet (DC fix, HPF ${cleanParams.highPassHz.roundToInt()} Hz${if (autoDeClip) ", De-Clip" else ""}${if (hasHumIssue) ", De-Hum ${autoDeHumHz}Hz" else ""}, réparation clics)")
+            add("2. Sublimation & clarté (${enh.label}, largeur mono-safe ${(safeWidth * 100).roundToInt()}%)")
+            add("3. Mastering UAO-V9 Pro (${goalTarget.targetLufs} LUFS / ${goalTarget.ceilingDbtp} dBTP, multibande + de-esser)")
+            add("4. Export vérifié : ${exportFormat.label} (fichier original intact)")
+        }
+
+        return SimpleModeProposal(
+            headline = "Auto HQ · ${goalTarget.label}",
+            aiEngineLabel = "UAO Auto HQ (Normes internationales)",
+            aiDiagnosticNote = buildDeterministicFrenchDiagnostic(
+                analysis = analysis,
+                selections = SimpleModeSelections(
+                    goalTarget = goalTarget,
+                    stylePreset = style,
+                    wantCleanRescue = true,
+                    wantDeHum = hasHumIssue,
+                    wantEnhance = true,
+                    wantMaster = true,
+                    wantExport = true,
+                    exportFormat = exportFormat
+                ),
+                lufsDelta = lufsDelta,
+                tpMargin = tpMargin,
+                cleanEnabled = true,
+                orchestratorNote = "Chaîne complète appliquée automatiquement aux normes internationales."
+            ),
+            calculationSummary = listOf(
+                "Volume : ${fmt(measuredLufs)} → ${goalTarget.targetLufs} LUFS (delta ${fmtSigned(lufsDelta)} dB)",
+                "True Peak : ${fmt(measuredTp)} → ${goalTarget.ceilingDbtp} dBTP (marge ${fmtSigned(tpMargin)} dB)",
+                "Export vérifié : ${exportFormat.label} · ${exportParams.sampleRate / 1000} kHz"
+            ),
+            orderedSteps = steps,
+            pipelineConfig = pipelineConfig,
+            cleanParams = cleanParams,
+            enhanceParams = enhanceParams,
+            masterParams = masterParams,
+            exportParams = exportParams
+        )
+    }
+
     suspend fun buildProposal(
         context: Context,
         track: AudioTrackItem?,

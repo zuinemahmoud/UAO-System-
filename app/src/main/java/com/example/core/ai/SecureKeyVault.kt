@@ -143,6 +143,9 @@ object SecureKeyVault {
         return "${clean.take(3)}••••${clean.takeLast(3)}"
     }
 
+    private val bearerRegex = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}""")
+    private val tokenPatternRegex = Regex("""\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,})""")
+
     fun redactSecrets(text: String, candidateSecrets: List<String?>): String {
         var sanitized = text
         candidateSecrets.filterNotNull().map { it.trim() }.filter { it.length >= 4 }.forEach { secret ->
@@ -150,6 +153,8 @@ object SecureKeyVault {
                 sanitized = sanitized.replace(secret, "[REDACTED_KEY]")
             }
         }
+        sanitized = bearerRegex.replace(sanitized, "Bearer [REDACTED_KEY]")
+        sanitized = tokenPatternRegex.replace(sanitized, "[REDACTED_KEY]")
         return sanitized
     }
 }

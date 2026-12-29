@@ -358,6 +358,49 @@ object FreeQuotaAiCatalog {
     )
 }
 
+enum class AiPreferredMode(val id: String, val label: String) {
+    AUTO("AUTO", "Auto Hybride"),
+    LOCAL_FIRST("LOCAL_FIRST", "Mode B · Local GGUF"),
+    API_FIRST("API_FIRST", "Mode A · API Streaming"),
+    OFFLINE_ONLY("OFFLINE_ONLY", "Hors-ligne natif (0 Cloud)");
+
+    companion object {
+        fun fromId(raw: String?): AiPreferredMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+data class AiSystemPromptPreset(
+    val id: String,
+    val label: String,
+    val prompt: String
+)
+
+object AiSystemPromptPresets {
+    val entries: List<AiSystemPromptPreset> = listOf(
+        AiSystemPromptPreset(
+            id = "studio_general",
+            label = "Studio Général",
+            prompt = "Tu es l'ingénieur audio principal de UAO System. Réponds en français de façon claire et actionnable, strictement basée sur les mesures audio réelles fournies."
+        ),
+        AiSystemPromptPreset(
+            id = "mastering_lufs",
+            label = "Mastering & Loudness",
+            prompt = "Tu es spécialiste mastering (EBU R128 / ITU BS.1770). Propose des cibles LUFS, plafond dBTP, EQ corrective, compression et Mono-Maker adaptées aux mesures exactes de la piste."
+        ),
+        AiSystemPromptPreset(
+            id = "restoration_voice",
+            label = "Restauration & Voix",
+            prompt = "Tu es expert restauration sonore et voix (DC, passe-haut, De-Hum 50/60 Hz, De-Clip, réparation clics, De-Esser). Priorise la préservation du timbre naturel."
+        ),
+        AiSystemPromptPreset(
+            id = "beginner_coach",
+            label = "Mode Débutant Pédagogue",
+            prompt = "Tu es coach audio bienveillant dans UAO System. Explique chaque terme simplement (LUFS, True Peak, stéréo) en 3 étapes concrètes."
+        )
+    )
+}
+
 data class AiGlobalConfig(
     val strictOfflineMode: Boolean = false,
     val useLoadedLocalGgufFirst: Boolean = true,
@@ -365,8 +408,17 @@ data class AiGlobalConfig(
     val defaultTemperature: Float = 0.25f,
     val defaultMaxTokens: Int = 1024,
     val defaultTimeoutMs: Long = 20_000L,
-    val privateLmPreferredPort: Int = 8080
-)
+    val privateLmPreferredPort: Int = 8080,
+    val preferredMode: String = AiPreferredMode.AUTO.id,
+    val allowCrossModeFallback: Boolean = true
+) {
+    fun resolvedPreferredMode(): AiPreferredMode = when {
+        strictOfflineMode -> AiPreferredMode.OFFLINE_ONLY
+        preferredMode != AiPreferredMode.AUTO.id -> AiPreferredMode.fromId(preferredMode)
+        !useLoadedLocalGgufFirst -> AiPreferredMode.API_FIRST
+        else -> AiPreferredMode.AUTO
+    }
+}
 
 data class AiRoutingChainConfig(
     val primaryId: String = "local_server",

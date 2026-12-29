@@ -8,25 +8,38 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState as PlatformPlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.core.live.LiveAudioPlayer
+import com.example.core.metadata.TrackArtworkCache
+import java.util.concurrent.Executors
 
 /**
  * Foreground MediaPlayback Service + Android platform [MediaSession] integration.
- * Keeps A/B comparison & LIVE DSP playback alive in the background with lockscreen / notification controls.
+ * - Offloads artwork bitmap decoding to a background executor to eliminate UI jank/ANRs.
+ * - Caches the last decoded notification artwork bitmap so rapid state updates are instantaneous.
+ * - Guards Android 12+ foreground service starts safely when playback is paused/stopped.
  */
 class UaoPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
+    private val mainHandler by lazy { runCatching { Handler(Looper.getMainLooper()) }.getOrNull() }
+    @Volatile
+    private var lastLoadedArtworkPath: String? = null
+    @Volatile
+    private var lastLoadedArtworkBitmap: Bitmap? = null
 
     override fun onCreate() {
         super.onCreate()
+        isServiceActive = true
         ensureChannel(this)
         mediaSession = MediaSession(this, "UaoSystemMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
@@ -91,13 +104,18 @@ class UaoPlaybackService : Service() {
         }
 
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: lastTitle
+        val artist = intent?.getStringExtra(EXTRA_ARTIST) ?: lastArtist
+        val album = intent?.getStringExtra(EXTRA_ALBUM) ?: lastAlbum
+        val artworkPath = intent?.getStringExtra(EXTRA_ARTWORK_PATH) ?: lastArtworkPath
+        val speed = intent?.getFloatExtra(EXTRA_SPEED, lastSpeed) ?: lastSpeed
         val isPlaying = intent?.getBooleanExtra(EXTRA_IS_PLAYING, lastIsPlaying) ?: lastIsPlaying
         val isPaused = intent?.getBooleanExtra(EXTRA_IS_PAUSED, lastIsPaused) ?: lastIsPaused
         val posMs = intent?.getLongExtra(EXTRA_POS_MS, lastPosMs) ?: lastPosMs
         val durMs = intent?.getLongExtra(EXTRA_DUR_MS, lastDurMs) ?: lastDurMs
 
-        updateSessionState(title, isPlaying, isPaused, posMs, durMs)
-        val notification = buildNotification(title, isPlaying)
+        val cachedBitmap = if (artworkPath == lastLoadedArtworkPath) lastLoadedArtworkBitmap else null
+        updateSessionState(title, artist, album, cachedBitmap, speed, isPlaying, isPaused, posMs, durMs)
+        val notification = buildNotification(title, artist, cachedBitmap, isPlaying)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -107,6 +125,29 @@ class UaoPlaybackService : Service() {
             }
         } catch (_: Throwable) {
             // Safe fallback if system disallows startForeground in unit tests
+        }
+
+        // Load new notification artwork off the main thread and refresh notification when ready
+        if (!artworkPath.isNullOrBlank() && artworkPath != lastLoadedArtworkPath && (isPlaying || isPaused)) {
+            artworkExecutor.execute {
+                val bmp = runCatching {
+                    TrackArtworkCache.loadNotificationBitmap(artworkPath, maxDimPx = 384)
+                }.getOrNull()
+                if (artworkPath != lastArtworkPath) return@execute
+                lastLoadedArtworkPath = artworkPath
+                lastLoadedArtworkBitmap = bmp
+                val refresh = Runnable {
+                    if (mediaSession == null) return@Runnable
+                    updateSessionState(lastTitle, lastArtist, lastAlbum, bmp, lastSpeed, lastIsPlaying, lastIsPaused, lastPosMs, lastDurMs)
+                    val updatedNotif = buildNotification(lastTitle, lastArtist, bmp, lastIsPlaying)
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    runCatching { nm?.notify(NOTIF_ID, updatedNotif) }
+                }
+                mainHandler?.post(refresh)
+            }
+        } else if (artworkPath.isNullOrBlank()) {
+            lastLoadedArtworkPath = null
+            lastLoadedArtworkBitmap = null
         }
 
         if (!isPlaying && !isPaused) {
@@ -119,6 +160,11 @@ class UaoPlaybackService : Service() {
     private fun stopActivePlaybackAndService() {
         LiveAudioPlayer.stop()
         onStopCallback?.invoke()
+        lastIsPlaying = false
+        lastIsPaused = false
+        lastPosMs = 0L
+        com.example.core.system.UaoStudioWidgetProvider.requestRefresh(this)
+        com.example.core.system.UaoQuickTileService.requestRefresh(this)
         stopForegroundCompat()
         stopSelf()
     }
@@ -134,7 +180,17 @@ class UaoPlaybackService : Service() {
         }
     }
 
-    private fun updateSessionState(title: String, isPlaying: Boolean, isPaused: Boolean, posMs: Long, durMs: Long) {
+    private fun updateSessionState(
+        title: String,
+        artist: String,
+        album: String,
+        artworkBitmap: Bitmap?,
+        speed: Float,
+        isPlaying: Boolean,
+        isPaused: Boolean,
+        posMs: Long,
+        durMs: Long
+    ) {
         val session = mediaSession ?: return
         val stateCode = when {
             isPlaying -> PlatformPlaybackState.STATE_PLAYING
@@ -151,19 +207,26 @@ class UaoPlaybackService : Service() {
         session.setPlaybackState(
             PlatformPlaybackState.Builder()
                 .setActions(actions)
-                .setState(stateCode, posMs.coerceAtLeast(0L), 1.0f)
+                .setState(stateCode, posMs.coerceAtLeast(0L), if (isPlaying) speed.coerceIn(0.5f, 2.0f) else 0f)
                 .build()
         )
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title.ifBlank { "UAO System Audio" })
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "MFTH Studio · UAO System")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, durMs.coerceAtLeast(0L))
-                .build()
-        )
+        val meta = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title.ifBlank { getString(com.example.R.string.app_name) })
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist.ifBlank { getString(com.example.R.string.player_unknown_artist) })
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, durMs.coerceAtLeast(0L))
+        if (artworkBitmap != null) {
+            meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artworkBitmap)
+        }
+        session.setMetadata(meta.build())
     }
 
-    private fun buildNotification(title: String, isPlaying: Boolean): Notification {
+    private fun buildNotification(
+        title: String,
+        artist: String,
+        artworkBitmap: Bitmap?,
+        isPlaying: Boolean
+    ): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -197,15 +260,24 @@ class UaoPlaybackService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        builder.setContentTitle(title.ifBlank { "UAO System Audio" })
-            .setContentText(if (lastIsLive) "UAO LIVE DSP Engine" else "UAO Reference Player")
+        builder.setContentTitle(title.ifBlank { getString(com.example.R.string.app_name) })
+            .setContentText(
+                artist.ifBlank {
+                    if (lastIsLive) getString(com.example.R.string.player_live_engine)
+                    else getString(com.example.R.string.player_unknown_artist)
+                }
+            )
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(contentPi)
             .setOngoing(isPlaying)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Prev", prevPi).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, getString(com.example.R.string.player_prev), prevPi).build())
             .addAction(Notification.Action.Builder(toggleIcon, toggleLabel, togglePi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", nextPi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, getString(com.example.R.string.player_next), nextPi).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, getString(com.example.R.string.cd_stop), stopPi).build())
+
+        if (artworkBitmap != null) {
+            builder.setLargeIcon(artworkBitmap)
+        }
 
         mediaSession?.let { session ->
             builder.setStyle(
@@ -218,6 +290,7 @@ class UaoPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceActive = false
         runCatching {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -236,10 +309,18 @@ class UaoPlaybackService : Service() {
         const val ACTION_NEXT = "com.example.uao.action.NEXT_TRACK"
         const val ACTION_STOP = "com.example.uao.action.STOP_PLAYBACK"
         private const val EXTRA_TITLE = "extra_title"
+        private const val EXTRA_ARTIST = "extra_artist"
+        private const val EXTRA_ALBUM = "extra_album"
+        private const val EXTRA_ARTWORK_PATH = "extra_artwork_path"
+        private const val EXTRA_SPEED = "extra_speed"
         private const val EXTRA_IS_PLAYING = "extra_playing"
         private const val EXTRA_IS_PAUSED = "extra_paused"
         private const val EXTRA_POS_MS = "extra_pos"
         private const val EXTRA_DUR_MS = "extra_dur"
+
+        private val artworkExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "uao-notif-art").apply { isDaemon = true }
+        }
 
         @Volatile var onTogglePauseCallback: (() -> Unit)? = null
         @Volatile var onPrevCallback: (() -> Unit)? = null
@@ -247,12 +328,23 @@ class UaoPlaybackService : Service() {
         @Volatile var onStopCallback: (() -> Unit)? = null
         @Volatile var onSeekCallback: ((Int) -> Unit)? = null
 
+        @Volatile private var isServiceActive: Boolean = false
         @Volatile private var lastTitle: String = "UAO Audio"
+        @Volatile private var lastArtist: String = ""
+        @Volatile private var lastAlbum: String = ""
+        @Volatile private var lastArtworkPath: String? = null
+        @Volatile private var lastSpeed: Float = 1.0f
         @Volatile private var lastIsPlaying: Boolean = false
         @Volatile private var lastIsPaused: Boolean = false
         @Volatile private var lastPosMs: Long = 0L
         @Volatile private var lastDurMs: Long = 0L
         @Volatile private var lastIsLive: Boolean = false
+
+        fun snapshotMetadata(): Triple<String, String, String?> =
+            Triple(lastTitle, lastArtist, lastArtworkPath)
+
+        fun snapshotPlayback(): Triple<Boolean, Long, Long> =
+            Triple(lastIsPlaying, lastPosMs, lastDurMs)
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -274,10 +366,18 @@ class UaoPlaybackService : Service() {
             isPaused: Boolean,
             positionMs: Long,
             durationMs: Long,
-            isLiveEngine: Boolean
+            isLiveEngine: Boolean,
+            artist: String = "",
+            album: String = "",
+            artworkPath: String? = null,
+            playbackSpeed: Float = 1.0f
         ) {
             val ctx = context?.applicationContext ?: return
             lastTitle = title
+            lastArtist = artist
+            lastAlbum = album
+            lastArtworkPath = artworkPath
+            lastSpeed = playbackSpeed
             lastIsPlaying = isPlaying
             lastIsPaused = isPaused
             lastPosMs = positionMs
@@ -287,17 +387,30 @@ class UaoPlaybackService : Service() {
             runCatching {
                 val intent = Intent(ctx, UaoPlaybackService::class.java).apply {
                     putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_ALBUM, album)
+                    putExtra(EXTRA_ARTWORK_PATH, artworkPath)
+                    putExtra(EXTRA_SPEED, playbackSpeed)
                     putExtra(EXTRA_IS_PLAYING, isPlaying)
                     putExtra(EXTRA_IS_PAUSED, isPaused)
                     putExtra(EXTRA_POS_MS, positionMs)
                     putExtra(EXTRA_DUR_MS, durationMs)
                 }
-                if (isPlaying || isPaused) {
+                if (isPlaying || (isPaused && isServiceActive)) {
                     ContextCompat.startForegroundService(ctx, intent)
-                } else {
+                } else if (!isPlaying && !isPaused && isServiceActive) {
                     ctx.stopService(Intent(ctx, UaoPlaybackService::class.java))
                 }
+            }.onFailure { err ->
+                com.example.core.runtime.UaoErrorLogStore.log(
+                    ctx,
+                    "PLAYBACK_SERVICE",
+                    "Démarrage notification lecture bloqué : ${err.message}",
+                    err
+                )
             }
+            com.example.core.system.UaoStudioWidgetProvider.requestRefresh(ctx)
+            com.example.core.system.UaoQuickTileService.requestRefresh(ctx)
         }
     }
 }

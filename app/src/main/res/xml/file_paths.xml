@@ -4,5 +4,7 @@
     <files-path name="uao_reports" path="UAO-DATA/REPORTS/" />
     <files-path name="uao_references" path="UAO-DATA/REFERENCES/" />
     <files-path name="uao_exports" path="UAO-DATA/MUSIC/" />
+    <files-path name="uao_projects" path="UAO-DATA/PROJECTS/" />
+    <files-path name="uao_temp" path="UAO-DATA/TEMP/" />
     <cache-path name="uao_cache" path="." />
 </paths>

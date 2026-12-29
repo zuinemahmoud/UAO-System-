@@ -312,7 +312,7 @@ object BasicPitchEngine {
         try {
             synchronized(inferenceLock) {
                 env = Environment.create()
-                model = try {
+                val createdModel = try {
                     if (preferGpu) {
                         backendUsed = "GPU"
                         CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.GPU), env)
@@ -323,9 +323,10 @@ object BasicPitchEngine {
                     backendUsed = "CPU (fallback)"
                     CompiledModel.create(modelFile.absolutePath, CompiledModel.Options(Accelerator.CPU), env)
                 }
+                model = createdModel
 
-                inputBuffers = model!!.createInputBuffers()
-                outputBuffers = model!!.createOutputBuffers()
+                inputBuffers = createdModel.createInputBuffers()
+                outputBuffers = createdModel.createOutputBuffers()
                 require(inputBuffers.isNotEmpty() && outputBuffers.size >= 2) {
                     "Unexpected Basic Pitch LiteRT tensor layout (in=${inputBuffers.size}, out=${outputBuffers.size})"
                 }
@@ -353,8 +354,9 @@ object BasicPitchEngine {
                     if (released.get() || unloadRequested.get()) {
                         throw InterruptedException("Basic Pitch unloaded before inference step")
                     }
+                    val activeModel = model ?: throw InterruptedException("Basic Pitch model unavailable during inference step")
                     inputBuffers[0].writeFloat(winBuf)
-                    model!!.run(inputBuffers, outputBuffers)
+                    activeModel.run(inputBuffers, outputBuffers)
                     outputBuffers.map { it.readFloat() }
                 }
 

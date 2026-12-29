@@ -7,6 +7,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -375,14 +377,15 @@ fun HybridWorkflowDialog(
                     }
                 }
 
-                if (isBusy && busyMessage != null && stage != 2) {
+                val currentBusyMessage = busyMessage
+                if (isBusy && currentBusyMessage != null && stage != 2) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(busyMessage!!, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(currentBusyMessage, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
 
@@ -651,7 +654,7 @@ fun HybridWorkflowDialog(
                                         onClick = { showComparePanel = !showComparePanel },
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("compare_before_after_btn")
                                     ) {
-                                        Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text(if (showComparePanel) "Masquer Diff" else "Comparer avant/après", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -702,7 +705,7 @@ fun HybridWorkflowDialog(
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("undo_execution_btn")
                                         ) {
-                                            Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Annuler", maxLines = 1)
                                         }

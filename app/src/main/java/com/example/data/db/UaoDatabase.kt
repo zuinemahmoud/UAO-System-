@@ -208,6 +208,9 @@ interface PresetDao {
     @Query("SELECT * FROM presets ORDER BY isBuiltIn DESC, moduleId ASC, name ASC")
     fun observeAll(): Flow<List<PresetEntity>>
 
+    @Query("SELECT * FROM presets ORDER BY isBuiltIn DESC, moduleId ASC, name ASC")
+    suspend fun getAllOnce(): List<PresetEntity>
+
     @Query("SELECT COUNT(*) FROM presets")
     suspend fun count(): Int
 

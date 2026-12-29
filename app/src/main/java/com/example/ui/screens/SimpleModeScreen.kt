@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.autopilot.*
 import com.example.core.models.*
+import com.example.data.prefs.SimpleAiQuickOption
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
@@ -46,12 +47,24 @@ fun SimpleModeScreen(
     onPlayFile: (String, String, String) -> Unit,
     onSwitchToExpert: () -> Unit,
     onOpenAiCenter: () -> Unit,
-    onOpenLlmCenter: () -> Unit
+    onOpenLlmCenter: () -> Unit,
+    onRunAutoHq: (AudioTrackItem, SimpleGoalTarget, ExportFormat, (ProcessOutcome) -> Unit) -> Unit = { _, _, _, _ -> },
+    onQuickExport: (AudioTrackItem, ExportFormat) -> Unit = { _, _ -> },
+    enabledQuickOptions: Set<SimpleAiQuickOption> = SimpleAiQuickOption.defaultSet(),
+    latestOutputTrack: AudioTrackItem? = null,
+    onTriggerVoice: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
+    onOpenLatestOutput: () -> Unit = {},
+    onOpenModules: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenStartupChooser: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var showTrackPicker by remember { mutableStateOf(false) }
+    var autoGoal by remember { mutableStateOf(SimpleGoalTarget.STREAMING) }
+    var autoFormat by remember { mutableStateOf(ExportFormat.WAV_24) }
     var selections by remember(activeTrack?.id) {
         mutableStateOf(SimpleModeEngine.defaultSelectionsFromAnalysis(latestAnalysis?.takeIf { it.filePath == activeTrack?.filePath }))
     }
@@ -100,6 +113,142 @@ fun SimpleModeScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 0a. Interactive Simple IA Quick Options Hub (populated from startup chooser)
+            if (enabledQuickOptions.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("simple_mode_quick_options_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Options Simple IA actives",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                TextButton(
+                                    onClick = onOpenStartupChooser,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("simple_mode_customize_options_button")
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Personnaliser", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (SimpleAiQuickOption.AUTO_HQ in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = {
+                                                activeTrack?.let { tr ->
+                                                    onRunAutoHq(tr, autoGoal, autoFormat) { out -> finishedOutcome = out }
+                                                }
+                                            },
+                                            enabled = activeTrack != null && !isJobRunning,
+                                            leadingIcon = { Icon(Icons.Default.HighQuality, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Auto HQ", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_auto_hq")
+                                        )
+                                    }
+                                }
+                                if (SimpleAiQuickOption.VOICE_AI in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = onTriggerVoice,
+                                            leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Voix IA", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_voice_ai")
+                                        )
+                                    }
+                                }
+                                if (SimpleAiQuickOption.LIBRARY_OUTPUT in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenLatestOutput,
+                                            leadingIcon = { Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = {
+                                                Text(
+                                                    if (latestOutputTrack != null) "Output · ${latestOutputTrack.displayName}" else "Output",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            modifier = Modifier.widthIn(max = 200.dp).heightIn(min = 48.dp).testTag("simple_opt_chip_output")
+                                        )
+                                    }
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenLibrary,
+                                            leadingIcon = { Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Bibliothèque", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_library")
+                                        )
+                                    }
+                                }
+                                if (SimpleAiQuickOption.AI_MODELS in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenAiCenter,
+                                            leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Centre IA", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_ai_center")
+                                        )
+                                    }
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenLlmCenter,
+                                            leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Modèles LLM", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_llm")
+                                        )
+                                    }
+                                }
+                                if (SimpleAiQuickOption.QUICK_EXPORT in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = { activeTrack?.let { tr -> onQuickExport(tr, autoFormat) } },
+                                            enabled = activeTrack != null && !isJobRunning,
+                                            leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Export ${autoFormat.label}", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_export")
+                                        )
+                                    }
+                                }
+                                if (SimpleAiQuickOption.STUDIO_TOOLS in enabledQuickOptions) {
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenModules,
+                                            leadingIcon = { Icon(Icons.Default.Widgets, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Modules", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_modules")
+                                        )
+                                    }
+                                    item {
+                                        AssistChip(
+                                            onClick = onOpenSettings,
+                                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("Réglages", maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("simple_opt_chip_settings")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 0. Track Selection & Quick Import
             item {
                 Card(
@@ -182,6 +331,115 @@ fun SimpleModeScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Signal Test", maxLines = 1)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 0b. One-Tap Automatic High-Quality Transformation (International Standards)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("simple_mode_auto_hq_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HighQuality,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Mode Automatique · Haute Qualité",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    "Analyse + Cleaning (DC / De-Clip / clics) + Sublimation + Master V9 Pro aux normes internationales + Export vérifié (original intact).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+
+                        Text(
+                            "Norme internationale cible",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(SimpleGoalTarget.entries) { goal ->
+                                FilterChip(
+                                    selected = autoGoal == goal,
+                                    onClick = { autoGoal = goal },
+                                    label = { Text(goal.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("simple_auto_goal_${goal.name.lowercase(Locale.ROOT)}")
+                                )
+                            }
+                        }
+
+                        Text(
+                            "Format d'export final",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(ExportFormat.WAV_24, ExportFormat.FLAC, ExportFormat.MP3, ExportFormat.OPUS)) { fmt ->
+                                FilterChip(
+                                    selected = autoFormat == fmt,
+                                    onClick = { autoFormat = fmt },
+                                    label = { Text(fmt.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("simple_auto_fmt_${fmt.name.lowercase(Locale.ROOT)}")
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    activeTrack?.let { tr ->
+                                        onRunAutoHq(tr, autoGoal, autoFormat) { out ->
+                                            finishedOutcome = out
+                                        }
+                                    }
+                                },
+                                enabled = activeTrack != null && !isJobRunning,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("simple_mode_auto_hq_button")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isJobRunning) "Traitement Auto HQ…" else "Transformer en HQ (Auto)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    activeTrack?.let { tr -> onQuickExport(tr, autoFormat) }
+                                },
+                                enabled = activeTrack != null && !isJobRunning,
+                                modifier = Modifier
+                                    .heightIn(min = 52.dp)
+                                    .testTag("simple_mode_quick_export_button")
+                            ) {
+                                Icon(Icons.Default.FileDownload, contentDescription = "Exporter rapidement", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Exporter", maxLines = 1)
                             }
                         }
                     }
@@ -522,9 +780,21 @@ fun SimpleModeScreen(
                                     Text("Résultat (B)", maxLines = 1)
                                 }
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    val target = tracks.firstOrNull { it.filePath == done.outputPath } ?: activeTrack
+                                    if (target != null) onQuickExport(target, autoFormat)
+                                },
+                                enabled = !isJobRunning,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simple_mode_done_export_button")
+                            ) {
+                                Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Exporter ce résultat (${autoFormat.label})")
+                            }
                             TextButton(
                                 onClick = onSwitchToExpert,
-                                modifier = Modifier.align(Alignment.End)
+                                modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
                             ) {
                                 Text("Inspecter les détails dans la Bibliothèque (Mode Expert)")
                             }

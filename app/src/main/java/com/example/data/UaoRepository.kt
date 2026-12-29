@@ -41,173 +41,308 @@ class UaoRepository(
     val v7AuditReportsFlow: Flow<List<V7AuditReportEntity>> = db.v7AuditReportDao().observeAll()
 
     suspend fun seedDefaultPresetsIfEmpty() = withContext(Dispatchers.IO) {
-        if (db.presetDao().count() > 0) return@withContext
-        val now = System.currentTimeMillis()
-        val builtIns = listOf(
-            PresetEntity(
-                name = "UAO-V9 Balanced (-14 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Streaming-ready dynamic balance with gentle air shelf and -1.0 dBTP ceiling.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -14.0); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
-                    put("lowShelfDb", 0.8); put("lowMidDipDb", -0.7); put("presenceDb", 0.9)
-                    put("airShelfDb", 1.1); put("compThresholdDb", -16.0); put("compRatio", 2.5); put("stereoWidth", 1.08)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "UAO-V9 Broadcast (-16 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Conservative headroom for podcast, video, and broadcast loudness targets.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -16.0); put("ceilingDbtp", -1.5); put("highPassHz", 40.0)
-                    put("lowShelfDb", 0.2); put("lowMidDipDb", -1.0); put("presenceDb", 1.4)
-                    put("airShelfDb", 0.6); put("compThresholdDb", -18.0); put("compRatio", 2.8); put("stereoWidth", 1.0)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "UAO-V9 Loud Club (-10.5 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Higher density and punch for electronic masters with strict -0.8 dBTP guard.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -10.5); put("ceilingDbtp", -0.8); put("highPassHz", 30.0)
-                    put("lowShelfDb", 1.4); put("lowMidDipDb", -0.8); put("presenceDb", 1.0)
-                    put("airShelfDb", 1.3); put("compThresholdDb", -14.0); put("compRatio", 3.2); put("stereoWidth", 1.14)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Gentle Vinyl & Voice Clean",
-                moduleId = ModuleType.CLEANING.id,
-                description = "DC removal, 35 Hz HPF, moderate click repair, and transparent noise gate.",
-                parametersJson = JSONObject().apply {
-                    put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 35.0)
-                    put("clickRepairEnabled", true); put("clickSensitivity", 0.65); put("noiseGateEnabled", false)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Studio WAV 24-bit / 48 kHz",
-                moduleId = ModuleType.EXPORT.id,
-                description = "Lossless archival master export verified after write.",
-                parametersJson = JSONObject().apply {
-                    put("format", ExportFormat.WAV_24.name); put("sampleRate", 48000); put("channels", 2)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Hip-Hop / Trap Sub (-10 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Anchored mono sub below 135 Hz, punchy limiter & crisp highs.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -10.0); put("ceilingDbtp", -0.8); put("highPassHz", 26.0)
-                    put("lowShelfDb", 1.6); put("lowMidDipDb", -1.0); put("presenceDb", 0.9)
-                    put("airShelfDb", 1.4); put("compThresholdDb", -14.5); put("compRatio", 3.0); put("stereoWidth", 1.10)
-                    put("monoMakerHz", 135.0); put("saturationDrive", 0.24); put("softClipEnabled", true)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Acoustic Intimate (-16 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Gentle dynamics preserving acoustic resonance and stereo air.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -16.0); put("ceilingDbtp", -1.2); put("highPassHz", 28.0)
-                    put("lowShelfDb", 0.4); put("lowMidDipDb", -0.6); put("presenceDb", 0.7)
-                    put("airShelfDb", 1.3); put("compThresholdDb", -19.0); put("compRatio", 1.8); put("stereoWidth", 1.08)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Lo-Fi Warm Tape (-14.5 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Cozy analog warmth with softened top end and subtle saturation.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -14.5); put("ceilingDbtp", -1.2); put("highPassHz", 32.0)
-                    put("lowShelfDb", 1.8); put("lowMidDipDb", 0.0); put("presenceDb", -0.4)
-                    put("airShelfDb", -1.5); put("compThresholdDb", -18.0); put("compRatio", 2.4); put("stereoWidth", 1.0)
-                    put("saturationDrive", 0.34)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Classical Pure (-20 LUFS)",
-                moduleId = ModuleType.MASTER.id,
-                description = "Wide dynamic range preservation for orchestral & acoustic masters.",
-                parametersJson = JSONObject().apply {
-                    put("targetLufs", -20.0); put("ceilingDbtp", -1.5); put("highPassHz", 18.0)
-                    put("lowShelfDb", 0.0); put("lowMidDipDb", 0.0); put("presenceDb", 0.0)
-                    put("airShelfDb", 0.5); put("compThresholdDb", -12.0); put("compRatio", 1.3); put("stereoWidth", 1.04)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "De-Hum EU 50 Hz + DC Fix",
-                moduleId = ModuleType.CLEANING.id,
-                description = "Removes 50 Hz European mains hum, DC offset and sub-rumble.",
-                parametersJson = JSONObject().apply {
-                    put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 32.0)
-                    put("deHumEnabled", true); put("deHumHz", 50); put("clickRepairEnabled", false)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "De-Hum US 60 Hz + De-Click",
-                moduleId = ModuleType.CLEANING.id,
-                description = "Removes 60 Hz North American hum, impulse clicks & DC offset.",
-                parametersJson = JSONObject().apply {
-                    put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 36.0)
-                    put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true); put("clickSensitivity", 0.7)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "Podcast Clean & Gate",
-                moduleId = ModuleType.CLEANING.id,
-                description = "High-pass 55 Hz, de-clip rescue & transparent pause gate.",
-                parametersJson = JSONObject().apply {
-                    put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 55.0)
-                    put("deClipEnabled", true); put("clickRepairEnabled", true); put("clickSensitivity", 0.6)
-                    put("noiseGateEnabled", true)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "FLAC 24-bit Archive",
-                moduleId = ModuleType.EXPORT.id,
-                description = "Lossless RFC 9639 FLAC compression keeping studio resolution.",
-                parametersJson = JSONObject().apply {
-                    put("format", ExportFormat.FLAC.name); put("sampleRate", 48000); put("channels", 2)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            ),
-            PresetEntity(
-                name = "MP3 320 kbps Universal",
-                moduleId = ModuleType.EXPORT.id,
-                description = "Wide compatibility high-bitrate MP3 export (Jump3r offline).",
-                parametersJson = JSONObject().apply {
-                    put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2)
-                }.toString(),
-                isBuiltIn = true,
-                updatedAt = now
-            )
-        )
-        db.presetDao().insertAll(builtIns)
+        ensureCuratedPresetsSeeded()
     }
+
+    suspend fun ensureCuratedPresetsSeeded(): Int = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existingKeys = db.presetDao().getAllOnce()
+            .map { it.name.trim().lowercase() to it.moduleId.trim().lowercase() }
+            .toSet()
+        val missing = builtInPresetsCatalog(now).filter { candidate ->
+            (candidate.name.trim().lowercase() to candidate.moduleId.trim().lowercase()) !in existingKeys
+        }
+        if (missing.isNotEmpty()) {
+            db.presetDao().insertAll(missing)
+        }
+        missing.size
+    }
+
+    private fun builtInPresetsCatalog(now: Long): List<PresetEntity> = listOf(
+        PresetEntity(
+            name = "UAO-V9 Balanced (-14 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Streaming-ready dynamic balance with gentle air shelf and -1.0 dBTP ceiling.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -14.0); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
+                put("lowShelfDb", 0.8); put("lowMidDipDb", -0.7); put("presenceDb", 0.9)
+                put("airShelfDb", 1.1); put("compThresholdDb", -16.0); put("compRatio", 2.5); put("stereoWidth", 1.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "UAO-V9 Broadcast (-16 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Conservative headroom for podcast, video, and broadcast loudness targets.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -16.0); put("ceilingDbtp", -1.5); put("highPassHz", 40.0)
+                put("lowShelfDb", 0.2); put("lowMidDipDb", -1.0); put("presenceDb", 1.4)
+                put("airShelfDb", 0.6); put("compThresholdDb", -18.0); put("compRatio", 2.8); put("stereoWidth", 1.0)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "UAO-V9 Loud Club (-10.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Higher density and punch for electronic masters with strict -0.8 dBTP guard.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -10.5); put("ceilingDbtp", -0.8); put("highPassHz", 30.0)
+                put("lowShelfDb", 1.4); put("lowMidDipDb", -0.8); put("presenceDb", 1.0)
+                put("airShelfDb", 1.3); put("compThresholdDb", -14.0); put("compRatio", 3.2); put("stereoWidth", 1.14)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Gentle Vinyl & Voice Clean",
+            moduleId = ModuleType.CLEANING.id,
+            description = "DC removal, 35 Hz HPF, moderate click repair, and transparent noise gate.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 35.0)
+                put("clickRepairEnabled", true); put("clickSensitivity", 0.65); put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Studio WAV 24-bit / 48 kHz",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Lossless archival master export verified after write.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.WAV_24.name); put("sampleRate", 48000); put("channels", 2)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Hip-Hop / Trap Sub (-10 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Anchored mono sub below 135 Hz, punchy limiter & crisp highs.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -10.0); put("ceilingDbtp", -0.8); put("highPassHz", 26.0)
+                put("lowShelfDb", 1.6); put("lowMidDipDb", -1.0); put("presenceDb", 0.9)
+                put("airShelfDb", 1.4); put("compThresholdDb", -14.5); put("compRatio", 3.0); put("stereoWidth", 1.10)
+                put("monoMakerHz", 135.0); put("saturationDrive", 0.24); put("softClipEnabled", true)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Acoustic Intimate (-16 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Gentle dynamics preserving acoustic resonance and stereo air.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -16.0); put("ceilingDbtp", -1.2); put("highPassHz", 28.0)
+                put("lowShelfDb", 0.4); put("lowMidDipDb", -0.6); put("presenceDb", 0.7)
+                put("airShelfDb", 1.3); put("compThresholdDb", -19.0); put("compRatio", 1.8); put("stereoWidth", 1.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Lo-Fi Warm Tape (-14.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Cozy analog warmth with softened top end and subtle saturation.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -14.5); put("ceilingDbtp", -1.2); put("highPassHz", 32.0)
+                put("lowShelfDb", 1.8); put("lowMidDipDb", 0.0); put("presenceDb", -0.4)
+                put("airShelfDb", -1.5); put("compThresholdDb", -18.0); put("compRatio", 2.4); put("stereoWidth", 1.0)
+                put("saturationDrive", 0.34)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Classical Pure (-20 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Wide dynamic range preservation for orchestral & acoustic masters.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -20.0); put("ceilingDbtp", -1.5); put("highPassHz", 18.0)
+                put("lowShelfDb", 0.0); put("lowMidDipDb", 0.0); put("presenceDb", 0.0)
+                put("airShelfDb", 0.5); put("compThresholdDb", -12.0); put("compRatio", 1.3); put("stereoWidth", 1.04)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Vocals Crisp Modern (-14 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Clarté vocale ciblée, contrôle de sibilance et grave centré mono.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -14.0); put("ceilingDbtp", -1.0); put("highPassHz", 36.0)
+                put("lowShelfDb", 0.2); put("lowMidDipDb", -1.2); put("presenceDb", 1.8)
+                put("airShelfDb", 1.4); put("compThresholdDb", -17.0); put("compRatio", 2.7); put("stereoWidth", 1.06)
+                put("monoMakerHz", 100.0); put("deEsserAmount", 0.42); put("saturationDrive", 0.16)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Podcast / Voix Broadcast (-16 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Voix parlée homogène, anti-sibilance renforcée et marge -1.5 dBTP.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -16.0); put("ceilingDbtp", -1.5); put("highPassHz", 55.0)
+                put("lowShelfDb", -0.4); put("lowMidDipDb", -1.3); put("presenceDb", 1.7)
+                put("airShelfDb", 0.8); put("compThresholdDb", -18.5); put("compRatio", 3.0); put("stereoWidth", 0.96)
+                put("monoMakerHz", 140.0); put("deEsserAmount", 0.48); put("saturationDrive", 0.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Afro / Synth Pop Wide (-12 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Assise rythmique chaude, largeur stéréo aérée et air soyeux.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -12.0); put("ceilingDbtp", -0.9); put("highPassHz", 28.0)
+                put("lowShelfDb", 1.2); put("lowMidDipDb", -0.9); put("presenceDb", 1.1)
+                put("airShelfDb", 1.5); put("compThresholdDb", -15.5); put("compRatio", 2.8); put("stereoWidth", 1.15)
+                put("sideAirDb", 0.9); put("monoMakerHz", 115.0); put("saturationDrive", 0.20)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "EDM Festival Punch (-9.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Impact maximal club/festival avec soft-clipping calibré à -0.8 dBTP.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -9.5); put("ceilingDbtp", -0.8); put("highPassHz", 30.0)
+                put("lowShelfDb", 1.5); put("lowMidDipDb", -1.1); put("presenceDb", 1.2)
+                put("airShelfDb", 1.6); put("compThresholdDb", -13.5); put("compRatio", 3.4); put("stereoWidth", 1.16)
+                put("monoMakerHz", 125.0); put("saturationDrive", 0.28); put("softClipEnabled", true)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "De-Hum EU 50 Hz + DC Fix",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Removes 50 Hz European mains hum, DC offset and sub-rumble.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 32.0)
+                put("deHumEnabled", true); put("deHumHz", 50); put("clickRepairEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "De-Hum US 60 Hz + De-Click",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Removes 60 Hz North American hum, impulse clicks & DC offset.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 36.0)
+                put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true); put("clickSensitivity", 0.7)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Podcast Clean & Gate",
+            moduleId = ModuleType.CLEANING.id,
+            description = "High-pass 55 Hz, de-clip rescue & transparent pause gate.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 55.0)
+                put("deClipEnabled", true); put("clickRepairEnabled", true); put("clickSensitivity", 0.6)
+                put("noiseGateEnabled", true)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "De-Sibilance + Warm Clean",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Réparation douce des crêtes, coupe-bas 42 Hz et suppression des clics vocaux.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 42.0)
+                put("deClipEnabled", true); put("clickRepairEnabled", true); put("clickSensitivity", 0.55)
+                put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "FLAC 24-bit Archive",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Lossless RFC 9639 FLAC compression keeping studio resolution.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.FLAC.name); put("sampleRate", 48000); put("channels", 2)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Studio Archival WAV 24-bit / 96 kHz",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Master haute résolution non compressé pour archivage et gravure.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.WAV_24.name); put("sampleRate", 96000); put("channels", 2)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Streaming & Réseaux AAC 256k",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Export M4A AAC-LC 48 kHz optimisé pour lecture mobile et partage social.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "MP3 320 kbps Universal",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Wide compatibility high-bitrate MP3 export (Jump3r offline).",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Vinyl Warm Analog (-13 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Gentle harmonic warmth, soft glue compression, and rounded top end for analog-style masters.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -13.0); put("ceilingDbtp", -1.0); put("highPassHz", 26.0)
+                put("lowShelfDb", 1.1); put("lowMidDipDb", -0.4); put("presenceDb", 0.5)
+                put("airShelfDb", 0.3); put("compThresholdDb", -15.5); put("compRatio", 2.1)
+                put("saturationDrive", 0.18); put("stereoWidth", 1.04)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Lo-Fi Chill Tape (-15 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Intimate dynamics, subtle tape saturation, and cozy midrange for lo-fi and beat tapes.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -15.0); put("ceilingDbtp", -1.2); put("highPassHz", 32.0)
+                put("lowShelfDb", 1.5); put("lowMidDipDb", -0.3); put("presenceDb", -0.6)
+                put("airShelfDb", -1.4); put("compThresholdDb", -18.0); put("compRatio", 2.4)
+                put("saturationDrive", 0.28); put("stereoWidth", 0.98)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "De-Hum US 60 Hz + Clarity",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Targets 60 Hz North American mains hum with DC offset removal and gentle sub-rumble HPF.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 42.0)
+                put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true)
+                put("clickSensitivity", 0.55); put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        )
+    )
 
     suspend fun importAudioFromUri(uri: Uri): AudioTrackItem = withContext(Dispatchers.IO) {
         val (file, safeName) = storage.importFromUri(uri)
@@ -837,6 +972,9 @@ class UaoRepository(
         onProgress: (Float, String) -> Unit
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
+        if (!src.exists() || !src.isFile) {
+            throw java.io.FileNotFoundException("Fichier audio introuvable : ${src.name}")
+        }
         val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val useExportExt = if (config.enableExport && exportParams.format.supportedNatively) exportParams.format.extension else "wav"
@@ -919,7 +1057,14 @@ class UaoRepository(
                     executedStages.add("Export (${exportParams.format.label})")
                     out
                 } else {
-                    currentWav
+                    if (currentWav.canonicalPath == src.canonicalPath) {
+                        val copyTemp = newTemp("pipe_passthrough")
+                        currentWav.copyTo(copyTemp, overwrite = true)
+                        executedStages.add("Copie bit-perfect")
+                        copyTemp
+                    } else {
+                        currentWav
+                    }
                 }
 
                 PathSecurity.atomicCommit(finalTemp, targetFile, storage.dataRoot)
@@ -980,6 +1125,26 @@ class UaoRepository(
             )
         }
 
+    suspend fun duplicatePreset(preset: PresetEntity): PresetEntity = withContext(Dispatchers.IO) {
+        val existingNames = db.presetDao().getAllOnce().map { it.name.trim().lowercase() }.toSet()
+        var candidate = "${preset.name.trim()} (Copie)"
+        var idx = 2
+        while (candidate.lowercase() in existingNames) {
+            candidate = "${preset.name.trim()} (Copie $idx)"
+            idx++
+        }
+        val copy = PresetEntity(
+            name = candidate,
+            moduleId = preset.moduleId,
+            description = preset.description,
+            parametersJson = preset.parametersJson,
+            isBuiltIn = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        val id = db.presetDao().insert(copy)
+        copy.copy(id = id)
+    }
+
     suspend fun deleteCustomPreset(id: Long) = withContext(Dispatchers.IO) {
         db.presetDao().deleteCustomById(id)
     }
@@ -987,6 +1152,9 @@ class UaoRepository(
     suspend fun importPresetsJson(rawJson: String): Int = withContext(Dispatchers.IO) {
         val root = JSONObject(rawJson)
         val arr: JSONArray = root.getJSONArray("presets")
+        val existingKeys = db.presetDao().getAllOnce()
+            .map { it.name.trim().lowercase() to it.moduleId.trim().lowercase() }
+            .toMutableSet()
         var imported = 0
         val now = System.currentTimeMillis()
         for (i in 0 until arr.length()) {
@@ -994,7 +1162,9 @@ class UaoRepository(
             val name = obj.optString("name").trim()
             val moduleId = obj.optString("module_id").trim()
             val params = obj.optString("parameters_json").trim()
-            if (name.isNotEmpty() && moduleId.isNotEmpty() && params.isNotEmpty()) {
+            val key = name.lowercase() to moduleId.lowercase()
+            if (name.isNotEmpty() && moduleId.isNotEmpty() && params.isNotEmpty() && key !in existingKeys) {
+                existingKeys.add(key)
                 db.presetDao().insert(
                     PresetEntity(
                         name = name,

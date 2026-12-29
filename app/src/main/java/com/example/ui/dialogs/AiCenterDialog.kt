@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AltRoute
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -154,7 +156,7 @@ fun AiCenterDialog(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Navigation Tabs
-                TabRow(
+                PrimaryTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.clip(RoundedCornerShape(12.dp))
@@ -175,7 +177,7 @@ fun AiCenterDialog(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
                         text = { Text("Fallback") },
-                        icon = { Icon(Icons.Default.AltRoute, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        icon = { Icon(Icons.AutoMirrored.Filled.AltRoute, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     )
                     Tab(
                         selected = selectedTab == 3,
@@ -197,20 +199,22 @@ fun AiCenterDialog(
                             .padding(bottom = 8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
-                            IconButton(
-                                onClick = { statusMessage = null },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { statusMessage = null }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Fermer le message",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -289,7 +293,7 @@ fun AiCenterDialog(
                                     modelName = editModel,
                                     requiresApiKey = editApiKey.isNotBlank() || editType.defaultRequiresKey
                                 ) ?: AiProviderProfile(
-                                    id = if (editingProviderId == "new" || editingProviderId == null) "custom_${System.currentTimeMillis() % 100000}" else editingProviderId!!,
+                                    id = editingProviderId?.takeIf { it != "new" } ?: "custom_${System.currentTimeMillis() % 100000}",
                                     displayName = editDisplayName,
                                     type = editType,
                                     endpointUrl = resolvedEndpoint,
@@ -406,12 +410,12 @@ private fun ProvidersHubTab(
                         label = { Text("1. $p1", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
                         onClick = {},
                         label = { Text("2. $b1", style = MaterialTheme.typography.labelSmall) }
                     )
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                     AssistChip(
                         onClick = {},
                         label = { Text("3. $b2", style = MaterialTheme.typography.labelSmall) }

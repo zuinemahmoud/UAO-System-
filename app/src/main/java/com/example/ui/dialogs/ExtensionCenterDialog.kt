@@ -171,13 +171,21 @@ fun ExtensionCenterDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall)
-                            IconButton(onClick = { statusMessage = null }, modifier = Modifier.size(20.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            IconButton(onClick = { statusMessage = null }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Fermer le message",
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }

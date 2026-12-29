@@ -2,8 +2,18 @@ package com.example.core.autopilot
 
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
+import com.example.core.cover.CoverPatternType
+import com.example.core.cover.CoverProjectStore
 import com.example.core.dsp.AudioAnalyzer
 import com.example.core.dsp.AudioComparator
+import com.example.core.dsp.SampleAnalysis
+import com.example.core.dsp.VocalParams
+import com.example.core.dsp.VocalPreset
+import com.example.core.live.LiveDspParams
+import com.example.core.midi.HarmonicAnalysis
+import com.example.core.midi.MidiEngine
+import com.example.core.midi.MidiGenRole
+import com.example.core.midi.MidiScaleType
 import com.example.core.models.*
 import com.example.core.security.PathSecurity
 import java.io.File
@@ -19,7 +29,19 @@ data class ContextualAutoSuggestion(
     val masterParams: MasterParams? = null,
     val exportParams: ExportParams? = null,
     val metadataDraft: MetadataDraft? = null,
-    val watermarkStrength: WatermarkStrength? = null
+    val watermarkStrength: WatermarkStrength? = null,
+    val vocalParams: VocalParams? = null,
+    val liveParams: LiveDspParams? = null,
+    val recommendedFxModules: List<ModuleType> = emptyList(),
+    val editorSuggestedRange: Pair<Float, Float>? = null,
+    val editorSuggestedGainDb: Float? = null,
+    val sampleSuggestedCrossfadeMs: Int? = null,
+    val midiSuggestedBpm: Int? = null,
+    val midiSuggestedRoot: Int? = null,
+    val midiSuggestedScale: MidiScaleType? = null,
+    val midiSuggestedRole: MidiGenRole? = null,
+    val coverSuggestedPattern: CoverPatternType? = null,
+    val coverSuggestedPaletteId: String? = null
 )
 
 data class AlbumTrackPlanItem(
@@ -346,6 +368,317 @@ object ContextualAutoEngine {
             skippedCleanCount = skipped,
             items = items,
             summary = "Album Auto: ${items.size} track(s), target ${"%.1f".format(albumTarget)} LUFS · $skipped clean track(s) preserved untouched."
+        )
+    }
+
+    fun suggestForAudioEditor(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val durationMs = (track?.durationMs ?: 0L).coerceAtLeast(1L)
+        val silences = analysis?.silenceRegions.orEmpty()
+        val leadingEnd = silences.firstOrNull { it.startMs <= 250L }?.endMs ?: 0L
+        val trailingStart = silences.lastOrNull { it.endMs >= durationMs - 300L }?.startMs ?: durationMs
+        var startFrac = (leadingEnd.toFloat() / durationMs.toFloat()).coerceIn(0f, 0.25f)
+        var endFrac = (trailingStart.toFloat() / durationMs.toFloat()).coerceIn(0.75f, 1f)
+        if (endFrac - startFrac < 0.1f) {
+            startFrac = 0f
+            endFrac = 1f
+        }
+        val gainDb = when {
+            analysis == null -> 0f
+            analysis.samplePeakDbfs < -4.0 && analysis.lufsIntegrated < -20.0 ->
+                ((-1.5 - analysis.samplePeakDbfs).toFloat()).coerceIn(0f, 6f)
+            analysis.samplePeakDbfs > -0.3 -> -1.5f
+            else -> 0f
+        }
+        val trimmed = startFrac > 0.01f || endFrac < 0.99f
+        val rationale = when {
+            analysis == null -> "Lancez d'abord Analyse (01) pour détecter les silences d'entrée/sortie. Sélection 0–100% et fondu doux 350 ms proposés."
+            trimmed -> "Silences détectés aux bords : sélection calée sur ${(startFrac * 100).toInt()}%–${(endFrac * 100).toInt()}%, gain ${if (gainDb >= 0) "+" else ""}${"%.1f".format(gainDb)} dB, fondu 350 ms."
+            gainDb != 0f -> "Bords propres : ajustement headroom proposé (${if (gainDb >= 0) "+" else ""}${"%.1f".format(gainDb)} dB) sans découpe."
+            else -> "Durée et bords déjà propres (${silences.size} silence(s) mineurs) : copie non destructive prête pour fade ou normalisation."
+        }
+        return ContextualAutoSuggestion(
+            module = ModuleType.AUDIO_EDITOR,
+            title = if (trimmed || gainDb != 0f) "Auto Éditeur : Sélection & Gain Optimisés" else "Auto Éditeur : Bords Propres",
+            rationale = rationale,
+            shouldProcess = trimmed || gainDb != 0f,
+            editorSuggestedRange = startFrac to endFrac,
+            editorSuggestedGainDb = gainDb
+        )
+    }
+
+    fun suggestForVocal(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val nameLower = track?.displayName?.lowercase().orEmpty()
+        val isPodcast = "podcast" in nameLower || "voice" in nameLower || "voix" in nameLower || "talk" in nameLower
+        val bands = analysis?.spectrumBandsDb.orEmpty()
+        val subDb = bands.getOrNull(0) ?: -34.0
+        val warmDb = bands.getOrNull(2) ?: -26.0
+        val presenceBandDb = bands.getOrNull(6) ?: -26.0
+        val sibDb = bands.getOrNull(7) ?: -28.0
+        val lra = analysis?.loudnessRangeLu ?: 7.5
+        val basePreset = if (isPodcast) VocalPreset.PODCAST_CLEAN else VocalPreset.LEAD_VOCAL
+
+        val hpfHz = when {
+            subDb > -24.0 -> 105f
+            isPodcast -> 88f
+            else -> 82f
+        }
+        val deEss = when {
+            sibDb > presenceBandDb + 1.5 -> 0.52f
+            sibDb > -24.0 -> 0.42f
+            else -> 0.28f
+        }
+        val warmth = if (warmDb > -18.0) -0.8f else if (warmDb < -34.0) 1.6f else basePreset.warmthDb
+        val presence = if (presenceBandDb < -30.0) 2.6f else basePreset.presenceDb
+        val compRatio = if (lra > 9.5) 3.8f else if (lra < 4.5) 2.1f else basePreset.compRatio
+        val deHum = "hum" in nameLower || subDb > -22.0
+        val params = VocalParams(
+            presetName = "IA · ${basePreset.label}",
+            hpfHz = hpfHz,
+            deHum50 = deHum,
+            deEssAmount = deEss,
+            warmthDb = warmth,
+            presenceDb = presence,
+            compRatio = compRatio,
+            gateThresholdDb = if (isPodcast) -46f else -52f,
+            echoMix = if (isPodcast) 0f else 0.12f,
+            delayMs = 110f,
+            reverbMix = if (isPodcast) 0f else 0.10f,
+            doubleTrackWidth = if (isPodcast) 0f else 0.14f,
+            normalizeToMinus1Db = true
+        )
+        return ContextualAutoSuggestion(
+            module = ModuleType.VOCAL_STUDIO,
+            title = "Config Vocale IA : ${if (isPodcast) "Voix Parlée / Podcast" else "Chant Clair & Présent"}",
+            rationale = "HPF ${hpfHz.toInt()} Hz${if (deHum) " + De-Hum 50Hz" else ""}, De-Esser ${(deEss * 100).toInt()}%, Chaleur ${"%.1f".format(warmth)} dB, Présence ${"%.1f".format(presence)} dB, Comp ${"%.1f".format(compRatio)}:1.",
+            shouldProcess = true,
+            vocalParams = params
+        )
+    }
+
+    fun suggestForSample(
+        track: AudioTrackItem?,
+        sampleAnalysis: SampleAnalysis?,
+        analysis: AnalysisResult?
+    ): ContextualAutoSuggestion {
+        val bpm = (sampleAnalysis?.estimatedBpm ?: 0.0).toFloat()
+        val transientCount = sampleAnalysis?.transientPositionsFraction?.size ?: 0
+        val crossfadeMs = when {
+            bpm >= 135f -> 45
+            bpm in 90f..134f -> 75
+            transientCount > 16 -> 50
+            else -> 110
+        }
+        val headroomMsg = if ((analysis?.samplePeakDbfs ?: -1.0) > -0.3) {
+            "Crête proche de 0 dBFS : export boucle recommandé avec marge."
+        } else {
+            "Headroom sain pour export boucle ou pitch-shift."
+        }
+        val summary = buildString {
+            if (bpm > 0f) append("Tempo mesuré ${"%.1f".format(bpm)} BPM ($transientCount transitoire(s)). ")
+            else append("Lancez 'Detect BPM & Transients' pour mesurer les attaques. ")
+            append("Crossfade boucle optimal : $crossfadeMs ms. $headroomMsg")
+        }
+        return ContextualAutoSuggestion(
+            module = ModuleType.SAMPLE_STUDIO,
+            title = "Auto Sample : Boucle $crossfadeMs ms",
+            rationale = summary,
+            shouldProcess = true,
+            sampleSuggestedCrossfadeMs = crossfadeMs
+        )
+    }
+
+    fun suggestFxChain(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val modules = mutableListOf<ModuleType>()
+        if (analysis == null) {
+            modules += listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE)
+            return ContextualAutoSuggestion(
+                module = ModuleType.FX_RACK,
+                title = "Chaîne FX Standard : Analyse → Clean → Enhance → Master",
+                rationale = "Aucune mesure active : commencez par Analyse (01) pour cibler les modules FX utiles sans traitement superflu.",
+                shouldProcess = true,
+                recommendedFxModules = modules
+            )
+        }
+        val diag = AutopilotDecisionEngine.diagnose(analysis, track)
+        if (diag.needsCleaning) modules += ModuleType.CLEANING
+        if (diag.signalProfile.contains("Voice", ignoreCase = true)) modules += ModuleType.VOCAL_STUDIO
+        if (diag.needsEnhance) modules += ModuleType.ENHANCE
+        if (diag.needsMastering) modules += ModuleType.MASTER
+        if (modules.isEmpty()) modules += listOf(ModuleType.COMPARE, ModuleType.EXPORT)
+        return ContextualAutoSuggestion(
+            module = ModuleType.FX_RACK,
+            title = "Chaîne FX Recommandée (${modules.size} module(s))",
+            rationale = "Ordre DSP calculé d'après l'analyse : ${modules.joinToString(" → ") { it.title }}.",
+            shouldProcess = diag.needsCleaning || diag.needsEnhance || diag.needsMastering,
+            recommendedFxModules = modules
+        )
+    }
+
+    fun suggestForMidi(
+        track: AudioTrackItem?,
+        harmonicAnalysis: HarmonicAnalysis?,
+        analysis: AnalysisResult?
+    ): ContextualAutoSuggestion {
+        val root = harmonicAnalysis?.let {
+            MidiEngine.NOTE_NAMES.indexOf(it.estimatedKey).takeIf { idx -> idx >= 0 }
+        } ?: 0
+        val scale = when {
+            harmonicAnalysis?.mode?.equals("Major", true) == true -> MidiScaleType.MAJOR
+            track?.displayName?.contains("dark", true) == true -> MidiScaleType.PHRYGIAN
+            else -> MidiScaleType.MINOR
+        }
+        val lra = analysis?.loudnessRangeLu ?: 7.0
+        val role = when {
+            (analysis?.spectrumBandsDb?.getOrNull(1) ?: -30.0) > -20.0 -> MidiGenRole.MELODY
+            lra < 5.0 -> MidiGenRole.ARPEGGIO
+            else -> MidiGenRole.CHORDS
+        }
+        val bpm = when {
+            track?.displayName?.contains("140") == true -> 140
+            track?.displayName?.contains("128") == true -> 128
+            lra < 5.5 -> 126
+            else -> 118
+        }
+        val noteName = MidiEngine.NOTE_NAMES.getOrElse(root) { "C" }
+        return ContextualAutoSuggestion(
+            module = ModuleType.MIDI_STUDIO,
+            title = "Auto Harmonie MIDI : $noteName ${scale.label} · ${role.label}",
+            rationale = "Tonique $noteName (${scale.label}), rôle ${role.label}, tempo suggéré $bpm BPM. Utilisez Basic Pitch pour transcrire la piste active.",
+            shouldProcess = true,
+            midiSuggestedBpm = bpm,
+            midiSuggestedRoot = root,
+            midiSuggestedScale = scale,
+            midiSuggestedRole = role
+        )
+    }
+
+    fun suggestForLive(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val bands = analysis?.spectrumBandsDb.orEmpty()
+        val low = bands.getOrNull(1) ?: -26.0
+        val mid = bands.getOrNull(4) ?: -24.0
+        val high = bands.getOrNull(7) ?: -28.0
+        val lra = analysis?.loudnessRangeLu ?: 8.0
+        val corr = analysis?.stereoCorrelation ?: 0.85
+
+        val lowDb = when {
+            low > -18.0 -> -2.0f
+            low < -34.0 -> 1.5f
+            else -> 0.5f
+        }
+        val midDb = if (mid > -19.0) -1.5f else 0.3f
+        val highDb = when {
+            high < -34.0 -> 2.0f
+            high > -18.0 -> -1.0f
+            else -> 0.8f
+        }
+        val compThresh = if (lra > 10.0) -18f else -14f
+        val compRatio = if (lra > 10.0) 2.8f else 2.0f
+        val params = LiveDspParams(
+            liveEnabled = true,
+            bypass = false,
+            monoFoldDown = corr < 0.05,
+            inputGainDb = if ((analysis?.lufsIntegrated ?: -14.0) < -20.0) 3.0f else 0f,
+            lowEqDb = lowDb,
+            midEqDb = midDb,
+            highEqDb = highDb,
+            compThresholdDb = compThresh,
+            compRatio = compRatio,
+            saturationDrive = 0.10f,
+            limiterCeilingDb = -0.8f,
+            outputGainDb = 0f
+        )
+        return ContextualAutoSuggestion(
+            module = ModuleType.LIVE_CONSOLE,
+            title = "Preset LIVE IA : Équilibre Direct (-0.8 dBTP)",
+            rationale = "EQ (${"%.1f".format(lowDb)} / ${"%.1f".format(midDb)} / ${"%.1f".format(highDb)} dB), Comp ${"%.1f".format(compRatio)}:1 à ${compThresh.toInt()} dB, plafond -0.8 dBTP sans écrêtage.",
+            shouldProcess = true,
+            liveParams = params
+        )
+    }
+
+    fun suggestForVisualizer(
+        track: AudioTrackItem?,
+        peakL: Float,
+        peakR: Float,
+        correlation: Float,
+        analysis: AnalysisResult?
+    ): ContextualAutoSuggestion {
+        val hotPeak = maxOf(peakL, peakR) > 0.94f || (analysis?.truePeakDbtp ?: -2.0) > -0.3
+        val lowCorr = correlation < 0.15f || (analysis?.stereoCorrelation ?: 1.0) < 0.15
+        val verdict = buildString {
+            if (hotPeak) append("Attention : crête élevée (> -0.5 dBFS), réduisez le gain de sortie ou activez le limiteur. ")
+            if (lowCorr) append("Phase stéréo étroite ou négative (${"%.2f".format(correlation)}) : vérifiez le Mono-Maker. ")
+            if (!hotPeak && !lowCorr) append("Spectre et corrélation stéréo (${"%.2f".format(correlation)}) sains pour l'écoute casque et enceintes.")
+        }
+        return ContextualAutoSuggestion(
+            module = ModuleType.VISUALIZER_STUDIO,
+            title = if (hotPeak || lowCorr) "Diagnostic Visuel : Ajustement Conseillé" else "Diagnostic Visuel : Signal Sain",
+            rationale = verdict.trim(),
+            shouldProcess = hotPeak || lowCorr
+        )
+    }
+
+    fun suggestForCoverStyle(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val name = track?.displayName?.lowercase().orEmpty()
+        val lufs = analysis?.lufsIntegrated ?: -14.0
+        val (pattern, paletteId, label) = when {
+            "electro" in name || "club" in name || lufs > -11.0 ->
+                Triple(CoverPatternType.RADIAL_BURST, "violet", "Studio Violet · Radial dynamique")
+            "acoustic" in name || "jazz" in name || "warm" in name || "vocal" in name ->
+                Triple(CoverPatternType.VINYL_RINGS, "ember", "Braise Chaude · Anneaux Vinyle")
+            "ambient" in name || "nature" in name || "chill" in name ->
+                Triple(CoverPatternType.WAVEFORM_LINES, "forest", "Forêt · Lignes d'onde organiques")
+            "minimal" in name || "piano" in name || "classic" in name ->
+                Triple(CoverPatternType.GEOMETRIC_GRID, "ivory", "Ivoire Épuré · Grille géométrique")
+            else ->
+                Triple(CoverPatternType.GRADIENT_MESH, "midnight", "Minuit · Dégradé Studio contraste élevé")
+        }
+        val pal = CoverProjectStore.curatedPalettes.firstOrNull { it.id == paletteId }
+        return ContextualAutoSuggestion(
+            module = ModuleType.COVER_STUDIO,
+            title = "Direction Artistique IA : $label",
+            rationale = "Motif '${pattern.label}' et palette '${pal?.label ?: paletteId}' choisis selon le titre et l'énergie audio (${"%.1f".format(lufs)} LUFS).",
+            shouldProcess = true,
+            coverSuggestedPattern = pattern,
+            coverSuggestedPaletteId = paletteId
+        )
+    }
+
+    fun suggestForProjectRelease(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val clipOk = (analysis?.clippingSamples ?: 0L) == 0L
+        val tpOk = (analysis?.truePeakDbtp ?: -1.0) <= -0.8
+        val lufsOk = (analysis?.lufsIntegrated ?: -14.0) in -17.0..-11.0
+        val checklist = buildList {
+            add(if (analysis != null) "✓ Mesure DSP effectuée" else "○ Lancer Analyse (01)")
+            add(if (clipOk) "✓ 0 écrêtage" else "○ Corriger clipping dans Cleaning (02)")
+            add(if (tpOk) "✓ True Peak ≤ -0.8 dBTP" else "○ Limiter True Peak dans Master V9 (03)")
+            add(if (lufsOk) "✓ Loudness streaming cohérent" else "○ Ajuster LUFS cible (-14 / -16 LUFS)")
+            add(if (!track?.artist.isNullOrBlank()) "✓ Artiste renseigné" else "○ Compléter Métadonnées (06) & Cover (25)")
+        }
+        return ContextualAutoSuggestion(
+            module = ModuleType.PROJECT_MANAGER,
+            title = if (clipOk && tpOk && lufsOk && analysis != null) "Projet Prêt pour Snapshot Final" else "Checklist Pré-Sortie IA",
+            rationale = checklist.joinToString(" · "),
+            shouldProcess = true
+        )
+    }
+
+    fun suggestForSoundCloud(track: AudioTrackItem?, analysis: AnalysisResult?): ContextualAutoSuggestion {
+        val lufs = analysis?.lufsIntegrated
+        val tp = analysis?.truePeakDbtp
+        val needsMaster = lufs == null || tp == null || tp > -1.0 || lufs < -16.5 || lufs > -10.5
+        val rationale = if (lufs == null || tp == null) {
+            "Cible recommandée pour SoundCloud : -14.0 LUFS, True Peak ≤ -1.0 dBTP, export WAV 24-bit ou AAC haute qualité. Analysez d'abord votre piste."
+        } else if (needsMaster) {
+            "Mesure actuelle : ${"%.1f".format(lufs)} LUFS / ${"%.2f".format(tp)} dBTP. Un passage par Master V9 (cible Spotify/SoundCloud -14 LUFS, -1.0 dBTP) évitera la re-compression plateforme."
+        } else {
+            "Conforme SoundCloud (${"%.1f".format(lufs)} LUFS, ${"%.2f".format(tp)} dBTP) : exportez en WAV 24-bit / FLAC et joignez votre Cover 1080px."
+        }
+        return ContextualAutoSuggestion(
+            module = ModuleType.SOUNDCLOUD,
+            title = if (needsMaster) "Préparation SoundCloud : Master Recommandé" else "Prêt pour Diffusion SoundCloud",
+            rationale = rationale,
+            shouldProcess = needsMaster
         )
     }
 }

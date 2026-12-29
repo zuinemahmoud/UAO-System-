@@ -10,9 +10,15 @@
         <exclude domain="file" path="UAO-DATA/MUSIC/" />
         <exclude domain="file" path="UAO-DATA/OUTPUT/" />
         <exclude domain="file" path="UAO-DATA/REFERENCES/" />
+        <exclude domain="file" path="UAO-DATA/MODELS/" />
+        <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+        <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="UAO-DATA/REPORTS/" />
         <exclude domain="file" path="UAO-DATA/TEMP/" />
+        <exclude domain="file" path="UAO-DATA/MODELS/" />
+        <exclude domain="sharedpref" path="uao_secure_vault_enc.xml" />
+        <exclude domain="sharedpref" path="uao_secure_vault_meta.xml" />
     </device-transfer>
 </data-extraction-rules>

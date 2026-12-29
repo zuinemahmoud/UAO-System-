@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,11 +20,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.library.TrackEditBadge
 import com.example.core.library.TrackEditionInfo
+import com.example.core.metadata.TrackArtworkImage
 import com.example.core.models.AudioTrackItem
 import com.example.data.db.PlaylistEntity
 import com.example.ui.components.formatBytes
@@ -52,7 +57,7 @@ private fun badgeIcon(badge: TrackEditBadge): ImageVector = when (badge) {
     TrackEditBadge.MASTERED -> Icons.Default.Tune
     TrackEditBadge.MFTH -> Icons.Default.Verified
     TrackEditBadge.ENHANCED -> Icons.Default.AutoFixHigh
-    TrackEditBadge.TAGGED -> Icons.Default.Label
+    TrackEditBadge.TAGGED -> Icons.AutoMirrored.Filled.Label
     TrackEditBadge.WATERMARKED -> Icons.Default.VerifiedUser
     TrackEditBadge.EXPORTED -> Icons.Default.FileDownload
 }
@@ -203,9 +208,11 @@ fun TrackDetailsStudioCard(
     onMaster: () -> Unit,
     onQuickActions: () -> Unit,
     onDelete: () -> Unit,
-    editionInfo: TrackEditionInfo? = null
+    editionInfo: TrackEditionInfo? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
-    val (c1, c2) = remember(track.id, track.album, track.displayName) { trackArtworkColors(track) }
+    var queueMenuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
     val artistText = editionInfo?.effectiveArtist?.ifBlank { "Artiste inconnu" } ?: track.artist.ifBlank { "Artiste inconnu" }
     val albumText = editionInfo?.effectiveAlbum?.takeIf { it.isNotBlank() } ?: track.album.takeIf { it.isNotBlank() }
@@ -233,20 +240,14 @@ fun TrackDetailsStudioCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Brush.linearGradient(listOf(c1, c2))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isOutput) Icons.Default.AutoAwesome else Icons.Default.Audiotrack,
-                        contentDescription = if (isOutput) "Output édité" else "Audio original",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                TrackArtworkImage(
+                    track = track,
+                    contentDescription = if (isOutput) "Output édité" else "Audio original",
+                    shape = RoundedCornerShape(12.dp),
+                    iconSize = 26.dp,
+                    targetSizePx = 128,
+                    modifier = Modifier.size(54.dp)
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +268,7 @@ fun TrackDetailsStudioCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Label,
+                            imageVector = Icons.AutoMirrored.Filled.Label,
                             contentDescription = "Tags",
                             tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(13.dp)
@@ -463,6 +464,40 @@ fun TrackDetailsStudioCard(
                         modifier = Modifier.size(19.dp)
                     )
                 }
+                if (onPlayNext != null || onAddToQueue != null) {
+                    Box {
+                        IconButton(
+                            onClick = { queueMenuExpanded = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = stringResource(R.string.floating_quick_actions),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = queueMenuExpanded,
+                            onDismissRequest = { queueMenuExpanded = false }
+                        ) {
+                            if (onPlayNext != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.player_queue_play_next)) },
+                                    leadingIcon = { Icon(Icons.Default.QueuePlayNext, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onPlayNext() }
+                                )
+                            }
+                            if (onAddToQueue != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.player_queue_add)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onAddToQueue() }
+                                )
+                            }
+                        }
+                    }
+                }
                 IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -491,9 +526,11 @@ fun TrackCoverGridTile(
     onAnalyze: () -> Unit,
     onMaster: () -> Unit,
     modifier: Modifier = Modifier,
-    editionInfo: TrackEditionInfo? = null
+    editionInfo: TrackEditionInfo? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
-    val (c1, c2) = remember(track.id, track.album, track.displayName) { trackArtworkColors(track) }
+    var tileMenuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
     val badges = editionInfo?.badges ?: emptySet()
     val effectiveArtist = editionInfo?.effectiveArtist?.ifBlank { null } ?: track.artist.ifBlank { null }
@@ -514,31 +551,25 @@ fun TrackCoverGridTile(
         )
     ) {
         Column {
-            // Square cover artwork zone
+            // Square cover artwork zone with real Coil-cached cover + scrim for WCAG-safe badges
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .background(Brush.linearGradient(listOf(c1, c2)))
-                    .padding(8.dp)
             ) {
-                // Center vinyl / disc motif
+                TrackArtworkImage(
+                    track = track,
+                    contentDescription = track.displayName,
+                    shape = RoundedCornerShape(0.dp),
+                    iconSize = 36.dp,
+                    targetSizePx = 384,
+                    modifier = Modifier.fillMaxSize()
+                )
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
-                        .align(Alignment.Center)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.38f), CircleShape),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .padding(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isOutput) Icons.Default.AutoAwesome else Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
 
                 // Original/Output + format pill top-start
                 Surface(
@@ -619,6 +650,7 @@ fun TrackCoverGridTile(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = "Lire ${track.displayName}")
                 }
+                }
             }
 
             Column(
@@ -677,6 +709,39 @@ fun TrackCoverGridTile(
                         IconButton(onClick = onMaster, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Tune, contentDescription = "Master", modifier = Modifier.size(18.dp))
                         }
+                        if (onPlayNext != null || onAddToQueue != null) {
+                            Box {
+                                IconButton(
+                                    onClick = { tileMenuExpanded = true },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = stringResource(R.string.floating_quick_actions),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = tileMenuExpanded,
+                                    onDismissRequest = { tileMenuExpanded = false }
+                                ) {
+                                    if (onPlayNext != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.player_queue_play_next)) },
+                                            leadingIcon = { Icon(Icons.Default.QueuePlayNext, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onPlayNext() }
+                                        )
+                                    }
+                                    if (onAddToQueue != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.player_queue_add)) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onAddToQueue() }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -701,7 +766,9 @@ fun TrackCompactListRow(
     onMaster: () -> Unit,
     onQuickActions: () -> Unit,
     onDelete: () -> Unit,
-    editionInfo: TrackEditionInfo? = null
+    editionInfo: TrackEditionInfo? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -734,7 +801,15 @@ fun TrackCompactListRow(
                     modifier = Modifier.size(19.dp)
                 )
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(28.dp)) {
+            TrackArtworkImage(
+                track = track,
+                contentDescription = null,
+                shape = RoundedCornerShape(8.dp),
+                iconSize = 18.dp,
+                targetSizePx = 128,
+                modifier = Modifier.padding(end = 8.dp).size(40.dp)
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(24.dp)) {
                 Text(
                     text = String.format(Locale.US, "%02d", index + 1),
                     style = MaterialTheme.typography.labelSmall,
@@ -798,6 +873,20 @@ fun TrackCompactListRow(
                     Icon(Icons.Default.MoreVert, contentDescription = "Plus d'actions")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    if (onPlayNext != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.player_queue_play_next)) },
+                            leadingIcon = { Icon(Icons.Default.QueuePlayNext, contentDescription = null) },
+                            onClick = { menuExpanded = false; onPlayNext() }
+                        )
+                    }
+                    if (onAddToQueue != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.player_queue_add)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                            onClick = { menuExpanded = false; onAddToQueue() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Analyser (Module 01)") },
                         leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null) },

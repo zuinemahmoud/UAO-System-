@@ -8,11 +8,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.example.core.ai.*
+import com.example.core.models.AnalysisResult
+import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
+import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.storage.UaoStorageManager
+import com.example.ui.components.ModuleInterconnectStrip
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.theme.NominalGreen
 import kotlinx.coroutines.launch
@@ -22,11 +31,12 @@ fun CreativeAiStudioScreen(
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onMessage: (String) -> Unit,
-    activeTrack: com.example.core.models.AudioTrackItem? = null,
-    latestAnalysis: com.example.core.models.AnalysisResult? = null,
+    activeTrack: AudioTrackItem? = null,
+    latestAnalysis: AnalysisResult? = null,
     onApplyLeaWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit = {},
     initialTab: Int = 3,
-    onOpenLlmCenter: () -> Unit = {}
+    onOpenLlmCenter: () -> Unit = {},
+    onOpenNextModule: (ModuleType) -> Unit = {}
 ) {
     var tab by remember(initialTab) { mutableIntStateOf(initialTab) } // 3 = Léa, 4 = Centre IA, 0 = Scripts, 1 = Lyrics, 2 = Assistant
     Column(modifier = Modifier.fillMaxSize()) {
@@ -35,6 +45,11 @@ fun CreativeAiStudioScreen(
             subtitle = "LÉA WORKFLOWS · CENTRE IA (API PERSO / PRIVATELM) · SCRIPTS & LYRICS",
             onBack = onBack
         )
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(modifier = Modifier.fillMaxHeight().widthIn(max = 860.dp).fillMaxWidth()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -44,7 +59,7 @@ fun CreativeAiStudioScreen(
                     selected = tab == 3,
                     onClick = { tab = 3 },
                     label = { Text("Léa Workflows") },
-                    modifier = Modifier.testTag("creative_tab_lea")
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (tab == 3) "Sélectionné" else "Non sélectionné" }.testTag("creative_tab_lea")
                 )
             }
             item {
@@ -52,7 +67,7 @@ fun CreativeAiStudioScreen(
                     selected = tab == 4,
                     onClick = { tab = 4 },
                     label = { Text("Centre IA & API") },
-                    modifier = Modifier.testTag("creative_tab_ai_center")
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (tab == 4) "Sélectionné" else "Non sélectionné" }.testTag("creative_tab_ai_center")
                 )
             }
             item {
@@ -60,7 +75,7 @@ fun CreativeAiStudioScreen(
                     selected = tab == 0,
                     onClick = { tab = 0 },
                     label = { Text("Scripts") },
-                    modifier = Modifier.testTag("creative_tab_scripts")
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (tab == 0) "Sélectionné" else "Non sélectionné" }.testTag("creative_tab_scripts")
                 )
             }
             item {
@@ -68,7 +83,7 @@ fun CreativeAiStudioScreen(
                     selected = tab == 1,
                     onClick = { tab = 1 },
                     label = { Text("Lyrics") },
-                    modifier = Modifier.testTag("creative_tab_lyrics")
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (tab == 1) "Sélectionné" else "Non sélectionné" }.testTag("creative_tab_lyrics")
                 )
             }
             item {
@@ -76,7 +91,7 @@ fun CreativeAiStudioScreen(
                     selected = tab == 2,
                     onClick = { tab = 2 },
                     label = { Text("Assistant") },
-                    modifier = Modifier.testTag("creative_tab_assistant")
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (tab == 2) "Sélectionné" else "Non sélectionné" }.testTag("creative_tab_assistant")
                 )
             }
         }
@@ -85,15 +100,19 @@ fun CreativeAiStudioScreen(
                 storage = storage,
                 activeTrack = activeTrack,
                 latestAnalysis = latestAnalysis,
-                onApplyWorkflow = onApplyLeaWorkflow
+                onApplyWorkflow = onApplyLeaWorkflow,
+                onOpenNextModule = onOpenNextModule
             )
             4 -> AiCenterPanel(
                 onMessage = onMessage,
-                onOpenLlmCenter = onOpenLlmCenter
+                onOpenLlmCenter = onOpenLlmCenter,
+                onOpenNextModule = onOpenNextModule
             )
-            0 -> ScriptGeneratorTab(storage, onMessage)
-            1 -> LyricsGeneratorTab(storage, onMessage)
+            0 -> ScriptGeneratorTab(storage, onMessage, onOpenNextModule)
+            1 -> LyricsGeneratorTab(storage, activeTrack, latestAnalysis, onMessage, onOpenNextModule)
             else -> MultiTurnAssistantTab(storage, onMessage)
+        }
+        }
         }
     }
 }
@@ -101,9 +120,10 @@ fun CreativeAiStudioScreen(
 @Composable
 private fun LeaWorkflowsTab(
     storage: UaoStorageManager,
-    activeTrack: com.example.core.models.AudioTrackItem?,
-    latestAnalysis: com.example.core.models.AnalysisResult?,
-    onApplyWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit
+    activeTrack: AudioTrackItem?,
+    latestAnalysis: AnalysisResult?,
+    onApplyWorkflow: (com.example.core.autopilot.LeaWorkflowPlan) -> Unit,
+    onOpenNextModule: (ModuleType) -> Unit
 ) {
     val hw = remember { com.example.core.runtime.HardwareAdaptationEngine.detect(storage.appContext) }
     var query by remember { mutableStateOf("") }
@@ -132,7 +152,8 @@ private fun LeaWorkflowsTab(
                     Text(
                         "Léa · Calculs DSP & Workflows (100 % hors ligne)",
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.semantics { heading() }
                     )
                     Text(
                         if (activeTrack != null) {
@@ -160,7 +181,8 @@ private fun LeaWorkflowsTab(
                 items(listOf("Spotify -14", "Podcast voix", "Club / Trap", "Clipping & Réverb", "Export FLAC")) { chip ->
                     AssistChip(
                         onClick = { query = chip },
-                        label = { Text(chip, style = MaterialTheme.typography.labelSmall) }
+                        label = { Text(chip, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -170,6 +192,18 @@ private fun LeaWorkflowsTab(
                 plan = plans[idx],
                 onApplyWorkflow = onApplyWorkflow,
                 initiallyExpanded = idx == 0
+            )
+        }
+        item {
+            ModuleInterconnectStrip(
+                targets = listOf(
+                    ModuleType.MODEL_MANAGER to "Modèles LLM (18)",
+                    ModuleType.ANALYZE to "Diagnostic (01)",
+                    ModuleType.MASTER to "Master (03)",
+                    ModuleType.VOCAL_STUDIO to "Vocal (14)",
+                    ModuleType.EXPORT to "Export (09)"
+                ),
+                onOpenModule = onOpenNextModule
             )
         }
     }
@@ -186,7 +220,11 @@ private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
             items(listOf("Analyze loudness & peaks", "Detect defects & phase", "Mastering plan", "Tag & ISRC check", "DIN report summary")) { prompt ->
-                AssistChip(onClick = { draft = prompt }, label = { Text(prompt) })
+                AssistChip(
+                    onClick = { draft = prompt },
+                    label = { Text(prompt) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
         LazyColumn(
@@ -214,7 +252,7 @@ private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String
                                     messages = AiConversationStore.markConfirmed(context, m.id)
                                     onMessage("Approved suggestion for ${m.intent.targetModuleHint}")
                                 },
-                                modifier = Modifier.testTag("confirm_ai_action_${m.id}")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_ai_action_${m.id}")
                             ) {
                                 Text("Approve for ${m.intent.targetModuleHint}")
                             }
@@ -264,6 +302,7 @@ private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String
                                 )
                             )
                         } catch (e: Exception) {
+                            UaoErrorLogStore.log(context, "CREATIVE_AI", "Assistant IA indisponible: ${e.message}", e)
                             messages = AiConversationStore.appendMessage(
                                 context,
                                 AiChatMessage(
@@ -279,7 +318,7 @@ private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String
                     }
                 },
                 enabled = !busy && draft.isNotBlank(),
-                modifier = Modifier.testTag("assistant_send_button")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("assistant_send_button")
             ) { Text(if (busy) "…" else "Send") }
         }
         TextButton(
@@ -288,13 +327,17 @@ private fun MultiTurnAssistantTab(storage: UaoStorageManager, onMessage: (String
                 messages = emptyList()
                 onMessage("Conversation cleared")
             },
-            modifier = Modifier.testTag("assistant_clear_button")
+            modifier = Modifier.heightIn(min = 48.dp).testTag("assistant_clear_button")
         ) { Text("Clear Chat") }
     }
 }
 
 @Composable
-private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -> Unit) {
+private fun ScriptGeneratorTab(
+    storage: UaoStorageManager,
+    onMessage: (String) -> Unit,
+    onOpenNextModule: (ModuleType) -> Unit
+) {
     var jsonText by remember { mutableStateOf(ScriptValidator.TEMPLATES.first().second) }
     var validation by remember { mutableStateOf<ScriptValidationResult?>(ScriptValidator.validate(jsonText)) }
 
@@ -313,7 +356,11 @@ private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(ScriptValidator.TEMPLATES) { (label, tmpl) ->
-                    AssistChip(onClick = { jsonText = tmpl; validation = ScriptValidator.validate(tmpl) }, label = { Text(label) })
+                    AssistChip(
+                        onClick = { jsonText = tmpl; validation = ScriptValidator.validate(tmpl) },
+                        label = { Text(label) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
                 }
             }
         }
@@ -329,7 +376,7 @@ private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
         }
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { validation = ScriptValidator.validate(jsonText) }, modifier = Modifier.weight(1f)) { Text("Validate") }
+                Button(onClick = { validation = ScriptValidator.validate(jsonText) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Validate") }
                 OutlinedButton(
                     onClick = {
                         val res = ScriptValidator.validate(jsonText)
@@ -341,7 +388,7 @@ private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                             onMessage("Fix validation errors before saving.")
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text("Save JSON") }
             }
         }
@@ -366,16 +413,37 @@ private fun ScriptGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                 }
             }
         }
+        item {
+            ModuleInterconnectStrip(
+                targets = listOf(
+                    ModuleType.BATCH to "Batch (10)",
+                    ModuleType.PRESETS to "Presets (11)",
+                    ModuleType.PROJECT_MANAGER to "Projets (22)"
+                ),
+                onOpenModule = onOpenNextModule
+            )
+        }
     }
 }
 
 @Composable
-private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -> Unit) {
+private fun LyricsGeneratorTab(
+    storage: UaoStorageManager,
+    activeTrack: AudioTrackItem?,
+    latestAnalysis: AnalysisResult?,
+    onMessage: (String) -> Unit,
+    onOpenNextModule: (ModuleType) -> Unit
+) {
     val scope = rememberCoroutineScope()
     var language by remember { mutableStateOf("Français") }
     var genre by remember { mutableStateOf("Hip-Hop / Urban") }
     var mood by remember { mutableStateOf("Hopeful") }
-    var theme by remember { mutableStateOf("Perseverance and creativity") }
+    var theme by remember(activeTrack?.id) {
+        mutableStateOf(
+            activeTrack?.displayName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                ?: "Perseverance and creativity"
+        )
+    }
     var structure by remember { mutableStateOf("Intro, Verse 1, Chorus, Verse 2, Bridge, Chorus, Outro") }
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -385,10 +453,34 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (activeTrack != null) {
+            item {
+                AssistChip(
+                    onClick = {
+                        val lra = latestAnalysis?.loudnessRangeLu ?: 7.0
+                        mood = if (lra > 8.5) "Introspective & Dynamique" else "Énergique & Percutant"
+                        theme = "${activeTrack.displayName.substringBeforeLast('.')}${if (activeTrack.artist.isNotBlank()) " (${activeTrack.artist})" else ""}"
+                        onMessage("Thème & ambiance calibrés depuis ${activeTrack.displayName}")
+                    },
+                    label = {
+                        Text(
+                            "Adapter à : ${activeTrack.displayName}${latestAnalysis?.let { " · ${"%.1f".format(it.lufsIntegrated)} LUFS" } ?: ""}",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("Français", "English", "العربية").forEach { lang ->
-                    FilterChip(selected = language == lang, onClick = { language = lang }, label = { Text(lang) })
+                    FilterChip(
+                        selected = language == lang,
+                        onClick = { language = lang },
+                        label = { Text(lang) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (language == lang) "Sélectionné" else "Non sélectionné" }
+                    )
                 }
             }
         }
@@ -410,6 +502,7 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                             ) { partial -> output = partial }
                             output = text
                         } catch (e: Exception) {
+                            UaoErrorLogStore.log(storage.appContext, "CREATIVE_AI", "Génération paroles échouée: ${e.message}", e)
                             onMessage("Lyrics generation unavailable: ${e.message ?: "Error"}")
                         } finally {
                             busy = false
@@ -417,7 +510,7 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().testTag("generate_lyrics_button")
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("generate_lyrics_button")
             ) { Text(if (busy) "Generating…" else "Generate / Rewrite Original Lyrics") }
         }
         item {
@@ -439,8 +532,19 @@ private fun LyricsGeneratorTab(storage: UaoStorageManager, onMessage: (String) -
                     }
                 },
                 enabled = output.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("Export Lyrics (.txt)") }
+        }
+        item {
+            ModuleInterconnectStrip(
+                targets = listOf(
+                    ModuleType.VOCAL_STUDIO to "Vocal Studio (14)",
+                    ModuleType.MIDI_STUDIO to "MIDI Harmonie (21)",
+                    ModuleType.COVER_STUDIO to "Cover Studio (25)",
+                    ModuleType.PROJECT_MANAGER to "Projets (22)"
+                ),
+                onOpenModule = onOpenNextModule
+            )
         }
     }
 }

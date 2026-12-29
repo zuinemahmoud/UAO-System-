@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -384,10 +385,12 @@ fun AutopilotAndDinScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        val intent = storage.buildShareIntent(files.pdfFile, "application/pdf")
-                                        context.startActivity(Intent.createChooser(intent, "Share DIN PDF"))
+                                        runCatching {
+                                            val intent = storage.buildShareIntent(files.pdfFile, "application/pdf")
+                                            context.startActivity(Intent.createChooser(intent, "Share DIN PDF"))
+                                        }
                                     },
-                                    modifier = Modifier.weight(1f).testTag("din_share_pdf_button")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("din_share_pdf_button")
                                 ) {
                                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -395,19 +398,23 @@ fun AutopilotAndDinScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val intent = storage.buildShareIntent(files.jsonFile, "application/json")
-                                        context.startActivity(Intent.createChooser(intent, "Share DIN JSON"))
+                                        runCatching {
+                                            val intent = storage.buildShareIntent(files.jsonFile, "application/json")
+                                            context.startActivity(Intent.createChooser(intent, "Share DIN JSON"))
+                                        }
                                     },
-                                    modifier = Modifier.weight(1f).testTag("din_share_json_button")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("din_share_json_button")
                                 ) {
                                     Text("JSON")
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val intent = storage.buildShareIntent(files.technicalTextFile, "text/plain")
-                                        context.startActivity(Intent.createChooser(intent, "Share DIN TXT"))
+                                        runCatching {
+                                            val intent = storage.buildShareIntent(files.technicalTextFile, "text/plain")
+                                            context.startActivity(Intent.createChooser(intent, "Share DIN TXT"))
+                                        }
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
                                     Text("TXT")
                                 }
@@ -465,7 +472,7 @@ fun AutopilotAndDinScreen(
                                 },
                                 modifier = Modifier.testTag("companion_send_button")
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = "Send to Companion")
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send to Companion")
                             }
                         }
                         companionHistory.forEach { resp ->
@@ -798,24 +805,30 @@ private fun DinV7CommandPanel(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {
-                                    val intent = storage.buildShareIntent(auditBundle.pdfFile, "application/pdf")
-                                    context.startActivity(Intent.createChooser(intent, "Share Audit PDF"))
+                                    runCatching {
+                                        val intent = storage.buildShareIntent(auditBundle.pdfFile, "application/pdf")
+                                        context.startActivity(Intent.createChooser(intent, "Share Audit PDF"))
+                                    }
                                 },
-                                modifier = Modifier.weight(1f).testTag("din_v7_export_pdf")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("din_v7_export_pdf")
                             ) { Text("PDF") }
                             OutlinedButton(
                                 onClick = {
-                                    val intent = storage.buildShareIntent(auditBundle.jsonFile, "application/json")
-                                    context.startActivity(Intent.createChooser(intent, "Share Audit JSON"))
+                                    runCatching {
+                                        val intent = storage.buildShareIntent(auditBundle.jsonFile, "application/json")
+                                        context.startActivity(Intent.createChooser(intent, "Share Audit JSON"))
+                                    }
                                 },
-                                modifier = Modifier.weight(1f).testTag("din_v7_export_json")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("din_v7_export_json")
                             ) { Text("JSON") }
                             OutlinedButton(
                                 onClick = {
-                                    val intent = storage.buildShareIntent(auditBundle.txtFile, "text/plain")
-                                    context.startActivity(Intent.createChooser(intent, "Share Audit TXT"))
+                                    runCatching {
+                                        val intent = storage.buildShareIntent(auditBundle.txtFile, "text/plain")
+                                        context.startActivity(Intent.createChooser(intent, "Share Audit TXT"))
+                                    }
                                 },
-                                modifier = Modifier.weight(1f).testTag("din_v7_export_txt")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("din_v7_export_txt")
                             ) { Text("TXT") }
                         }
                     }

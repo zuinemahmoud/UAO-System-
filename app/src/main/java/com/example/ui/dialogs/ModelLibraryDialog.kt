@@ -12,6 +12,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -195,7 +197,7 @@ fun ModelLibraryDialog(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Navigation Tabs
-                TabRow(
+                PrimaryTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.clip(RoundedCornerShape(12.dp))
@@ -225,7 +227,7 @@ fun ModelLibraryDialog(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
                         text = { Text("Test / Chat") },
-                        icon = { Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     )
                 }
 
@@ -630,10 +632,10 @@ private fun ModelCatalogCard(
             if (isDownloading || isPaused) {
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
-                    progress = { (runtimeEntry?.progress ?: 0f).coerceIn(0f, 1f) },
+                    progress = { runtimeEntry.progress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
-                runtimeEntry?.message?.let { msg ->
+                runtimeEntry.message?.let { msg ->
                     Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1066,7 +1068,7 @@ private fun LocalChatTab(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Génération de tokens en cours...")
             } else {
-                Icon(Icons.Default.Send, contentDescription = null)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Exécuter sur le modèle local")
             }

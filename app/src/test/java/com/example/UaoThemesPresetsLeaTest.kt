@@ -22,9 +22,10 @@ class UaoThemesPresetsLeaTest {
     @Test
     fun allFourteenThemesHaveDistinctIdsLabelsAndSchemes() {
         val entries = UaoThemeId.entries
-        assertEquals(14, entries.size)
-        assertEquals(14, entries.map { it.name }.toSet().size)
-        assertEquals(14, entries.map { it.label }.toSet().size)
+        assertTrue(entries.size >= 22)
+        assertEquals(entries.size, entries.map { it.name }.toSet().size)
+        assertEquals(entries.size, entries.map { it.label }.toSet().size)
+        assertTrue(entries.count { it.isMonochrome } >= 7)
 
         entries.forEach { tid ->
             assertEquals(tid, UaoThemeId.fromId(tid.name))

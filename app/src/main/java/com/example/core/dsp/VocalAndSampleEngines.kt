@@ -26,10 +26,30 @@ enum class VocalPreset(
     val doubleTrackWidth: Float
 ) {
     PODCAST_CLEAN("Podcast Clean", 85f, true, 0.35f, 0.5f, 2.0f, 3.0f, -48f, 0.0f, 0.0f, 0.0f),
+    PODCAST_WARM("Podcast Warm", 75f, true, 0.30f, 1.8f, 1.6f, 2.8f, -50f, 0.0f, 0.0f, 0.0f),
+    BROADCAST_SPOKEN("Broadcast Spoken", 90f, true, 0.42f, 1.2f, 2.6f, 3.6f, -46f, 0.0f, 0.0f, 0.0f),
     LEAD_VOCAL("Lead Vocal", 90f, false, 0.40f, 0.8f, 2.4f, 3.2f, -52f, 0.14f, 0.12f, 0.18f),
     RAP_CRISP("Rap Crisp", 95f, false, 0.45f, 0.3f, 2.8f, 3.8f, -50f, 0.08f, 0.08f, 0.12f),
+    TRAP_ADLIB_BRIGHT("Trap Ad-Lib Bright", 130f, false, 0.50f, -0.4f, 3.2f, 4.2f, -48f, 0.24f, 0.26f, 0.34f),
     WARM_ACOUSTIC("Warm Acoustic", 70f, false, 0.20f, 1.4f, 1.2f, 2.0f, -55f, 0.16f, 0.18f, 0.10f),
-    DRY_RESTORE("Dry Restore", 80f, true, 0.30f, 0.0f, 0.8f, 1.8f, -46f, 0.0f, 0.0f, 0.0f)
+    BALLAD_AIR("Ballad Air", 78f, false, 0.25f, 1.0f, 2.2f, 2.4f, -56f, 0.14f, 0.28f, 0.22f),
+    DRY_RESTORE("Dry Restore", 80f, true, 0.30f, 0.0f, 0.8f, 1.8f, -46f, 0.0f, 0.0f, 0.0f);
+
+    fun toVocalParams(delayMs: Float = 115f, normalizeToMinus1Db: Boolean = true): VocalParams = VocalParams(
+        presetName = label,
+        hpfHz = hpfHz,
+        deHum50 = deHum50,
+        deEssAmount = deEssAmount,
+        warmthDb = warmthDb,
+        presenceDb = presenceDb,
+        compRatio = compRatio,
+        gateThresholdDb = gateThresholdDb,
+        echoMix = echoMix,
+        delayMs = delayMs,
+        reverbMix = reverbMix,
+        doubleTrackWidth = doubleTrackWidth,
+        normalizeToMinus1Db = normalizeToMinus1Db
+    )
 }
 
 data class VocalParams(
