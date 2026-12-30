@@ -55,8 +55,22 @@ fun ExportScreen(
     onChangeTrack: () -> Unit,
     contextualAutoSuggestion: com.example.core.autopilot.ContextualAutoSuggestion? = null,
     onContextualAuto: () -> Unit = {},
-    onOpenNextModule: (ModuleType) -> Unit = {}
+    onOpenNextModule: (ModuleType) -> Unit = {},
+    onRunExportToSaf: ((AudioTrackItem, android.net.Uri?) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    var safDestination by remember {
+        mutableStateOf(com.example.core.storage.SafExportManager.loadDefaultDestination(context))
+    }
+    var copyToSaf by remember { mutableStateOf(safDestination != null) }
+    val safFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            safDestination = com.example.core.storage.SafExportManager.saveDefaultDestination(context, uri)
+            copyToSaf = true
+        }
+    }
     val effectiveSr = if (params.preserveSourceSampleRate && track != null && track.sampleRate > 0) {
         track.sampleRate
     } else {
@@ -260,15 +274,122 @@ fun ExportScreen(
                     }
                 }
             }
+            // SAF Destination Folder Picker Card (choose any folder on phone)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (copyToSaf && safDestination != null) NominalGreen.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .testTag("export_saf_destination_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (safDestination != null) Icons.Default.Folder else Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = if (copyToSaf && safDestination != null) NominalGreen else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        "DOSSIER DE DESTINATION (EXPORT SAF)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = safDestination?.displayName ?: "UAO-DATA/OUTPUT/ uniquement",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = copyToSaf && safDestination != null,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && safDestination == null) {
+                                        safFolderPicker.launch(null)
+                                    } else {
+                                        copyToSaf = enabled
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_saf_toggle_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { safFolderPicker.launch(safDestination?.treeUri) },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_pick_folder_button")
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (safDestination == null) "Choisir dossier" else "Changer dossier", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (safDestination != null) {
+                                TextButton(
+                                    onClick = {
+                                        com.example.core.storage.SafExportManager.clearDefaultDestination(context)
+                                        safDestination = null
+                                        copyToSaf = false
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Effacer", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Button(
-                    onClick = { track?.let(onRunExport) },
+                    onClick = {
+                        track?.let { t ->
+                            val targetUri = if (copyToSaf) safDestination?.treeUri else null
+                            if (onRunExportToSaf != null) onRunExportToSaf(t, targetUri)
+                            else onRunExport(t)
+                        }
+                    },
                     enabled = track != null && params.format.supportedNatively,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run_export_button")
                 ) {
                     Icon(Icons.Default.Transform, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (params.format.supportedNatively) "Convert & Verify to UAO-DATA/OUTPUT/" else "Optional Encoder Not Bundled")
+                    Text(
+                        when {
+                            !params.format.supportedNatively -> "Optional Encoder Not Bundled"
+                            copyToSaf && safDestination != null -> "Convertir & Exporter → ${safDestination?.displayName}"
+                            else -> "Convert & Verify to UAO-DATA/OUTPUT/"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             item {
@@ -317,8 +438,22 @@ fun BatchScreen(
     albumAutoPlan: com.example.core.autopilot.AlbumBatchAutoPlan? = null,
     onRunAlbumAuto: () -> Unit = {},
     onPlayOutput: (String, String) -> Unit = { _, _ -> },
-    onOpenNextModule: (ModuleType) -> Unit = {}
+    onOpenNextModule: (ModuleType) -> Unit = {},
+    onRunBatchToSaf: ((android.net.Uri?) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    var batchSafDest by remember {
+        mutableStateOf(com.example.core.storage.SafExportManager.loadDefaultDestination(context))
+    }
+    var batchCopyToSaf by remember { mutableStateOf(batchSafDest != null) }
+    val batchSafPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            batchSafDest = com.example.core.storage.SafExportManager.saveDefaultDestination(context, uri)
+            batchCopyToSaf = true
+        }
+    }
     val batchModules = listOf(ModuleType.ANALYZE, ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE, ModuleType.EXPORT)
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "10 · Batch & Pipeline", subtitle = "CHAINED WORKFLOW · ISOLATED PER-TRACK ERRORS", onBack = onBack)
@@ -434,13 +569,83 @@ fun BatchScreen(
                 }
             }
             item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (batchCopyToSaf && batchSafDest != null) NominalGreen.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .testTag("batch_saf_destination_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (batchSafDest != null) Icons.Default.Folder else Icons.Default.FolderOpen,
+                            contentDescription = null,
+                            tint = if (batchCopyToSaf && batchSafDest != null) NominalGreen else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Copie auto vers dossier choisi (SAF)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = batchSafDest?.displayName ?: "Appuyez sur « Dossier » pour choisir",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { batchSafPicker.launch(batchSafDest?.treeUri) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("batch_pick_folder_button")
+                        ) {
+                            Text("Dossier", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Switch(
+                            checked = batchCopyToSaf && batchSafDest != null,
+                            onCheckedChange = { enabled ->
+                                if (enabled && batchSafDest == null) batchSafPicker.launch(null)
+                                else batchCopyToSaf = enabled
+                            }
+                        )
+                    }
+                }
+            }
+            item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onLoadSelection, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("batch_load_button")) {
+                    OutlinedButton(
+                        onClick = onLoadSelection,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("batch_load_button")
+                    ) {
                         Text("Load Selected / All")
                     }
                     Button(
-                        onClick = if (isRunning) onCancel else onRunBatch,
+                        onClick = {
+                            if (isRunning) {
+                                onCancel()
+                            } else {
+                                val targetUri = if (batchCopyToSaf) batchSafDest?.treeUri else null
+                                if (onRunBatchToSaf != null) onRunBatchToSaf(targetUri)
+                                else onRunBatch()
+                            }
+                        },
                         enabled = isRunning || queue.isNotEmpty(),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("batch_run_button")
                     ) {
                         Text(if (isRunning) "Cancel Queue" else "Run Batch (${queue.size})")
@@ -901,22 +1106,22 @@ fun PresetsScreen(
     if (showCreate) {
         AlertDialog(
             onDismissRequest = { showCreate = false },
-            title = { Text("Save Current Master Preset") },
+            title = { Text("Enregistrer le preset master actuel") },
             text = {
-                OutlinedTextField(newName, { newName = it }, label = { Text("Preset Name") }, singleLine = true)
+                OutlinedTextField(newName, { newName = it }, label = { Text("Nom du preset") }, singleLine = true)
             },
             confirmButton = {
                 Button(
                     onClick = { onSaveCurrentMasterPreset(newName.trim()); showCreate = false },
                     enabled = newName.trim().isNotEmpty(),
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Save") }
+                ) { Text("Enregistrer") }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showCreate = false },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Cancel") }
+                ) { Text("Annuler") }
             }
         )
     }
@@ -1319,7 +1524,7 @@ fun ReportsScreen(
                 TextButton(
                     onClick = { viewedReport = null },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Close") }
+                ) { Text("Fermer") }
             }
         )
     }

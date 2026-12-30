@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.autopilot.*
 import com.example.core.models.*
 import com.example.data.prefs.SimpleAiQuickOption
+import com.example.ui.components.SpectrumCanvas
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
@@ -522,6 +523,13 @@ fun SimpleModeScreen(
                                     "Détections : ${activeAnalysis.issues.joinToString(" · ")}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = PeakAmber
+                                )
+                            }
+                            if (activeAnalysis.spectrumBandsDb.isNotEmpty()) {
+                                SpectrumCanvas(
+                                    bandsDbA = activeAnalysis.spectrumBandsDb,
+                                    labelA = "Spectre FFT-1024",
+                                    modifier = Modifier.testTag("simple_mode_spectrum_canvas")
                                 )
                             }
                         }

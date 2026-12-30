@@ -613,7 +613,7 @@ fun V11RestorationStudioDialog(
                             onClick = { cancelFlag.set(true) },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("v11_cancel_button")
                         ) {
-                            Text("Cancel")
+                            Text("Annuler")
                         }
                     }
                 }
@@ -776,19 +776,19 @@ fun V11RestorationStudioDialog(
                     onClick = { runRestoration(previewOnly = true) },
                     enabled = !running && track != null && anyStageSelected,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("v11_preview_button")
-                ) { Text("Preview 8s") }
+                ) { Text("Aperçu 8 s") }
                 Button(
                     onClick = { runRestoration(previewOnly = false) },
                     enabled = !running && track != null && anyStageSelected,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("v11_apply_button")
-                ) { Text("Restore") }
+                ) { Text("Restaurer") }
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("v11_close_button")
-            ) { Text("Close") }
+            ) { Text("Fermer") }
         }
     )
 }

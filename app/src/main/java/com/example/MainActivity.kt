@@ -161,6 +161,28 @@ fun UaoSystemApp(
         }
     }
 
+    // Official PrivateLM auto-connect loopback monitor (respects Eco mode & pauses cleanly in background)
+    val lifecycleOwnerForBridge = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val latestEcoMode by androidx.compose.runtime.rememberUpdatedState(prefs.ecoPowerMode)
+    DisposableEffect(lifecycleOwnerForBridge, context, prefs.ecoPowerMode) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START,
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                    com.example.core.ai.PrivateLmAutoBridge.startAutoMonitor(context, ecoPowerMode = latestEcoMode)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP ->
+                    com.example.core.ai.PrivateLmAutoBridge.stopAutoMonitor()
+                else -> Unit
+            }
+        }
+        lifecycleOwnerForBridge.lifecycle.addObserver(observer)
+        com.example.core.ai.PrivateLmAutoBridge.startAutoMonitor(context, ecoPowerMode = latestEcoMode)
+        onDispose {
+            lifecycleOwnerForBridge.lifecycle.removeObserver(observer)
+            com.example.core.ai.PrivateLmAutoBridge.stopAutoMonitor()
+        }
+    }
+
     val smartActionEntries by com.example.core.jobs.SmartActionCenterStore.entries.collectAsStateWithLifecycle()
     val studioJobs by com.example.core.jobs.StudioJobManager.jobs.collectAsStateWithLifecycle()
     val pendingActionCount = smartActionEntries.values.count { it.hasPendingChanges }
@@ -168,11 +190,17 @@ fun UaoSystemApp(
     val hasActionError = smartActionEntries.values.any { it.visualState == com.example.core.jobs.SmartActionVisualState.ERROR }
     val hasActionReady = smartActionEntries.values.any { it.visualState == com.example.core.jobs.SmartActionVisualState.RESULT_READY }
 
+    val latestUiState by androidx.compose.runtime.rememberUpdatedState(uiState)
+    val latestTracks by androidx.compose.runtime.rememberUpdatedState(tracks)
+    val latestActiveModule by androidx.compose.runtime.rememberUpdatedState(activeModule)
+
     val voiceManager = remember(context) {
         com.example.core.voice.UaoVoiceAssistantManager(
             context = context,
             router = object : com.example.core.voice.VoiceCommandRouter {
                 override fun route(command: com.example.core.voice.ParsedVoiceCommand): String {
+                    val snapState = latestUiState
+                    val snapTracks = latestTracks
                     return when (command.intent) {
                         com.example.core.voice.VoiceCommandIntent.OPEN_CLEANING -> {
                             activeModule = ModuleType.CLEANING
@@ -196,18 +224,26 @@ fun UaoSystemApp(
                             val count = com.example.core.jobs.SmartActionCenterStore.pendingCount()
                             "Vous avez $count modification(s) en attente."
                         }
+                        com.example.core.voice.VoiceCommandIntent.READ_BPM -> {
+                            activeModule = ModuleType.SAMPLE_STUDIO
+                            "Ouverture de Sample Studio pour mesurer le BPM et les transitoires."
+                        }
+                        com.example.core.voice.VoiceCommandIntent.READ_KEY -> {
+                            activeModule = ModuleType.MIDI_STUDIO
+                            "Ouverture de MIDI Studio pour détecter la tonalité (Audio → Tonalité)."
+                        }
                         com.example.core.voice.VoiceCommandIntent.READ_ISSUES -> {
-                            val issues = uiState.latestAnalysis?.issues.orEmpty()
+                            val issues = snapState.latestAnalysis?.issues.orEmpty()
                             if (issues.isEmpty()) "Aucun problème audio critique détecté sur la dernière analyse."
                             else "Problèmes détectés : ${issues.joinToString(", ")}."
                         }
                         com.example.core.voice.VoiceCommandIntent.EXPLAIN_REPORT -> {
-                            val a = uiState.latestAnalysis
+                            val a = snapState.latestAnalysis
                             if (a == null) "Aucune analyse disponible pour l'instant."
                             else "LUFS intégré ${"%.1f".format(a.lufsIntegrated)}, crête vraie ${"%.1f".format(a.truePeakDbtp)} dBTP, ${a.clippingSamples} clip(s)."
                         }
                         com.example.core.voice.VoiceCommandIntent.ANALYZE_FILE -> {
-                            val tr = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+                            val tr = snapTracks.firstOrNull { it.id == snapState.selectedTrackId } ?: snapTracks.firstOrNull()
                             if (tr != null) {
                                 viewModel.analyzeSelected(tr)
                                 "Analyse lancée pour ${tr.displayName}."
@@ -220,6 +256,19 @@ fun UaoSystemApp(
                         else -> command.responseHint
                     }
                 }
+            },
+            privateLmContextProvider = {
+                val snapState = latestUiState
+                val tr = latestTracks.firstOrNull { it.id == snapState.selectedTrackId }
+                val a = snapState.latestAnalysis
+                buildString {
+                    latestActiveModule?.let { appendLine("Module actif : ${it.title}") }
+                    tr?.let { appendLine("Piste active : ${it.displayName} (${it.format}, ${it.sampleRate} Hz, ${it.bitDepth}-bit)") }
+                    a?.let {
+                        appendLine("Analyse : LUFS=${"%.1f".format(it.lufsIntegrated)}, TP=${"%.2f".format(it.truePeakDbtp)} dBTP, Clips=${it.clippingSamples}, Corr=${"%.2f".format(it.stereoCorrelation)}")
+                        if (it.issues.isNotEmpty()) appendLine("Problèmes : ${it.issues.joinToString(" | ")}")
+                    }
+                }.trim().ifBlank { null }
             }
         )
     }
@@ -240,13 +289,15 @@ fun UaoSystemApp(
             ).show()
         }
     }
+    var showVoiceDialog by remember { mutableStateOf(false) }
     val triggerVoiceAssistant: () -> Unit = {
+        showVoiceDialog = true
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
-            if (voiceState.listening) voiceManager.stopSpeaking() else voiceManager.startListening()
+            if (voiceState.listening) voiceManager.stopListening()
         } else {
             micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
         }
@@ -819,42 +870,7 @@ fun UaoSystemApp(
                         }
                     }
 
-                    ActiveJobOverlayBanner(
-                        job = uiState.activeJob,
-                        onCancel = viewModel::cancelActiveJob
-                    )
-
-                    if (activeStudioJobs.isNotEmpty()) {
-                        val firstJob = activeStudioJobs.first()
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showSmartProgressCenter = true }
-                                .testTag("compact_smart_progress_bar")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${firstJob.type.label} · ${firstJob.stepLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = firstJob.progressFraction?.let { "${(it * 100).toInt()} %" } ?: "En cours",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
+                    // Live job progress is rendered as a floating 3-mode pop-up overlay at the top of the root BoxWithConstraints.
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val openModule: (ModuleType) -> Unit = { mod ->
@@ -1146,7 +1162,8 @@ fun UaoSystemApp(
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.EXPORT, activeTrack) },
-                                    onOpenNextModule = openModule
+                                    onOpenNextModule = openModule,
+                                    onRunExportToSaf = { tr, uri -> viewModel.runExport(tr, uri) }
                                 )
                                 ModuleType.PRESETS -> PresetsScreen(
                                     presets = presets,
@@ -1184,18 +1201,26 @@ fun UaoSystemApp(
                                     albumAutoPlan = uiState.albumAutoPlan,
                                     onRunAlbumAuto = viewModel::runAlbumBatchAuto,
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
-                                    onOpenNextModule = openModule
+                                    onOpenNextModule = openModule,
+                                    onRunBatchToSaf = { uri -> viewModel.runBatchQueue(uri) }
                                 )
                                 ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
                                     track = activeTrack,
                                     allTracks = tracks,
                                     analysis = uiState.latestAnalysis,
+                                    playback = playback,
                                     aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onSeekPlayback = viewModel::seekPlayback,
+                                    onTogglePause = viewModel::togglePause,
+                                    onPlayRegion = { path, label, sMs, eMs, loop ->
+                                        viewModel.playRegion(path, label, sMs, eMs, loop, trackId = activeTrack?.id)
+                                    },
+                                    onSetRegionLoop = viewModel::setRegionLoop,
                                     onAskAi = { q -> viewModel.askModuleAi(ModuleType.AUDIO_EDITOR, q) },
                                     onClearAi = viewModel::clearAiState,
                                     onOpenNextModule = openModule,
@@ -1436,7 +1461,9 @@ fun UaoSystemApp(
                                         }
                                     },
                                     pendingActionCount = pendingActionCount,
-                                    onOpenSmartAction = { showSmartActionCenter = true }
+                                    onOpenSmartAction = { showSmartActionCenter = true },
+                                    playback = playback,
+                                    onAnalyzeActiveTrack = { tr -> viewModel.analyzeSelected(tr) }
                                 )
                                 TopTab.WORKFLOW -> Unit
                                 TopTab.LIBRARY -> {
@@ -1506,6 +1533,8 @@ fun UaoSystemApp(
                                             currentTab = TopTab.SETTINGS
                                             viewModel.refreshStorageUsage()
                                         },
+                                        onConvertAndExportToSaf = viewModel::exportAndCopyToSaf,
+                                        onShowMessage = viewModel::showMessage,
                                         integratedPlayerSlot = null
                                     )
                                 }
@@ -1595,6 +1624,29 @@ fun UaoSystemApp(
 
                 }
             }
+        }
+
+        // Floating 3-mode Top Job Pop-up (Mode bouton / Mode petit / Mode grand)
+        if (!showFullscreenPlayer) {
+            com.example.ui.components.TopJobPopupOverlay(
+                activeJob = uiState.activeJob,
+                studioJobs = studioJobs,
+                onCancelActiveJob = viewModel::cancelActiveJob,
+                onCancelStudioJob = { id -> com.example.core.jobs.StudioJobManager.cancel(id) },
+                onOpenProgressCenter = { showSmartProgressCenter = true },
+                onOpenModule = { mod ->
+                    showAutopilot = false
+                    if (mod == ModuleType.REPORTS) {
+                        activeModule = null
+                        currentTab = TopTab.REPORTS
+                    } else {
+                        if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                        if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                        activeModule = mod
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
 
         // Smart In-App Floating Player Button (Phase 4 — single source of truth)
@@ -1826,6 +1878,14 @@ fun UaoSystemApp(
             onSetVariedIconColors = viewModel::setVariedIconColors,
             uiFontScale = prefs.uiFontScale,
             onSetUiFontScale = viewModel::setUiFontScale
+        )
+    }
+
+    if (showVoiceDialog) {
+        com.example.ui.dialogs.VoiceAssistantDialog(
+            voiceManager = voiceManager,
+            voiceState = voiceState,
+            onDismiss = { showVoiceDialog = false }
         )
     }
 

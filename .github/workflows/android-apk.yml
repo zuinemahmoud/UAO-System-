@@ -1,4 +1,4 @@
-name: Android Debug APK
+name: UAO Android Build & Release
 
 on:
   push:
@@ -6,18 +6,44 @@ on:
       - "**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag de release (vide = auto depuis app/build.gradle.kts)"
+        required: false
+        default: ""
+        type: string
+      include_aab:
+        description: "Inclure aussi le bundle Play Store (.aab)"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Marquer comme Pre-release"
+        required: false
+        default: false
+        type: boolean
+      mark_as_latest:
+        description: "Définir comme dernière release officielle (Latest)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: uao-android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-debug-apk:
+  build-and-release:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (latest version)
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
 
       - name: Detect Android project directory
@@ -32,13 +58,25 @@ jobs:
             exit 1
           fi
 
+      - name: Read latest version from app/build.gradle.kts
+        id: app_meta
+        working-directory: ${{ steps.paths.outputs.android_dir }}
+        run: |
+          VER_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          VER_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          VER_NAME="${VER_NAME:-13.1.0}"
+          VER_CODE="${VER_CODE:-14}"
+          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "[UAO] Dernière version détectée : v${VER_NAME} (Build ${VER_CODE})"
+
       - name: Set up Java 17 (for llama-android toolchain)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Java 21
+      - name: Set up Java 21 (active JDK for AGP 9 / Gradle 9.3)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -68,27 +106,59 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          { yes || true; } | sdkmanager --licenses >/dev/null
+          { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
 
-          if sdkmanager --list 2>/dev/null | grep -q "platforms;android-37\.0"; then
-            PLATFORM_PKG="platforms;android-37.0"
-            CHANNEL_ARGS=()
-          elif sdkmanager --list --channel=3 2>/dev/null | grep -q "platforms;android-37\.0"; then
-            PLATFORM_PKG="platforms;android-37.0"
-            CHANNEL_ARGS=(--channel=3)
-          else
-            PLATFORM_PKG="platforms;android-37"
-            CHANNEL_ARGS=()
-          fi
+          LIST_DEFAULT="$(sdkmanager --list 2>/dev/null || true)"
+          LIST_PREVIEW="$(sdkmanager --list --channel=3 2>/dev/null || true)"
 
-          sdkmanager "${CHANNEL_ARGS[@]}" \
-            "$PLATFORM_PKG" \
-            "build-tools;37.0.0" \
-            "platform-tools" \
-            "ndk;29.0.13113456" \
-            "cmake;3.31.6"
+          pick_pkg() {
+            local pattern="$1"
+            local match=""
+            match="$(printf '%s\n' "$LIST_DEFAULT" | awk '{print $1}' | grep -E "^${pattern}$" | sort -V | tail -n 1 || true)"
+            if [ -n "$match" ]; then
+              echo "0|$match"
+              return 0
+            fi
+            match="$(printf '%s\n' "$LIST_PREVIEW" | awk '{print $1}' | grep -E "^${pattern}$" | sort -V | tail -n 1 || true)"
+            if [ -n "$match" ]; then
+              echo "3|$match"
+              return 0
+            fi
+            return 1
+          }
 
-          { yes || true; } | sdkmanager --licenses >/dev/null
+          install_entry() {
+            local entry="$1"
+            local required="$2"
+            if [ -z "$entry" ]; then
+              if [ "$required" = "1" ]; then
+                echo "::error::Paquet Android SDK introuvable."
+                return 1
+              fi
+              return 0
+            fi
+            local ch="${entry%%|*}"
+            local pkg="${entry#*|}"
+            echo "[SDK] Installation de ${pkg} (channel=${ch})..."
+            if [ "$ch" = "3" ]; then
+              { yes || true; } | sdkmanager --channel=3 "$pkg" || { [ "$required" = "0" ] && return 0 || return 1; }
+            else
+              { yes || true; } | sdkmanager "$pkg" || { [ "$required" = "0" ] && return 0 || return 1; }
+            fi
+          }
+
+          PLATFORM_ENTRY="$(pick_pkg 'platforms;android-37(\.0)?' || true)"
+          BUILD_TOOLS_ENTRY="$(pick_pkg 'build-tools;37\.[0-9]+\.[0-9]+(-rc[0-9]+)?' || pick_pkg 'build-tools;36\.[0-9]+\.[0-9]+' || true)"
+          NDK_ENTRY="$(pick_pkg 'ndk;29\.0\.13113456' || pick_pkg 'ndk;29\.[0-9]+\.[0-9]+' || pick_pkg 'ndk;[0-9]+\.[0-9]+\.[0-9]+' || true)"
+          CMAKE_ENTRY="$(pick_pkg 'cmake;3\.31\.6' || pick_pkg 'cmake;3\.31\.[0-9]+' || pick_pkg 'cmake;3\.[0-9]+\.[0-9]+' || true)"
+
+          install_entry "0|platform-tools" 1
+          install_entry "$PLATFORM_ENTRY" 1
+          install_entry "$BUILD_TOOLS_ENTRY" 1
+          install_entry "$NDK_ENTRY" 0
+          install_entry "$CMAKE_ENTRY" 0
+
+          { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
 
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
             ln -s android-37.0 "$SDK_ROOT/platforms/android-37"
@@ -96,24 +166,86 @@ jobs:
             ln -s android-37 "$SDK_ROOT/platforms/android-37.0"
           fi
 
-          test -d "$SDK_ROOT/platforms/android-37.0" || test -d "$SDK_ROOT/platforms/android-37"
-          test -d "$SDK_ROOT/build-tools/37.0.0"
-          test -d "$SDK_ROOT/ndk/29.0.13113456"
-          test -d "$SDK_ROOT/cmake/3.31.6"
+      - name: Configure Release Signing (if GitHub Secrets provided)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "[UAO] Keystore Release personnalisé chargé depuis GitHub Secrets."
+          else
+            echo "[UAO] Aucun secret RELEASE_KEYSTORE_BASE64 configuré — utilisation automatique du keystore de release CI."
+          fi
 
-      - name: Build & verify debug APK (unit tests + assembleDebug)
-        working-directory: ${{ steps.paths.outputs.android_dir }}
-        run: bash scripts/build_apk.sh
-
-      - name: Verify APK artifacts and SHA-256
+      - name: Run unit tests & build signed Release APK / AAB
         working-directory: ${{ steps.paths.outputs.android_dir }}
         run: |
-          test -s dist/UAO.apk
-          test -s dist/UAO.apk.sha256
-          ls -lh dist/UAO.apk dist/UAO.apk.sha256
-          (cd dist && sha256sum -c UAO.apk.sha256)
-          unzip -l dist/UAO.apk | grep "assets/basicpitch.tflite"
-          unzip -l dist/UAO.apk | grep "lib/arm64-v8a/libai-chat.so" || true
+          BUILD_OPTS="--release"
+          if [ "${{ inputs.include_aab }}" != "false" ]; then
+            BUILD_OPTS="$BUILD_OPTS --aab"
+          fi
+          bash scripts/build_apk.sh $BUILD_OPTS
+
+      - name: Verify Release APK, AAB and SHA-256
+        working-directory: ${{ steps.paths.outputs.android_dir }}
+        run: |
+          VER="${{ steps.app_meta.outputs.version_name }}"
+          test -s dist/UAO-release.apk
+          test -s dist/UAO-release.apk.sha256
+          test -s "dist/UAO-v${VER}-release.apk"
+          cp -f dist/UAO-release.apk dist/UAO.apk
+          sha256sum dist/UAO.apk | sed 's|dist/||' > dist/UAO.apk.sha256
+          (cd dist && sha256sum -c UAO-release.apk.sha256 && sha256sum -c "UAO-v${VER}-release.apk.sha256")
+          if [ "${{ inputs.include_aab }}" != "false" ]; then
+            test -s dist/UAO-release.aab
+            test -s "dist/UAO-v${VER}-release.aab"
+            (cd dist && sha256sum -c UAO-release.aab.sha256 && sha256sum -c "UAO-v${VER}-release.aab.sha256")
+          fi
+          unzip -l dist/UAO-release.apk | grep "assets/basicpitch.tflite"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose dist/UAO-release.apk | head -n 12
+          fi
+
+      - name: Resolve Release tag & notes metadata
+        id: release_meta
+        if: github.event_name != 'pull_request'
+        run: |
+          VER="${{ steps.app_meta.outputs.version_name }}"
+          CODE="${{ steps.app_meta.outputs.version_code }}"
+          INPUT_TAG="${{ inputs.release_tag }}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VER}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.prerelease }}" = "true" ] || [[ "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "${{ inputs.mark_as_latest }}" = "false" ]; then
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+          fi
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          cat > "${RUNNER_TEMP}/release_notes.md" <<EOF
+          ## UAO System v${VER} (Build ${CODE})
+          - **Publication automatique depuis la dernière version** (commit \`${SHORT_SHA}\`, branche \`${GITHUB_REF_NAME}\`)
+          - **APK Release signé** : \`UAO-v${VER}-release.apk\` / \`UAO-release.apk\`
+          - **Bundle Play Store (.aab)** : \`UAO-v${VER}-release.aab\` / \`UAO-release.aab\`
+          - **Vérification d'intégrité** : fichiers \`.sha256\` joints + tests unitaires validés.
+          EOF
 
       - name: Upload unit test reports (on failure)
         if: failure()
@@ -123,11 +255,35 @@ jobs:
           if-no-files-found: ignore
           path: ${{ steps.paths.outputs.android_dir }}/app/build/reports/tests/testDebugUnitTest/
 
-      - name: Upload UAO.apk artifact
+      - name: Upload UAO Release APK & AAB artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: UAO-Debug-APK
+          name: UAO-Release-Artifacts
           if-no-files-found: error
           path: |
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.apk
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.apk.sha256
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.apk
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.apk.sha256
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.aab*
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.aab*
             ${{ steps.paths.outputs.android_dir }}/dist/UAO.apk
             ${{ steps.paths.outputs.android_dir }}/dist/UAO.apk.sha256
+
+      - name: Publish GitHub Release automatically
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: "UAO System v${{ steps.app_meta.outputs.version_name }} (${{ steps.release_meta.outputs.tag }})"
+          body_path: ${{ runner.temp }}/release_notes.md
+          prerelease: ${{ steps.release_meta.outputs.prerelease }}
+          make_latest: ${{ steps.release_meta.outputs.make_latest }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.apk
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.apk.sha256
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-v*-release.aab*
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.apk
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.apk.sha256
+            ${{ steps.paths.outputs.android_dir }}/dist/UAO-release.aab*

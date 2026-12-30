@@ -42,11 +42,28 @@ data class LivePlaybackStatus(
     val durationMs: Long = 0L,
     val bufferSizeFrames: Int = 0,
     val estimatedLatencyMs: Double = 0.0,
+    val bufferLoadPct: Float = 0f,
+    val dspBlockTimeMs: Double = 0.0,
     val underrunCount: Int = 0,
     val writeErrors: Int = 0,
     val streamingMode: String = "WAV",
     val error: String? = null
 )
+
+/**
+ * Pure helper computing real-time audio buffer load percentage from measured DSP
+ * block processing duration versus the block's real-time playback deadline.
+ */
+fun computeAudioBufferLoadPct(
+    dspDurationNs: Long,
+    framesProcessed: Int,
+    sampleRate: Int
+): Float {
+    if (dspDurationNs <= 0L || framesProcessed <= 0 || sampleRate <= 0) return 0f
+    val budgetNs = (framesProcessed.toDouble() / sampleRate.toDouble()) * 1_000_000_000.0
+    if (budgetNs <= 0.0) return 0f
+    return ((dspDurationNs.toDouble() / budgetNs) * 100.0).toFloat().coerceIn(0f, 150f)
+}
 
 /**
  * Hardened streaming PCM playback engine (V5.1) routing audio frames through [LiveDspChain]
@@ -229,7 +246,13 @@ object LiveAudioPlayer {
         activeTrack = null
         abandonFocusAndNoisy()
         cleanupActiveTemp()
-        val cur = _status.value.copy(isPlaying = false, isPaused = false, positionMs = 0L)
+        val cur = _status.value.copy(
+            isPlaying = false,
+            isPaused = false,
+            positionMs = 0L,
+            bufferLoadPct = 0f,
+            dspBlockTimeMs = 0.0
+        )
         _status.value = cur
         UaoPlaybackService.syncPlayback(
             appContextRef, cur.activeTrackName, isPlaying = false, isPaused = false, positionMs = 0L, durationMs = 0L, isLiveEngine = true
@@ -370,7 +393,9 @@ object LiveAudioPlayer {
 
                         val nowNs = System.nanoTime()
                         val shouldEmitUi = (nowNs - lastUiPushNs) >= 40_000_000L
+                        val dspStartNs = System.nanoTime()
                         dspChain.processInterleaved(floatStereo, got, channels = 2, publishTelemetry = shouldEmitUi)
+                        val dspElapsedNs = (System.nanoTime() - dspStartNs).coerceAtLeast(0L)
 
                         val sampleCount = got * 2
                         for (f in 0 until got) {
@@ -396,8 +421,11 @@ object LiveAudioPlayer {
                             publishExternalTelemetry(dspChain.latestTelemetry)
                             val posMs = (framePos * 1000L) / sr.toLong()
                             val underruns = runCatching { track.underrunCount }.getOrDefault(0)
+                            val loadPct = computeAudioBufferLoadPct(dspElapsedNs, got, sr)
                             _status.value = _status.value.copy(
                                 positionMs = posMs,
+                                bufferLoadPct = loadPct,
+                                dspBlockTimeMs = dspElapsedNs / 1_000_000.0,
                                 underrunCount = underruns,
                                 writeErrors = writeErrors
                             )
@@ -585,7 +613,9 @@ object LiveAudioPlayer {
                                         }
                                         val nowNs = System.nanoTime()
                                         val emitUi = (nowNs - lastUiPushNs) >= 40_000_000L
+                                        val dspStartNs = System.nanoTime()
                                         dspChain.processInterleaved(floatScratch, frames, channels = 2, publishTelemetry = emitUi)
+                                        val dspElapsedNs = (System.nanoTime() - dspStartNs).coerceAtLeast(0L)
                                         for (f in 0 until frames) {
                                             val ramp = if (fadeInRemaining > 0) {
                                                 val r = (fadeInTotal - fadeInRemaining + 1).toFloat() / fadeInTotal.toFloat()
@@ -608,8 +638,11 @@ object LiveAudioPlayer {
                                             lastUiPushNs = nowNs
                                             publishExternalTelemetry(dspChain.latestTelemetry)
                                             val underruns = runCatching { track?.underrunCount ?: 0 }.getOrDefault(0)
+                                            val loadPct = computeAudioBufferLoadPct(dspElapsedNs, frames, sr)
                                             _status.value = _status.value.copy(
                                                 positionMs = (info.presentationTimeUs / 1000L).coerceAtLeast(0L),
+                                                bufferLoadPct = loadPct,
+                                                dspBlockTimeMs = dspElapsedNs / 1_000_000.0,
                                                 underrunCount = underruns,
                                                 writeErrors = writeErrors
                                             )
@@ -789,7 +822,9 @@ object LiveAudioPlayer {
                                             }
                                             val nowNs = System.nanoTime()
                                             val emitUi = (nowNs - lastUiPushNs) >= 40_000_000L
+                                            val dspStartNs = System.nanoTime()
                                             dspChain.processInterleaved(floatStereo, usable, channels = 2, publishTelemetry = emitUi)
+                                            val dspElapsedNs = (System.nanoTime() - dspStartNs).coerceAtLeast(0L)
                                             for (f in 0 until usable) {
                                                 val ramp = if (fadeInRemaining > 0) {
                                                     val r = (fadeInTotal - fadeInRemaining + 1).toFloat() / fadeInTotal.toFloat()
@@ -812,8 +847,13 @@ object LiveAudioPlayer {
                                             if (emitUi) {
                                                 lastUiPushNs = nowNs
                                                 publishExternalTelemetry(dspChain.latestTelemetry)
+                                                val underruns = runCatching { track.underrunCount }.getOrDefault(0)
+                                                val loadPct = computeAudioBufferLoadPct(dspElapsedNs, usable, sr)
                                                 _status.value = _status.value.copy(
                                                     positionMs = (playedFrames * 1000L) / sr,
+                                                    bufferLoadPct = loadPct,
+                                                    dspBlockTimeMs = dspElapsedNs / 1_000_000.0,
+                                                    underrunCount = underruns,
                                                     writeErrors = writeErrors
                                                 )
                                             }

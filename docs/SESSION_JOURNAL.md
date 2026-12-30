@@ -146,11 +146,82 @@
 
 ---
 
+## Phases traitées dans la Session 8 (2026-12-28 — Visualiseur principal & durcissement)
+- **Phase 1 & 2 — Audit complet, sécurité & zéro opérateur non sécurisé** :
+  - *Sécurité & Confidentialité* : renforcement de `redactSensitiveTokens` (`ExportBatchPresetsReportsSettingsScreens.kt`) pour masquer également les clés JSON entre guillemets, et assainissement avant partage de rapports JSON ; ajout des chemins `uao_projects` (`UAO-DATA/PROJECTS/`) et `uao_temp` (`UAO-DATA/TEMP/`) dans `res/xml/file_paths.xml` ; exclusion de `UAO-DATA/MODELS/`, `uao_secure_vault_enc.xml` et `uao_secure_vault_meta.xml` dans `backup_rules.xml` & `data_extraction_rules.xml`.
+  - *Null-safety & Intent safety* : suppression de tous les opérateurs `!!` dans `app/src/main/java/com/example/` (`BasicPitchEngine.kt`, `MultiAiHttpClient.kt`, `TrackIntelligenceModel.kt`, `UaoViewModel.kt`, `V9SmartPlayerSheet.kt`, `HelpWikiAboutScreen.kt`, `HybridWorkflowDialog.kt`, `AiCenterDialog.kt`), protection `runCatching` des `startActivity` / `buildShareIntent` et cibles minimales `48.dp` vérifiées.
+  - *Zéro avertissement UI* : migration complète des dernières icônes directionnelles (`FloatingSmartPlayer.kt` -> `AutoMirrored.Filled.VolumeDown`, `StudioComponents.kt` -> `AutoMirrored.Filled.CompareArrows` & `Label`).
+- **Phases 6 & 10 — Animations & retours visuels sur le visualiseur de spectre audio principal** :
+  - Création de `AudioSpectrumVisualizerCard.kt` (`DashboardAudioSpectrumVisualizer` + fonctions pures `normalizeSpectrumDb`, `liveLinearToDb`, `downsampleSpectrumToOctaves`, `inspectSpectrumBand`, `buildTonalBalanceSummary`), intégré directement dans `DashboardScreen.kt` (câblé depuis `MainActivity.kt` avec `playback` et `viewModel::analyzeSelected`).
+  - *Visualiseur sans données simulées* : bascule réelle entre la télémétrie PCM `LiveAudioPlayer` (`LIVE FFT`), l'analyse `FFT-1024` mesurée de la piste active, l'état précédent ou l'état `EN ATTENTE D'ANALYSE`.
+  - *Animations & retours visuels* : ressorts `Spring.DampingRatioMediumBouncy` sur les 10 bandes d'octaves (respectant `animationsAllowed()` / Mode Éco), crêtes *peak-hold* animées avec décroissance douce, mise en évidence ambre des bandes chaudes (`> -18 dB`), sélecteur animé `Crossfade` **Barres / Courbe**, curseur de lecture synchronisé sur `PlaybackState`, inspection tactile par appui ou glissement horizontal avec faisceau lumineux, retour haptique (`TextHandleMove`), bandeau de verdict en dB, sémantique TalkBack et raccourcis `>= 48.dp` (« Analyser FFT », « Studio 24 », « Nettoyer » / « Master »).
+  - Amélioration de `SpectrumCanvas` (`StudioComponents.kt`) avec animations Spring, *peak-hold*, highlight des bandes chaudes et inspection tactile en dB, ainsi que son affichage dans `SimpleModeScreen.kt` dès qu'une analyse FFT est disponible.
+- **Phase 7 — Wiki & À propos** :
+  - Ajout de la fiche recherchable `Accueil · Visualiseur de Spectre Audio` dans `UAO_WIKI_ENTRIES` et de l'entrée Session 8 dans `about_changelog_card` (`HelpWikiAboutScreen.kt`), ainsi qu'un accès direct **« À propos de moi »** dans `OptionsScreen.kt`.
+- **Phases 9 & 11 — CI, Play Policy & Vérification** :
+  - Workflow `.github/workflows/android-apk.yml` intact (`Java 17/21`, Android 37, NDK `29.0.13113456`, CMake `3.31.6`). Zéro permission ajoutée, zéro SDK tiers, `REMAINING_DEPRECATED_ICONS: []`.
+  - **`65` suites / `339` tests unitaires + Robolectric** (`UaoSession8VisualizerDashboardTest` & `UaoPhase5ExportReportsOptionsTest` inclus) : **`0` échec, `0` erreur, `0` ignoré**.
+  - `dist/UAO.apk` généré et vérifié (`52 821 381` octets, SHA-256 `c1f090c42e785c195a0ba9a76f0f1e21e9c3054de98b3f2bd0cd310958a472aa`, `assets/basicpitch.tflite` vérifié).
+
+---
+
+## Phases traitées dans la Session 10 (2026-12-29 — PrivateLM auto-bridge, SAF export, Santé des pistes & Splash interactif)
+- **Phases 1 & 2 — Audit & correctif « internet authority »** :
+  - *Diagnostic* : Android 9+ (`targetSdk = 37`) bloquait `http://127.0.0.1` (`CLEARTEXT`) faute de `network_security_config.xml`, et la permission `ACCESS_NETWORK_STATE` manquait dans `AndroidManifest.xml`, provoquant un `SecurityException` potentiel dans `SystemSetupDialog.kt`.
+  - *Corrections* : ajout de `res/xml/network_security_config.xml` (HTTP autorisé strictement sur la boucle locale `127.0.0.1`, `localhost`, `10.0.2.2`, `::1` ; HTTPS obligatoire à l'extérieur), déclaration de `ACCESS_NETWORK_STATE` dans `AndroidManifest.xml` et garde `runCatching` autour de `getNetworkCapabilities` dans `SystemSetupDialog.kt`.
+- **Phase 3 — Passerelle officielle PrivateLM & auto-connexion** :
+  - Création de `core/ai/PrivateLmAutoBridge.kt` : détection locale automatique dès le démarrage de PrivateLM (respecte le Mode Éco), mise en état partagée, reconnexion en 1 geste, choix du modèle et diagnostic lisible des autorisations réseau (`explainNetworkAuthority`).
+  - Câblage cycle de vie dans `MainActivity.kt` (`startAutoMonitor` / arrêt au dispose), pastille live animée sur `DashboardScreen.kt`, carte officielle **Passerelle Officielle PrivateLM** dans `AiCenterPanel.kt` et statut live dans `ModelManagerScreen.kt`.
+- **Phase 4 & 5 — Export direct SAF vers dossier choisi (`DocumentsContract`)** :
+  - Réécriture de `core/storage/SafExportManager.kt` sur les API natives `DocumentsContract` (zéro dépendance Gradle ajoutée) et création de `ui/components/SafExportDialog.kt` (choix du dossier, copie directe ou conversion, nom de fichier, format/bitrate).
+  - Câblage complet dans `UaoViewModel.kt`, `ExportScreen`, `BatchScreen` (`ExportBatchPresetsReportsSettingsScreens.kt`), et directement sur les sorties/pistes de `LibraryScreen.kt` & `LibrarySubViews.kt`.
+- **Phase 6 & 7 — Splash MFTH à appui, interface compacte animée, IA lisible & Santé des pistes** :
+  - `StartupAndPortableOverlays.kt` : `MfthSplashOverlay` reste affiché jusqu'à appui utilisateur (bouton pulsant **`Entrer dans UAO System`** + tap n'importe où) tout en préservant les constantes `StartupTiming`.
+  - `core/intelligence/TrackHealthBadgeEngine.kt` & `ui/components/TrackHealthStrip.kt` : bandeau minimaliste de santé et pastilles de compatibilité **6 plateformes mondiales** (Spotify, Apple Music, YouTube, SoundCloud, Club/DJ, Radio/Podcast) avec détail dépliable animé directement dans la Bibliothèque (`LibrarySubViews.kt` & `LibraryScreen.kt`).
+  - `StudioComponents.kt` (`UaoAiAssistantCard`) : icônes animées (`AnimatedAiSparkleIcon`, `AnimatedPulseDot`), couleurs sémantiques et mise en page structurée (`Problème → Explication → Résultat attendu`). Boutons affinés sur l'accueil tout en conservant `>= 48.dp`. Entrée Session 10 ajoutée au journal de `HelpWikiAboutScreen.kt`.
+- **Phases 9, 10 & 11 — Tests, APK & Archive ZIP** :
+  - **`67` suites / `349` tests unitaires + Robolectric** (`UaoSession10LlmSafHealthTest` inclus) : **`0` échec, `0` erreur, `0` ignoré**.
+  - `dist/UAO.apk` généré et vérifié (`52 882 861` octets, SHA-256 `e6bed77b12aa5201a1daed715fad2dfc81ef5114b7d8b8fc434c36d8fffe52ce`, `assets/basicpitch.tflite` vérifié).
+  - `dist/UAO-System-Android.zip` généré et vérifié (`9 460 511` octets, `2 447` entrées sous `android/`, SHA-256 `7c2e7ee5d8aa6437d63ecc0f5063d55c8882300a048186f2c10404a8430bcd40`).
+
+---
+
+## Phases traitées dans la Session 11 (2026-12-29 — Splash Pentagram minimaliste & Pop-up travail 3 modes)
+- **Phase 6 — Splash MFTH Studio minimaliste avec Pentagram** :
+  - `StartupAndPortableOverlays.kt` : remplacement complet de l'ancien logo `GraphicEq` par un emblème géométrique **Pentagram** (`PentagramEmblem`) tracé en `Canvas` avec double cercle fin, 5 sommets précis, animation d'auto-tracé fluide et halo discret.
+  - Mise en page épurée et haut de gamme (`UAOSYSTEM`, filet fin `68.dp`, `MFTH STUDIO`, pilule minimaliste **`ENTRER`** à appui utilisateur, pied de page sobre conservant tous les crédits MFTH Studio).
+- **Phase 4 & 6 — Pop-up flottant de suivi de travail en haut (3 modes)** :
+  - Création de `ui/components/TopJobPopup.kt` (`TopJobPopupOverlay`, `JobPopupMode` : **`BUTTON`**, **`COMPACT`**, **`EXPANDED`**, plus `formatElapsedDuration`, `estimateRemainingMs`, `mergeJobPopupSnapshot`).
+  - Apparition automatique en haut de l'écran en **Mode petit** dès qu'un travail est lancé (fusion `ActiveJobState` + `StudioJobManager`), réduction en **Mode bouton** discret en haut à droite, ou agrandissement en **Mode grand** complet (progression, étape intégrale, module, fichier cible, moteur, temps écoulé en direct, ETA estimé honnête, file d'attente, annulation et ouverture du module). Résumé conservé brièvement à la fin du travail (terminé / échec / annulé).
+  - Enrichissement compatible de `ActiveJobState` (`startedAtMs`, `fileLabel`, `engineName`) dans `UaoViewModel.kt` et intégration globale dans le `BoxWithConstraints` racine de `MainActivity.kt` (remplaçant les deux anciens bandeaux empilés).
+- **Phases 9 & 11 — Tests, APK & Archive ZIP** :
+  - **`68` suites / `354` tests unitaires + Robolectric** (`UaoSession11SplashAndJobPopupTest` inclus) : **`0` échec, `0` erreur, `0` ignoré**.
+  - `dist/UAO.apk` généré et vérifié (`54 278 475` octets, SHA-256 `b7b66fc82fd660a9f06e60bd3e9d4cecd80aadf282551d42b5fb7709a58d3a7a`, `assets/basicpitch.tflite` vérifié).
+  - `dist/UAO-System-Android.zip` généré et vérifié (`9 472 136` octets, `2 449` entrées sous `android/`, SHA-256 `55d24cf2c2d8503742003e5a7237830f388dde99770a3fe1736b2bfd88bdb3e8`).
+
+---
+
+## Phases traitées dans la Session 12 (2026-12-29 — Forme d'onde interactive complète & cohérence française)
+- **Phase 6 & 10 — Boucle A–B bornée, lecture/recherche, superposition A/B & découpe-export 1 geste** :
+  - `AbAudioPlayer.kt` & `UaoViewModel.kt` : ajout de `isRegionLooping`, `loopStartMs`, `loopEndMs`, du helper pur `computeRegionLoopSeekMs`, de `setRegionLoop`, `clearRegionLoop` et `playRegion` avec rebouclage propre sans casser le lecteur partagé.
+  - `HighResWaveformView.kt` : mode `WaveformCompareMode` (`A_ONLY`, `B_ONLY`, `OVERLAY`), barre d'outils intégrée (**Lire / Pause**, **Boucle**, **Sélection**, **Déplacer**, **Ajuster**, **Tout**, **Réinit.**), marqueurs nommés ambre avec auto-centrage et traduction intégrale en français.
+  - `AudioEditorScreen.kt` & `MainActivity.kt` : chargement automatique de la forme d'onde de comparaison B après traitement, bouton principal **`Couper & Exporter…`** vers `SafExportDialog`, panneau **Fin** repliable abritant le `RangeSlider` (`editor_region_slider` conservé), et gestion des marqueurs nommés (ajouter avec presets, renommer, supprimer, sauter, sauvegarder/charger JSON compatible v1).
+- **Phase 2 & 5 — Marqueurs nommés rétrocompatibles** :
+  - `AudioEditorEngine.kt` : ajout de `LabeledWaveformMarker`, champ additif `labeledMarkers` dans `EditorProjectSnapshot` en conservant le schéma `uao_editor_project_v1`, ajout de `importProjectJson` (v1 flottants + v2 nommés + rejet sûr JSON invalide), et traduction française des libellés `EditorOpType`.
+- **Phase 6 — Cohérence française sur l'ensemble des écrans** :
+  - Remplacement des libellés anglais restants (`Close`, `Cancel`, `Apply`, `Reset`, `Save`, `Delete`, `Crossfade Join`, etc.) par leurs équivalents français dans `StudioComponents`, `V10MasteringStudioDialog`, `V9SmartPlayerSheet`, `LibraryPhase2Dialogs`, `LibraryScreen`, `SoundCloudScreen`, `LiveConsoleScreen`, `ProfilesAndSetupScreens`, `CleanMasterEnhanceScreens`, `AutopilotAndDinScreens`, `V11RestorationStudioDialog`, `ProjectManagerScreen`, `ExportBatchPresetsReportsSettingsScreens`, `AiStudioVaultDialog`, `SystemSetupDialog`, `ExtensionCenterDialog`, `ModelLibraryDialog` et `AiCenterDialog`.
+- **Phases 9 & 11 — Tests & Vérification** :
+  - **`70` suites / `365` tests unitaires + Robolectric** (`UaoSession12WaveformLoopAndMarkersTest` inclus) : **`0` échec, `0` erreur, `0` ignoré**.
+  - `dist/UAO.apk` généré et vérifié (`54 386 401` octets, SHA-256 `87a7263970c8bf3444ead9b1f8b20728a7c11825076dca61cef49b1c8706c621`, `assets/basicpitch.tflite` vérifié).
+  - `dist/UAO-System-Android.zip` généré et vérifié (`9 504 591` octets, `2 455` entrées sous `android/`, SHA-256 `c4bba2486fe8f18d914f79e63fff7c1f53fa5d521142c2a1ffd816b8f9695552`).
+
+---
+
 ## Zones encore fragiles à surveiller
 - La compilation native C++ de `libai-chat.so` (`llama-android`) dépend du NDK `29.0.13113456` + CMake `3.31.6` sur le runner GitHub Actions (non exécutable localement dans ce conteneur sans NDK).
-- Vérifier sur téléphone/tablette réel après installation : rendu tablette/paysage de tous les écrans principaux et dialogues consolidés, support RTL (ex. arabe) avec les nouvelles icônes `AutoMirrored`, échelle de texte `115 %` / `130 %` sur petits écrans (`360 dp`), appui long icône (4 raccourcis), tuile Paramètres Rapides, widget *UAO Studio*, et écoute Bluetooth/filaire sous `LiveAudioPlayer`.
+- Vérifier sur téléphone/tablette réel après installation : auto-connexion PrivateLM en temps réel au lancement du serveur local, sélecteur de dossier SAF (`OpenDocumentTree`) sur plusieurs fournisseurs (Stockage interne, carte SD, Google Drive), lisibilité du bandeau Santé/6 plateformes sur petits écrans (`360 dp`), fluidité des animations du visualiseur de spectre et support RTL / échelle `115 %`–`130 %`.
 
 ## Top 3 des priorités pour la prochaine session
-1. Vérifier la réussite du run GitHub Actions sur le prochain push (y compris `lib/arm64-v8a/libai-chat.so`).
-2. Effectuer une session d'écoute et de navigation réelle sur smartphone/tablette (Ogg Opus long, casque filaire/Bluetooth, widget + tuile, Piano Roll, mode arabe RTL).
-3. Poursuivre l'enrichissement fonctionnel à la demande (nouvelles recettes IA/DSP, nouveaux presets ou exports).
+1. Valider sur appareil réel l'auto-connexion PrivateLM et l'export SAF vers différents dossiers choisis (Bibliothèque, Export, Batch).
+2. Vérifier la réussite du workflow GitHub Actions sur le prochain push (y compris `lib/arm64-v8a/libai-chat.so`).
+3. Poursuivre la rotation des phases (Phase 4 widgets/tuile/raccourcis ou Phase 5 nouveaux presets DSP et thèmes visuels).

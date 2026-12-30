@@ -405,18 +405,21 @@ object LocalLlmRuntimeEngine {
 
     fun unloadModel() {
         cancelActiveGeneration()
-        val engine = llamaEngine
-        if (engine != null) {
-            if (engine.state.value is InferenceEngine.State.ModelReady ||
-                engine.state.value is InferenceEngine.State.Error
-            ) {
-                engine.cleanUp()
+        synchronized(this) {
+            val engine = llamaEngine
+            if (engine != null) {
+                runCatching {
+                    if (engine.state.value is InferenceEngine.State.ModelReady ||
+                        engine.state.value is InferenceEngine.State.Error
+                    ) {
+                        engine.cleanUp()
+                    }
+                }
             }
+            _activeModel.value = null
+            _lastRuntimeError.value = null
+            _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         }
-        _activeModel.value = null
-        _lastRuntimeError.value = null
-        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
-        System.gc()
     }
 
     suspend fun deleteModelFile(file: File, specId: String): Boolean = runtimeMutex.withLock {
@@ -430,17 +433,20 @@ object LocalLlmRuntimeEngine {
 
     private fun unloadModelInternal() {
         cancelActiveGeneration()
-        val engine = llamaEngine
-        if (engine != null) {
-            if (engine.state.value is InferenceEngine.State.ModelReady ||
-                engine.state.value is InferenceEngine.State.Error
-            ) {
-                engine.cleanUp()
+        synchronized(this) {
+            val engine = llamaEngine
+            if (engine != null) {
+                runCatching {
+                    if (engine.state.value is InferenceEngine.State.ModelReady ||
+                        engine.state.value is InferenceEngine.State.Error
+                    ) {
+                        engine.cleanUp()
+                    }
+                }
             }
+            _activeModel.value = null
+            _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         }
-        _activeModel.value = null
-        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
-        System.gc()
     }
 
     // -------------------------------------------------------------------------

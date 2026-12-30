@@ -1087,7 +1087,7 @@ fun MasterScreen(
                                 selectedStyle = com.example.core.models.UaoMasterStyle.UNIVERSAL
                                 selectedIntensity = com.example.core.models.MasterIntensity.NORMAL
                                 onParamsChange(selectedStyle.toMasterParams(selectedIntensity.factor, params.outputBitDepth))
-                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Reset") }
+                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Réinitialiser") }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(com.example.core.models.UaoMasterStyle.entries) { style ->

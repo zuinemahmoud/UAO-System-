@@ -294,15 +294,32 @@ fun AnalyzeScreen(
                         }
                     }
 
-                    // Waveform preview with live playhead
+                    // Interactive high-resolution waveform with zoom, region selection & live playhead
                     item {
+                        val waveData = remember(a.waveformPeaks, track?.durationMs) {
+                            com.example.core.audio.HighResWaveformData.fromPeaksOnly(
+                                peaks = a.waveformPeaks,
+                                durationMs = track?.durationMs ?: 0L
+                            )
+                        }
+                        var inspectRegion by remember(track?.id) {
+                            mutableStateOf(com.example.core.audio.WaveformRegion.FULL)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                if (playheadFraction != null) "FORME D'ONDE · TÊTE DE LECTURE EN DIRECT" else "FORME D'ONDE (ENVELOPPE CRÊTES)",
+                                if (playheadFraction != null) "FORME D'ONDE INTERACTIVE · TÊTE DE LECTURE EN DIRECT" else "FORME D'ONDE INTERACTIVE (ZOOM & SÉLECTION)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            WaveformCanvas(peaks = a.waveformPeaks, playheadFraction = playheadFraction)
+                            com.example.ui.components.HighResWaveformView(
+                                waveform = waveData,
+                                region = inspectRegion,
+                                onRegionChange = { inspectRegion = it },
+                                playheadFraction = playheadFraction,
+                                canvasHeight = 136.dp,
+                                initialToolMode = com.example.ui.components.WaveformToolMode.PAN,
+                                emptyMessage = "Aucune enveloppe audio disponible."
+                            )
                         }
                     }
 

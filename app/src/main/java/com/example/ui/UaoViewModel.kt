@@ -63,7 +63,10 @@ data class ActiveJobState(
     val moduleTitle: String = "",
     val stage: String = "",
     val progress: Float = 0f,
-    val moduleType: ModuleType? = null
+    val moduleType: ModuleType? = null,
+    val startedAtMs: Long = 0L,
+    val fileLabel: String = "",
+    val engineName: String = ""
 ) {
     /**
      * Infers the owning module from explicit [moduleType] or [moduleTitle] so the
@@ -1009,9 +1012,18 @@ class UaoViewModel(
             return
         }
         cancelFlag.set(false)
+        val now = System.currentTimeMillis()
+        val activeFileLabel = tracks.value.firstOrNull { it.id == _uiState.value.selectedTrackId }?.displayName.orEmpty()
         _uiState.update {
             it.copy(
-                activeJob = ActiveJobState(running = true, moduleTitle = title, stage = "Initializing…", progress = 0.02f),
+                activeJob = ActiveJobState(
+                    running = true,
+                    moduleTitle = title,
+                    stage = "Initialisation…",
+                    progress = 0.02f,
+                    startedAtMs = now,
+                    fileLabel = activeFileLabel
+                ),
                 errorMessage = null
             )
         }
@@ -1553,7 +1565,7 @@ class UaoViewModel(
         }
     }
 
-    fun runExport(track: AudioTrackItem) {
+    fun runExport(track: AudioTrackItem, safTreeUri: Uri? = null) {
         val params = _uiState.value.exportParams
         if (!params.format.supportedNatively) {
             _uiState.update { it.copy(errorMessage = "${params.format.label} is not bundled yet (${params.format.note}).") }
@@ -1563,7 +1575,56 @@ class UaoViewModel(
             val (item, verifyMsg) = repository.exportAudio(track, params, { cancelFlag.get() }) { p ->
                 setProgress(p, "Converting & verifying ${params.format.label}…")
             }
-            _uiState.update { it.copy(snackbarMessage = "${item.displayName}: $verifyMsg") }
+            if (safTreeUri != null) {
+                setProgress(0.92f, "Copie vers le dossier choisi…")
+                val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                    context = repository.storage.appContext,
+                    sourceFile = File(item.filePath),
+                    treeUri = safTreeUri,
+                    desiredFileName = item.displayName
+                )
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = if (safRes.ok) {
+                            "${item.displayName}: ${safRes.message}"
+                        } else {
+                            "${item.displayName}: $verifyMsg (SAF: ${safRes.message})"
+                        }
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "${item.displayName}: $verifyMsg") }
+            }
+        }
+    }
+
+    fun exportAndCopyToSaf(
+        track: AudioTrackItem,
+        params: ExportParams,
+        treeUri: Uri,
+        desiredFileName: String
+    ) {
+        if (!params.format.supportedNatively) {
+            _uiState.update { it.copy(errorMessage = "${params.format.label} n'est pas encore intégré (${params.format.note}).") }
+            return
+        }
+        runManagedJob("Export SAF · ${params.format.label}") {
+            val (item, verifyMsg) = repository.exportAudio(track, params, { cancelFlag.get() }) { p ->
+                setProgress(p * 0.85f, "Conversion ${params.format.label}…")
+            }
+            setProgress(0.9f, "Copie vers le dossier choisi…")
+            val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                context = repository.storage.appContext,
+                sourceFile = File(item.filePath),
+                treeUri = treeUri,
+                desiredFileName = desiredFileName.ifBlank { item.displayName }
+            )
+            refreshStorageUsage()
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (safRes.ok) safRes.message else "$verifyMsg — ${safRes.message}"
+                )
+            }
         }
     }
 
@@ -1628,7 +1689,7 @@ class UaoViewModel(
         }
     }
 
-    fun runBatchQueue() {
+    fun runBatchQueue(safTreeUri: Uri? = null) {
         val queue = _uiState.value.batchQueue
         if (queue.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "Queue is empty. Add tracks first.") }
@@ -1638,6 +1699,7 @@ class UaoViewModel(
         runManagedJob("10 · Batch (${module.title})") {
             var ok = 0
             var failed = 0
+            var safCopied = 0
             val mutable = queue.toMutableList()
             for (i in mutable.indices) {
                 if (cancelFlag.get()) {
@@ -1685,8 +1747,26 @@ class UaoViewModel(
                             outMsg = "Analyzed · LUFS ${"%.1f".format(r.lufsIntegrated)}"
                         }
                     }
+                    var finalMsg = outMsg
+                    if (safTreeUri != null && !outPath.isNullOrBlank()) {
+                        val outFile = File(outPath)
+                        if (outFile.exists()) {
+                            val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                                context = repository.storage.appContext,
+                                sourceFile = outFile,
+                                treeUri = safTreeUri,
+                                desiredFileName = outFile.name
+                            )
+                            if (safRes.ok) {
+                                safCopied++
+                                finalMsg = "$outMsg · SAF OK"
+                            } else {
+                                finalMsg = "$outMsg · SAF: ${safRes.message}"
+                            }
+                        }
+                    }
                     ok++
-                    mutable[i] = item.copy(status = BatchItemStatus.COMPLETED, progress = 1f, outputPath = outPath, message = outMsg)
+                    mutable[i] = item.copy(status = BatchItemStatus.COMPLETED, progress = 1f, outputPath = outPath, message = finalMsg)
                 } catch (e: Exception) {
                     failed++
                     mutable[i] = item.copy(status = BatchItemStatus.FAILED, progress = 0f, message = e.message ?: "Error")
@@ -1704,7 +1784,8 @@ class UaoViewModel(
                 JSONObject().apply { put("module", module.id); put("total", mutable.size); put("succeeded", ok); put("failed", failed) },
                 null, null
             )
-            _uiState.update { it.copy(snackbarMessage = "Batch finished: $ok OK, $failed failed.") }
+            val safSuffix = if (safTreeUri != null) ", $safCopied copié(s) en SAF" else ""
+            _uiState.update { it.copy(snackbarMessage = "Batch finished: $ok OK, $failed failed$safSuffix.") }
         }
     }
 
@@ -1754,7 +1835,9 @@ class UaoViewModel(
                     val p = ExportParams(
                         format = fmt,
                         sampleRate = j.optInt("sampleRate", 48000),
-                        channels = j.optInt("channels", 2)
+                        channels = j.optInt("channels", 2),
+                        dither = j.optBoolean("dither", true),
+                        bitrateKbps = j.optInt("bitrateKbps", 256).coerceIn(64, 320)
                     )
                     _uiState.update { it.copy(exportParams = p, snackbarMessage = "Applied preset: ${preset.name}") }
                 }
@@ -2741,6 +2824,45 @@ class UaoViewModel(
     fun seekPlayback(ms: Int) = audioPlayer.seekTo(ms)
     fun stopPlayback() = audioPlayer.stop()
     fun retryPlayback() = audioPlayer.retryLastPlay()
+
+    fun setRegionLoop(startMs: Int?, endMs: Int?, enabled: Boolean) {
+        audioPlayer.setRegionLoop(startMs, endMs, enabled)
+    }
+
+    fun clearRegionLoop() {
+        audioPlayer.clearRegionLoop()
+    }
+
+    fun playRegion(
+        path: String,
+        label: String,
+        startMs: Int,
+        endMs: Int,
+        loopEnabled: Boolean,
+        slot: String = "A",
+        trackId: Long? = null
+    ) {
+        val safeStart = startMs.coerceAtLeast(0)
+        val safeEnd = endMs.coerceAtLeast(safeStart)
+        val cur = audioPlayer.state.value
+        val samePath = cur.activePath == path && cur.activeSlot == slot
+        if (samePath && cur.durationMs > 0) {
+            audioPlayer.setRegionLoop(safeStart, safeEnd, loopEnabled)
+            audioPlayer.seekTo(safeStart)
+            if (!cur.isPlaying) {
+                audioPlayer.togglePause()
+            }
+        } else {
+            audioPlayer.play(
+                filePath = path,
+                label = label,
+                slot = slot,
+                seekToMs = safeStart,
+                trackId = trackId
+            )
+            audioPlayer.setRegionLoop(safeStart, safeEnd, loopEnabled)
+        }
+    }
 
     fun indexOutputFile(file: File, parentTrackId: Long?) {
         viewModelScope.launch(Dispatchers.IO) {

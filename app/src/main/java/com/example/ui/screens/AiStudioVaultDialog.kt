@@ -394,38 +394,38 @@ fun AiStudioVaultDialog(onDismiss: () -> Unit) {
                                         SecureKeyVault.clearSecret(context, AIProviderManager.ACOUSTID_SECRET_SLOT)
                                         refreshTick++
                                     }
-                                ) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                                ) { Text("Effacer", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
     )
 
     editingSecretSlot?.let { (slotId, title) ->
         AlertDialog(
             onDismissRequest = { editingSecretSlot = null },
-            title = { Text("Store Key · $title") },
+            title = { Text("Clé chiffrée · $title") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Encrypted locally with Android KeyStore (AES-256-GCM). Never exported in audit reports or logs.",
+                        "Chiffrée localement avec Android KeyStore (AES-256-GCM). Jamais exportée dans les rapports ni les journaux.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = keyDraft,
                         onValueChange = { keyDraft = it },
-                        label = { Text("API Key / Token") },
+                        label = { Text("Clé API / Jeton") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth().testTag("vault_secret_input")
                     )
                 }
             },
-            dismissButton = { TextButton(onClick = { editingSecretSlot = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { editingSecretSlot = null }) { Text("Annuler") } },
             confirmButton = {
                 Button(
                     onClick = {

@@ -162,6 +162,13 @@ object QuickActionsCenter {
             subtitle = "Édition waveform, slicing Sample Studio et transcription MIDI",
             category = "Créatif",
             steps = listOf(ModuleType.AUDIO_EDITOR, ModuleType.SAMPLE_STUDIO, ModuleType.MIDI_STUDIO)
+        ),
+        QuickWorkflowChain(
+            id = "chain_podcast_voice",
+            title = "Podcast & Voix Express",
+            subtitle = "Nettoyage bruit/clics, traitement vocal, mastering -16 LUFS et export",
+            category = "Voix",
+            steps = listOf(ModuleType.CLEANING, ModuleType.VOCAL_STUDIO, ModuleType.MASTER, ModuleType.EXPORT)
         )
     )
 

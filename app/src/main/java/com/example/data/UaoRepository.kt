@@ -289,7 +289,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Export M4A AAC-LC 48 kHz optimisé pour lecture mobile et partage social.",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2)
+                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2); put("bitrateKbps", 256)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -299,7 +299,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Wide compatibility high-bitrate MP3 export (Jump3r offline).",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2)
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 320)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -338,6 +338,43 @@ class UaoRepository(
                 put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 42.0)
                 put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true)
                 put("clickSensitivity", 0.55); put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Acoustic / Jazz Natural (-15.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Dynamique naturelle préservée, léger creux bas-médiums et air doux pour jazz/acoustique.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -15.5); put("ceilingDbtp", -1.2); put("highPassHz", 24.0)
+                put("lowShelfDb", 0.3); put("lowMidDipDb", -0.5); put("presenceDb", 0.6)
+                put("airShelfDb", 1.0); put("compThresholdDb", -18.5); put("compRatio", 1.7)
+                put("stereoWidth", 1.05); put("saturationDrive", 0.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "R&B / Soul Silky (-12.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Grave chaud et centré, de-esser soyeux et largeur stéréo subtile pour voix soul/R&B.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -12.5); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
+                put("lowShelfDb", 1.2); put("lowMidDipDb", -0.8); put("presenceDb", 0.9)
+                put("airShelfDb", 1.2); put("compThresholdDb", -16.0); put("compRatio", 2.4)
+                put("stereoWidth", 1.12); put("monoMakerHz", 110.0); put("deEsserAmount", 0.38)
+                put("saturationDrive", 0.16)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Radio / Podcast MP3 192 kbps",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Compromis clarté / légèreté idéal pour diffusion radio, podcast et envoi rapide.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 192)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now

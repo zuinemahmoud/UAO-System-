@@ -113,7 +113,7 @@ object UaoAiService {
             } else null
         }
 
-        suspend fun tryModeAStreaming(): Pair<String, String>? {
+        suspend fun tryModeAStreaming(localOnly: Boolean = false): Pair<String, String>? {
             val sys = globalCfg.globalSystemPrompt
             val streamingInvoker = AIFallbackManager.AiProviderInvoker { ctx, provider, sPrompt, uPrompt ->
                 MultiAiHttpClient.completeTextStreaming(
@@ -132,6 +132,7 @@ object UaoAiService {
                 userPrompt = prompt,
                 includesPrivateAudioOrFingerprint = false,
                 idempotencyKey = idempotencyKey,
+                localOnly = localOnly,
                 invoker = streamingInvoker
             )
             if (fb.succeeded && fb.response != null) {
@@ -149,8 +150,8 @@ object UaoAiService {
         when (mode) {
             AiPreferredMode.OFFLINE_ONLY -> {
                 tryModeBLocalGguf()?.let { return it }
-                // Even in OFFLINE_ONLY, AIRouter allows localhost PrivateLM / 127.0.0.1 servers (blocks cloud)
-                tryModeAStreaming()?.let { return it }
+                // Even in OFFLINE_ONLY, AIRouter allows localhost PrivateLM / 127.0.0.1 servers (strictly blocks cloud)
+                tryModeAStreaming(localOnly = true)?.let { return it }
             }
             AiPreferredMode.LOCAL_FIRST -> {
                 tryModeBLocalGguf()?.let { return it }
@@ -364,7 +365,7 @@ object UaoAiService {
         }.coerceIn(-70f, -28f)
 
         val suggested = baseParams.copy(
-            removeDcOffset = hasDc || wantsStudio || wantsGentle || true,
+            removeDcOffset = true,
             highPassEnabled = wantsVoice || wantsStudio || subBand > -26.0 || hasDc || wantsGentle,
             highPassHz = hpHz,
             deHumEnabled = wantsHum50 || wantsHum60,
@@ -446,7 +447,7 @@ object UaoAiService {
                 highPassHz = 34f,
                 deHumEnabled = true,
                 deHumHz = 50,
-                deClipEnabled = hasClip || true,
+                deClipEnabled = true,
                 clickRepairEnabled = true,
                 clickSensitivity = 0.68f,
                 noiseGateEnabled = true,

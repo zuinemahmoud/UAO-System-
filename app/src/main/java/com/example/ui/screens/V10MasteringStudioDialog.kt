@@ -445,11 +445,11 @@ fun V10MasteringStudioDialog(
                 enabled = !running && track != null && chainNodes.isNotEmpty(),
                 modifier = Modifier.testTag("v10_render_master_button")
             ) {
-                Text("Render Master")
+                Text("Générer le master")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text("Fermer") }
         }
     )
 
@@ -464,7 +464,7 @@ fun V10MasteringStudioDialog(
                 text = {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Text("Engine: ${spec.backingEngine}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("Moteur : ${spec.backingEngine}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             if (spec.supportsMidSide) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     ChannelProcessMode.entries.forEach { cm ->
@@ -505,13 +505,13 @@ fun V10MasteringStudioDialog(
                         val safe = V10ProcessingCatalog.validateAndClampNode(draft) ?: draft
                         updateChain(chainNodes.map { if (it.nodeId == safe.nodeId) safe else it })
                         editingNode = null
-                    }) { Text("Apply") }
+                    }) { Text("Appliquer") }
                 },
                 dismissButton = {
                     TextButton(onClick = {
                         val defaults = spec.params.associate { it.key to it.defaultValue }
                         draft = draft.copy(dryWet = 1.0, params = defaults)
-                    }) { Text("Reset") }
+                    }) { Text("Réinitialiser") }
                 }
             )
         }
@@ -520,22 +520,22 @@ fun V10MasteringStudioDialog(
     if (showSavePresetDialog) {
         AlertDialog(
             onDismissRequest = { showSavePresetDialog = false },
-            title = { Text("Save Custom Chain Preset") },
+            title = { Text("Enregistrer le preset de chaîne") },
             text = {
                 OutlinedTextField(
                     value = presetNameInput,
                     onValueChange = { presetNameInput = it },
-                    label = { Text("Preset Name") },
+                    label = { Text("Nom du preset") },
                     singleLine = true
                 )
             },
             confirmButton = {
                 Button(onClick = {
-                    val name = presetNameInput.trim().ifBlank { "Custom Chain" }
+                    val name = presetNameInput.trim().ifBlank { "Chaîne perso" }
                     val np = V10ProcessingPreset(
                         id = "user_${System.currentTimeMillis()}",
                         name = name,
-                        description = "Saved user chain (${chainNodes.size} nodes)",
+                        description = "Chaîne utilisateur (${chainNodes.size} modules)",
                         targetLufs = selectedPreset.targetLufs,
                         targetTruePeakDbtp = selectedPreset.targetTruePeakDbtp,
                         isBuiltIn = false,
@@ -547,22 +547,22 @@ fun V10MasteringStudioDialog(
                     selectedPreset = np
                     presetNameInput = ""
                     showSavePresetDialog = false
-                }) { Text("Save") }
+                }) { Text("Enregistrer") }
             },
-            dismissButton = { TextButton(onClick = { showSavePresetDialog = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showSavePresetDialog = false }) { Text("Annuler") } }
         )
     }
 
     exportJsonPreview?.let { json ->
         AlertDialog(
             onDismissRequest = { exportJsonPreview = null },
-            title = { Text("Preset JSON (No Secrets)") },
+            title = { Text("Preset JSON (sans secret)") },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
                     item { Text(json, style = MaterialTheme.typography.labelSmall) }
                 }
             },
-            confirmButton = { TextButton(onClick = { exportJsonPreview = null }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { exportJsonPreview = null }) { Text("Fermer") } }
         )
     }
 }

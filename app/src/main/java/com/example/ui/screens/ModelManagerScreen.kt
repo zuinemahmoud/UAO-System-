@@ -1146,28 +1146,78 @@ private fun LlmCenterConfigTab(
             }
         }
 
-        // PrivateLM Interoperability Card
+        // PrivateLM Official Integrated Bridge Card
         item {
+            val bridgeStatus by com.example.core.ai.PrivateLmAutoBridge.status.collectAsState()
+            val bridgeTint = if (bridgeStatus.isConnected) NominalGreen else PeakAmber
+            val bridgeScope = rememberCoroutineScope()
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                modifier = Modifier.fillMaxWidth().border(1.dp, bridgeTint.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Interopérabilité PrivateLM (Android)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Passerelle Officielle PrivateLM",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bridgeTint.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                com.example.ui.components.AnimatedPulseDot(color = bridgeTint, size = 7.dp)
+                                Text(
+                                    text = if (bridgeStatus.isConnected) "Connecté :${bridgeStatus.port}" else bridgeStatus.state.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = bridgeTint
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        "• Fichiers GGUF partagés : importez directement vos modèles GGUF PrivateLM via SAF dans UAO.\n" +
-                            "• Passerelle HTTP PrivateLM : connectez UAO au serveur local PrivateLM (127.0.0.1:8080/v1) depuis le Centre IA.",
+                        bridgeStatus.diagnosticMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
-                        onClick = onOpenAiCenter,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("llm_center_open_privatelms_bridge")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ouvrir la passerelle PrivateLM (Centre IA)")
+                        FilledTonalButton(
+                            onClick = {
+                                bridgeScope.launch {
+                                    com.example.core.ai.PrivateLmAutoBridge.probeAndConnectNow(context)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("llm_center_reconnect_privatelms")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reconnecter", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAiCenter,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("llm_center_open_privatelms_bridge")
+                        ) {
+                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Centre IA", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }

@@ -190,7 +190,7 @@ fun ModelLibraryDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.testTag("model_library_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Fermer")
                     }
                 }
 

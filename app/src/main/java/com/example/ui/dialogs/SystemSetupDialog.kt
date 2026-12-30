@@ -65,10 +65,12 @@ fun SystemSetupDialog(
     val totalDiskMb = (statFs.blockCountLong * statFs.blockSizeLong) / (1024 * 1024)
     val freeDiskMb = (statFs.availableBlocksLong * statFs.blockSizeLong) / (1024 * 1024)
 
-    // Network & LAN info
-    val connManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val activeNet = connManager.activeNetwork
-    val caps = activeNet?.let { connManager.getNetworkCapabilities(it) }
+    // Network & LAN info (guarded against revoked/missing network state permission)
+    val connManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val caps = runCatching {
+        val activeNet = connManager?.activeNetwork
+        activeNet?.let { connManager.getNetworkCapabilities(it) }
+    }.getOrNull()
     val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
     val isConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
@@ -132,7 +134,7 @@ fun SystemSetupDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.testTag("system_setup_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Fermer")
                     }
                 }
 

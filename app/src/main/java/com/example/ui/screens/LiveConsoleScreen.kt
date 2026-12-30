@@ -546,43 +546,43 @@ fun LiveConsoleScreen(
     if (confirmResetCorrupt) {
         AlertDialog(
             onDismissRequest = { confirmResetCorrupt = false },
-            title = { Text("Reset corrupted LIVE presets?") },
-            text = { Text("A backup (.corrupt.bak) is preserved. Confirming restores built-in presets safely.") },
+            title = { Text("Réinitialiser les presets LIVE corrompus ?") },
+            text = { Text("Une sauvegarde (.corrupt.bak) est conservée. La confirmation restaure les presets intégrés en toute sécurité.") },
             confirmButton = {
                 Button(onClick = {
                     confirmResetCorrupt = false
                     persistPresets(LivePresetManager.BUILT_IN_PRESETS, allowOverwriteCorrupt = true)
-                    onMessage("LIVE presets reset safely (backup preserved).")
-                }) { Text("Confirm Reset") }
+                    onMessage("Presets LIVE réinitialisés (sauvegarde conservée).")
+                }) { Text("Confirmer") }
             },
-            dismissButton = { TextButton(onClick = { confirmResetCorrupt = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmResetCorrupt = false }) { Text("Annuler") } }
         )
     }
 
     if (saveDialogOpen) {
         AlertDialog(
             onDismissRequest = { saveDialogOpen = false },
-            title = { Text("Save LIVE Preset") },
+            title = { Text("Enregistrer le preset LIVE") },
             text = {
                 OutlinedTextField(
                     value = newPresetName,
                     onValueChange = { newPresetName = it },
-                    label = { Text("Preset name") },
+                    label = { Text("Nom du preset") },
                     singleLine = true
                 )
             },
             confirmButton = {
                 Button(onClick = {
-                    val name = newPresetName.trim().ifBlank { "Custom LIVE" }
+                    val name = newPresetName.trim().ifBlank { "LIVE perso" }
                     val np = LivePreset(name = name, params = params)
                     activePresetId = np.id
                     persistPresets(presets + np)
                     newPresetName = ""
                     saveDialogOpen = false
-                    onMessage("Saved LIVE preset: $name")
-                }) { Text("Save") }
+                    onMessage("Preset LIVE enregistré : $name")
+                }) { Text("Enregistrer") }
             },
-            dismissButton = { TextButton(onClick = { saveDialogOpen = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { saveDialogOpen = false }) { Text("Annuler") } }
         )
     }
 }
