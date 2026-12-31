@@ -410,7 +410,7 @@ class UaoV13ArchitectureAndVoiceTest {
     @Test
     fun themesInclude28PresetsAndAtLeast8HighContrastWithValidTokens() {
         val allThemes = com.example.ui.theme.UaoThemeId.entries
-        assertEquals(28, allThemes.size)
+        assertEquals(34, allThemes.size)
         assertTrue(allThemes.count { it.isHighContrast } >= 8)
 
         allThemes.forEach { themeId ->

@@ -322,21 +322,21 @@ fun SoundCloudScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                TextButton(onClick = { showAddDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Annuler") }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (!SoundCloudAdapter.isValidPlatformUrl(url)) {
-                            onMessage("Please enter a valid https://soundcloud.com/... URL.")
+                            onMessage("Veuillez saisir une URL https://soundcloud.com/... valide.")
                             return@Button
                         }
                         val item = StreamingReferenceItem(
                             id = UUID.randomUUID().toString(),
                             platform = "soundcloud",
-                            title = title.trim().ifBlank { "SoundCloud Reference" },
+                            title = title.trim().ifBlank { "Référence SoundCloud" },
                             artist = artist.trim(),
-                            playlistName = playlist.trim().ifBlank { "Saved References" },
+                            playlistName = playlist.trim().ifBlank { "Références enregistrées" },
                             url = url.trim(),
                             origin = StreamContentOrigin.STREAMED
                         )
@@ -346,7 +346,7 @@ fun SoundCloudScreen(
                         showAddDialog = false
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Save") }
+                ) { Text("Enregistrer") }
             }
         )
     }
@@ -367,17 +367,17 @@ fun SoundCloudScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTokenDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                TextButton(onClick = { showTokenDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Annuler") }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         SecureKeyVault.storeSecret(context, "soundcloud_oauth", tokenDraft)
                         showTokenDialog = false
-                        onMessage("SoundCloud token slot updated securely.")
+                        onMessage("Jeton SoundCloud enregistré de manière chiffrée.")
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Encrypt & Save") }
+                ) { Text("Chiffrer & enregistrer") }
             }
         )
     }

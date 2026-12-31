@@ -136,7 +136,7 @@ fun PlaylistsDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Fermer") } }
     )
 }
 
@@ -153,11 +153,11 @@ fun WatchedFoldersDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Watched SAF Folders") },
+        title = { Text("Dossiers SAF surveillés") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Grant read-only access to folders via Android SAF (no broad storage permission, originals untouched).",
+                    "Accordez un accès en lecture seule via Android SAF (aucune permission de stockage large, originaux intacts).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -170,7 +170,7 @@ fun WatchedFoldersDialog(
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Add Folder (SAF)")
+                    Text("Ajouter un dossier (SAF)")
                 }
 
                 if (folders.isEmpty()) {
@@ -223,7 +223,7 @@ fun WatchedFoldersDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Fermer") } }
     )
 }
 
@@ -244,7 +244,7 @@ fun LibraryHealthDialog(
                 tint = if (healthy) NominalGreen else PeakAmber
             )
         },
-        title = { Text("Library Diagnostic") },
+        title = { Text("Diagnostic de la bibliothèque") },
         text = {
             LazyColumn(
                 modifier = Modifier.heightIn(max = 320.dp),
@@ -314,7 +314,7 @@ fun LibraryHealthDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onRescan, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rescan") } },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
+        dismissButton = { TextButton(onClick = onRescan, modifier = Modifier.heightIn(min = 48.dp)) { Text("Reanalyser") } },
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Fermer") } }
     )
 }

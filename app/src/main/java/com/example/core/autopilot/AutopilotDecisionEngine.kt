@@ -115,6 +115,7 @@ data class SignalDiagnosis(
     val isTooQuiet: Boolean,
     val isTonallyImbalanced: Boolean,
     val hasNegativePhase: Boolean,
+    val hasSpectralProminence: Boolean = false,
     val detectedDefects: List<String>,
     val tonalSummary: String
 )
@@ -166,6 +167,9 @@ object AutopilotDecisionEngine {
         val bands = analysis.spectrumBandsDb
         var isDull = false
         var isBoomy = false
+        var hasSpectralProminence = false
+        var promBandLabel = ""
+        var promExcess = 0.0
         var lowMidAvg = -40.0
         var highAvg = -40.0
         if (bands.size >= 10) {
@@ -174,14 +178,25 @@ object AutopilotDecisionEngine {
             highAvg = bands.subList(7, 10).average()
             isDull = (midAvg - highAvg) > 10.5 || (lowMidAvg - highAvg) > 13.0
             isBoomy = (bands[0] > bands[4] + 8.5) || (lowMidAvg > bands[5] + 7.5)
+            val activeBands = bands.filter { it > -65.0 }
+            if (activeBands.size >= 4) {
+                val maxIdx = bands.indices.maxByOrNull { bands[it] } ?: 0
+                promExcess = (bands[maxIdx] - activeBands.average()).coerceAtLeast(0.0)
+                if (promExcess > 9.0) {
+                    hasSpectralProminence = true
+                    val bandLabels = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+                    promBandLabel = bandLabels[maxIdx]
+                }
+            }
         }
-        val hasSubRumbleOrHum = bands.size >= 4 && bands[0] > bands[3] + 9.0
+        val hasSubRumbleOrHum = bands.size >= 4 && (bands[0] > bands[3] + 8.5 || (bands.size >= 2 && bands[0] > bands[1] + 5.5))
         val hasClicksOrNoise = analysis.clippingEvents >= 3 && hasClipping
 
-        val needsCleaning = hasClipping || hasDcOffset || hasSubRumbleOrHum || hasClicksOrNoise
+        val needsCleaning = hasClipping || hasDcOffset || hasSubRumbleOrHum || hasClicksOrNoise || hasSpectralProminence
         val isAlreadyMastered = !hasClipping &&
             !hasDcOffset &&
             !hasPhase &&
+            !hasSpectralProminence &&
             analysis.lufsIntegrated in -16.5..-10.0 &&
             analysis.truePeakDbtp <= -0.35 &&
             analysis.crestFactorDb >= 5.5
@@ -212,6 +227,7 @@ object AutopilotDecisionEngine {
             if (hasClipping) add("Clipping / True Peak high (${analysis.clippingSamples} samples, ${"%.2f".format(analysis.truePeakDbtp)} dBTP)")
             if (hasDcOffset) add("DC offset (${"%.4f".format(analysis.dcOffsetLinear)} linear)")
             if (hasSubRumbleOrHum) add("Low-frequency rumble excess (31 Hz band elevated)")
+            if (hasSpectralProminence) add("Spectral prominence around $promBandLabel (+${"%.1f".format(promExcess)} dB vs mean)")
             if (hasPhase) add("Negative stereo correlation (${"%.2f".format(analysis.stereoCorrelation)})")
             if (isOverCompressed) add("Over-compressed / low crest (${"%.1f".format(analysis.crestFactorDb)} dB crest)")
             if (isTooQuiet) add("Low integrated loudness (${"%.1f".format(analysis.lufsIntegrated)} LUFS)")
@@ -223,6 +239,7 @@ object AutopilotDecisionEngine {
             isBoomy && isDull -> "Warm/Boomy lows with dull highs"
             isBoomy -> "Low-mid buildup"
             isDull -> "High-frequency roll-off / dull"
+            hasSpectralProminence -> "Resonant spike around $promBandLabel (+${"%.1f".format(promExcess)} dB)"
             else -> "Balanced spectral envelope (${"%.1f".format(lowMidAvg)} dB low-mid / ${"%.1f".format(highAvg)} dB air)"
         }
 
@@ -242,6 +259,7 @@ object AutopilotDecisionEngine {
             isTooQuiet = isTooQuiet,
             isTonallyImbalanced = isTonallyImbalanced,
             hasNegativePhase = hasPhase,
+            hasSpectralProminence = hasSpectralProminence,
             detectedDefects = defects,
             tonalSummary = tonalSummary
         )
@@ -366,7 +384,7 @@ object AutopilotDecisionEngine {
                 AutopilotPlanStep(
                     stepType = AutopilotStepType.CLEAN,
                     status = AutopilotStepStatus.SKIPPED,
-                    reason = "Track has no DC offset, clipping, hum, or rumble defect; cleaning skipped to avoid degrading highs or transients."
+                    reason = "Track has no DC offset, clipping, hum, rumble, or spectral prominence defect; cleaning skipped to avoid degrading highs or transients."
                 )
             )
         } else {
@@ -382,7 +400,10 @@ object AutopilotDecisionEngine {
                 clickRepairEnabled = clickHint,
                 clickSensitivity = 0.60f,
                 noiseGateEnabled = false,
-                trimEdges = false
+                trimEdges = false,
+                spectralProminenceEnabled = diag.hasSpectralProminence,
+                spectralProminenceStrength = if (diag.hasSpectralProminence) 0.68f else 0.65f,
+                spectralProminenceThresholdDb = 6.0f
             )
             steps.add(
                 AutopilotPlanStep(
@@ -394,6 +415,7 @@ object AutopilotDecisionEngine {
                         "highPassHz" to "${cleanParams.highPassHz.toInt()}",
                         "deClipEnabled" to "${cleanParams.deClipEnabled}",
                         "clickRepairEnabled" to "${cleanParams.clickRepairEnabled}",
+                        "spectralProminenceEnabled" to "${cleanParams.spectralProminenceEnabled}",
                         "noiseGateEnabled" to "false"
                     )
                 )

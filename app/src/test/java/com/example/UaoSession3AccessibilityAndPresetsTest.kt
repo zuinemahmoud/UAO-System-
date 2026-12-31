@@ -64,9 +64,9 @@ class UaoSession3AccessibilityAndPresetsTest {
     }
 
     @Test
-    fun `theme catalog has 28 unique accessible themes including 7 monochrome and high-contrast themes`() {
-        assertEquals(28, UaoThemeId.entries.size)
-        assertEquals(28, UaoThemeId.entries.map { it.label }.distinct().size)
+    fun `theme catalog has 34 unique accessible themes including 7 monochrome and high-contrast themes`() {
+        assertEquals(34, UaoThemeId.entries.size)
+        assertEquals(34, UaoThemeId.entries.map { it.label }.distinct().size)
         val mono = UaoThemeId.entries.filter { it.isMonochrome }
         assertEquals(7, mono.size)
         val highContrast = UaoThemeId.entries.filter { it.isHighContrast }
@@ -75,6 +75,12 @@ class UaoSession3AccessibilityAndPresetsTest {
         assertTrue(UaoThemeId.entries.contains(UaoThemeId.TERRACOTTA_CLAY))
         assertTrue(UaoThemeId.entries.contains(UaoThemeId.MONOCHROME_CARBON))
         assertTrue(UaoThemeId.entries.contains(UaoThemeId.HIGH_CONTRAST_AMBER))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.ORANGE_BAO))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.CYBER_SYNTH))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.ROYAL_AMETHYST))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.VINTAGE_TUBE))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.MATCHA_ZEN))
+        assertTrue(UaoThemeId.entries.contains(UaoThemeId.SAKURA_BLOSSOM))
 
         UaoThemeId.entries.forEach { theme ->
             val cs = colorSchemeForTheme(theme)

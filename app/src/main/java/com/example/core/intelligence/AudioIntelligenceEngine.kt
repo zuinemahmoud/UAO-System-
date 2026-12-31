@@ -53,6 +53,14 @@ data class SignalEstimations(
     val stereoWidthRisk: String,
     val bpmEstimate: Double?,
     val musicalKeyEstimate: String?,
+    val spectralProminenceExcessDb: Double = 0.0,
+    val spectralProminenceBandLabel: String = "",
+    val subBassRumbleExcessDb: Double = 0.0,
+    val midrangeBoxinessExcessDb: Double = 0.0,
+    val highAirDeficitDb: Double = 0.0,
+    val recommendedHpfHz: Float = 28f,
+    val recommendedLowMidDipDb: Float = 0f,
+    val recommendedAirBoostDb: Float = 0f,
     val estimationDisclaimer: String = "Estimations derived strictly from numeric FFT/loudness metrics — not human listening."
 )
 
@@ -123,6 +131,23 @@ object AudioIntelligenceEngine {
         val tilt = highAvg - lowAvg
         val noiseFloorEst = computeNoiseFloorEstimate(analysis)
 
+        val subRumbleExcess = if (bands.size >= 4) (bands[0] - maxOf(bands[1], midAvg)).coerceAtLeast(0.0) else 0.0
+        val boxinessExcess = if (bands.size >= 6) (((bands[3] + bands[4]) / 2.0) - maxOf(bands[2], bands[5])).coerceAtLeast(0.0) else 0.0
+        val airDeficit = if (bands.size >= 10) (midAvg - highAvg - 6.5).coerceAtLeast(0.0) else 0.0
+
+        val recHpf = when {
+            subRumbleExcess > 7.0 -> 40f
+            subRumbleExcess > 4.0 -> 34f
+            abs(analysis.dcOffsetLinear) > 0.005 -> 28f
+            else -> 24f
+        }
+        val recLowMidDip = if (boxinessExcess > 3.0) {
+            (-(boxinessExcess * 0.38f).toFloat()).coerceIn(-2.5f, -0.8f)
+        } else 0f
+        val recAirBoost = if (airDeficit > 4.0 && analysis.crestFactorDb > 6.5) {
+            ((airDeficit * 0.32f).toFloat()).coerceIn(0.6f, 2.0f)
+        } else 0f
+
         val dynamicLabel = when {
             analysis.crestFactorDb < 6.0 || analysis.loudnessRangeLu < 3.0 -> "HEAVILY_COMPRESSED"
             analysis.crestFactorDb < 9.5 -> "MODERN_LOUD"
@@ -141,6 +166,13 @@ object AudioIntelligenceEngine {
         val bpmVal = detectedBpm ?: metadata?.bpm?.toDoubleOrNull()
         val keyVal = detectedKey ?: metadata?.musicalKey?.takeIf { it.isNotBlank() }
 
+        val activeBands = bands.filter { it > -65.0 }
+        val bandLabels = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+        val (promExcess, promBandLabel) = if (activeBands.size >= 4) {
+            val maxIdx = bands.indices.maxByOrNull { bands[it] } ?: 5
+            ((bands[maxIdx] - activeBands.average()).coerceAtLeast(0.0)) to bandLabels[maxIdx]
+        } else 0.0 to ""
+
         val est = SignalEstimations(
             tonalTiltLowToHighDb = tilt,
             lowEndEnergyExcessDb = lowExcess,
@@ -149,7 +181,15 @@ object AudioIntelligenceEngine {
             dynamicDensityLabel = dynamicLabel,
             stereoWidthRisk = stereoRisk,
             bpmEstimate = bpmVal,
-            musicalKeyEstimate = keyVal
+            musicalKeyEstimate = keyVal,
+            spectralProminenceExcessDb = promExcess,
+            spectralProminenceBandLabel = promBandLabel,
+            subBassRumbleExcessDb = subRumbleExcess,
+            midrangeBoxinessExcessDb = boxinessExcess,
+            highAirDeficitDb = airDeficit,
+            recommendedHpfHz = recHpf,
+            recommendedLowMidDipDb = recLowMidDip,
+            recommendedAirBoostDb = recAirBoost
         )
 
         val anomalies = detectAnomalies(m, est)
@@ -336,6 +376,77 @@ object AudioIntelligenceEngine {
                     possibleFixes = listOf("Enable gentle noise gate", "Enable de-hum notch if 50/60 Hz hum present"),
                     recommendedParameters = mapOf("noiseGateEnabled" to "true", "noiseGateThresholdDb" to "-48", "deHumEnabled" to "true"),
                     rationale = "Suppresses idle background noise cautiously without choking musical tails."
+                )
+            )
+        }
+
+        // 8b. Spectral Prominence / Narrowband Resonance Spike
+        if (est.spectralProminenceExcessDb > 8.5) {
+            val sev = if (est.spectralProminenceExcessDb > 12.0) AnomalySeverity.HIGH else AnomalySeverity.MEDIUM
+            val strength = (0.55 + (est.spectralProminenceExcessDb - 8.5) * 0.04).coerceIn(0.55, 0.90)
+            list.add(
+                AudioAnomaly(
+                    code = "SPECTRAL_PROMINENCE",
+                    title = "Spectral Prominence / Resonance (${est.spectralProminenceBandLabel})",
+                    severity = sev,
+                    measuredEvidence = "${est.spectralProminenceBandLabel} exceeds mean spectrum by +${"%.1f".format(est.spectralProminenceExcessDb)} dB",
+                    probableImpact = "Piercing narrowband resonance, honky mids, or harsh coloration that limits clean loudness.",
+                    possibleFixes = listOf("Enable STFT Spectral Prominence Cleaner", "Gentle adaptive resonance attenuation"),
+                    recommendedParameters = mapOf(
+                        "spectralProminenceEnabled" to "true",
+                        "spectralProminenceStrength" to "%.2f".format(strength),
+                        "spectralProminenceThresholdDb" to "5.5"
+                    ),
+                    rationale = "Smooths excessive spectral spikes toward the surrounding envelope while leaving balanced frequencies intact."
+                )
+            )
+        }
+
+        // 8c. Infrasonic Sub-Bass Rumble (< 40 Hz mud)
+        if (est.subBassRumbleExcessDb > 6.0) {
+            val hpfCutoff = est.recommendedHpfHz.toInt()
+            list.add(
+                AudioAnomaly(
+                    code = "INFRASONIC_SUB_RUMBLE",
+                    title = "Infrasonic Sub-Bass Rumble (< 40 Hz)",
+                    severity = if (est.subBassRumbleExcessDb > 10.0) AnomalySeverity.HIGH else AnomalySeverity.MEDIUM,
+                    measuredEvidence = "31.5 Hz sub energy exceeds adjacent bass by +${"%.1f".format(est.subBassRumbleExcessDb)} dB",
+                    probableImpact = "Wastes amplifier power and triggers premature limiter compression without audible musical benefit.",
+                    possibleFixes = listOf("Apply precision high-pass filter at $hpfCutoff Hz", "Clean sub-bass rumble in Cleaning module"),
+                    recommendedParameters = mapOf("highPassEnabled" to "true", "highPassHz" to "$hpfCutoff"),
+                    rationale = "Removes inaudible infrasonic mud to maximize clean loudness and dynamic punch."
+                )
+            )
+        }
+
+        // 8d. Midrange Boxiness / Mud (250–500 Hz buildup)
+        if (est.midrangeBoxinessExcessDb > 4.0) {
+            list.add(
+                AudioAnomaly(
+                    code = "MIDRANGE_BOXINESS",
+                    title = "Midrange Boxiness / Mud Buildup (250–500 Hz)",
+                    severity = AnomalySeverity.MEDIUM,
+                    measuredEvidence = "Low-mids (250–500 Hz) exceed adjacent octave reference by +${"%.1f".format(est.midrangeBoxinessExcessDb)} dB",
+                    probableImpact = "Hollow, congested or boxy acoustic timbre masking vocal clarity and instrument definition.",
+                    possibleFixes = listOf("Apply targeted low-mid notch at 320 Hz (${"%.1f".format(est.recommendedLowMidDipDb)} dB)", "Subtle multiband decompression"),
+                    recommendedParameters = mapOf("lowMidDipDb" to "%.1f".format(est.recommendedLowMidDipDb)),
+                    rationale = "De-congests critical speech and instrument body frequencies to restore clarity."
+                )
+            )
+        }
+
+        // 8e. Dull Spectral Rolloff / Air Deficit (> 8 kHz)
+        if (est.highAirDeficitDb > 5.5 && m.crestFactorDb > 6.0) {
+            list.add(
+                AudioAnomaly(
+                    code = "DULL_SPECTRAL_ROLLOFF",
+                    title = "Dull Spectral Rolloff / High Air Deficit",
+                    severity = AnomalySeverity.LOW,
+                    measuredEvidence = "Highs (> 8 kHz) are -${"%.1f".format(est.highAirDeficitDb)} dB below balanced master target",
+                    probableImpact = "Veiled, dark or muffled acoustic presence lacking modern broadcast sheen.",
+                    possibleFixes = listOf("Apply subtle air shelf +${"%.1f".format(est.recommendedAirBoostDb)} dB @ 16 kHz", "Subtle harmonic exciter polish"),
+                    recommendedParameters = mapOf("airShelfDb" to "%.1f".format(est.recommendedAirBoostDb)),
+                    rationale = "Gently opens the acoustic air band without exaggerating harsh presence or sibilance."
                 )
             )
         }

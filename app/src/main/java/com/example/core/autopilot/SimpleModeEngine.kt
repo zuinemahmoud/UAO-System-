@@ -68,6 +68,7 @@ data class SimpleModeSelections(
     val stylePreset: SimpleStylePreset = SimpleStylePreset.BALANCED,
     val wantCleanRescue: Boolean = true,
     val wantDeHum: Boolean = false,
+    val wantSpectralProminence: Boolean = false,
     val wantEnhance: Boolean = false,
     val wantMaster: Boolean = true,
     val wantWatermark: Boolean = false,
@@ -100,15 +101,23 @@ object SimpleModeEngine {
 
     fun defaultSelectionsFromAnalysis(analysis: AnalysisResult?): SimpleModeSelections {
         if (analysis == null) return SimpleModeSelections()
+        val bands = analysis.spectrumBandsDb
+        val active = bands.filter { it > -65.0 }
+        val promExcess = if (bands.size == 10 && active.size >= 4) {
+            ((bands.maxOrNull() ?: -96.0) - active.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val hasProminence = promExcess > 9.5 || analysis.issues.any { it.contains("prominence", ignoreCase = true) }
         val hasIssues = analysis.clippingSamples > 0L ||
             analysis.truePeakDbtp > -0.2 ||
             analysis.dcOffsetDb > -48.0 ||
+            hasProminence ||
             analysis.issues.isNotEmpty()
         val isQuiet = analysis.lufsIntegrated < -20.0
         return SimpleModeSelections(
             goalTarget = SimpleGoalTarget.STREAMING,
             stylePreset = if (isQuiet) SimpleStylePreset.ACOUSTIC_NATURAL else SimpleStylePreset.BALANCED,
             wantCleanRescue = hasIssues,
+            wantSpectralProminence = hasProminence,
             wantEnhance = isQuiet,
             wantMaster = true,
             wantWatermark = false,
@@ -148,6 +157,13 @@ object SimpleModeEngine {
         val lufsDelta = (goalTarget.targetLufs - measuredLufs).coerceIn(-12.0, 14.0)
         val tpMargin = goalTarget.ceilingDbtp - measuredTp
 
+        val bands = analysis.spectrumBandsDb
+        val activeBands = bands.filter { it > -65.0 }
+        val promExcess = if (bands.size == 10 && activeBands.size >= 4) {
+            ((bands.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val autoProminence = promExcess > 9.0 || analysis.issues.any { it.contains("prominence", ignoreCase = true) }
+
         val cleanParams = CleanParams(
             removeDcOffset = true,
             highPassEnabled = true,
@@ -160,7 +176,10 @@ object SimpleModeEngine {
             noiseGateEnabled = isQuiet && analysis.issues.any {
                 it.contains("noise", true) || it.contains("bruit", true) || it.contains("souffle", true) || it.contains("hiss", true)
             },
-            noiseGateThresholdDb = -52f
+            noiseGateThresholdDb = -52f,
+            spectralProminenceEnabled = autoProminence,
+            spectralProminenceStrength = if (promExcess > 12.0) 0.75f else 0.65f,
+            spectralProminenceThresholdDb = 6.0f
         )
 
         val enh = style.enhanceProfile
@@ -217,7 +236,7 @@ object SimpleModeEngine {
         )
 
         val steps = buildList {
-            add("1. Nettoyage complet (DC fix, HPF ${cleanParams.highPassHz.roundToInt()} Hz${if (autoDeClip) ", De-Clip" else ""}${if (hasHumIssue) ", De-Hum ${autoDeHumHz}Hz" else ""}, réparation clics)")
+            add("1. Nettoyage complet (DC fix, HPF ${cleanParams.highPassHz.roundToInt()} Hz${if (autoDeClip) ", De-Clip" else ""}${if (hasHumIssue) ", De-Hum ${autoDeHumHz}Hz" else ""}${if (autoProminence) ", Anti-Prominence" else ""}, réparation clics)")
             add("2. Sublimation & clarté (${enh.label}, largeur mono-safe ${(safeWidth * 100).roundToInt()}%)")
             add("3. Mastering UAO-V9 Pro (${goalTarget.targetLufs} LUFS / ${goalTarget.ceilingDbtp} dBTP, multibande + de-esser)")
             add("4. Export vérifié : ${exportFormat.label} (fichier original intact)")
@@ -233,6 +252,7 @@ object SimpleModeEngine {
                     stylePreset = style,
                     wantCleanRescue = true,
                     wantDeHum = hasHumIssue,
+                    wantSpectralProminence = autoProminence,
                     wantEnhance = true,
                     wantMaster = true,
                     wantExport = true,
@@ -282,6 +302,18 @@ object SimpleModeEngine {
         val autoDeClip = selections.wantCleanRescue && (clips > 0L || measuredTp > -0.25)
         val autoDeHum = selections.wantDeHum || wishLower.contains("hum") || wishLower.contains("buzz") || wishLower.contains("50") || wishLower.contains("60")
         val deHumHz = if (wishLower.contains("60")) 60 else 50
+        val bands = analysis.spectrumBandsDb
+        val activeBands = bands.filter { it > -65.0 }
+        val promExcess = if (bands.size == 10 && activeBands.size >= 4) {
+            ((bands.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val autoProminence = selections.wantSpectralProminence ||
+            promExcess > 9.0 ||
+            wishLower.contains("prominence") ||
+            wishLower.contains("résonan") ||
+            wishLower.contains("resonan") ||
+            wishLower.contains("pic") ||
+            analysis.issues.any { it.contains("prominence", ignoreCase = true) }
 
         val cleanParams = CleanParams(
             removeDcOffset = true,
@@ -293,7 +325,10 @@ object SimpleModeEngine {
             clickRepairEnabled = selections.wantCleanRescue,
             clickSensitivity = if (autoDeClip) 0.72f else 0.60f,
             noiseGateEnabled = style == SimpleStylePreset.VOCAL_CLARITY || wishLower.contains("bruit") || wishLower.contains("souffle"),
-            noiseGateThresholdDb = -52f
+            noiseGateThresholdDb = -52f,
+            spectralProminenceEnabled = autoProminence,
+            spectralProminenceStrength = if (promExcess > 12.0) 0.75f else 0.65f,
+            spectralProminenceThresholdDb = 6.0f
         )
 
         val enh = style.enhanceProfile
@@ -340,7 +375,7 @@ object SimpleModeEngine {
             verifyAfterExport = true
         )
 
-        val activeClean = selections.wantCleanRescue || autoDeClip || dcWarn
+        val activeClean = selections.wantCleanRescue || autoDeClip || dcWarn || autoProminence
         val pipelineConfig = PipelineConfig(
             enableCleaning = activeClean,
             enableEnhance = selections.wantEnhance,
@@ -404,14 +439,14 @@ object SimpleModeEngine {
             add("Plafond True Peak : ${fmt(measuredTp)} → ${goal.ceilingDbtp} dBTP (marge ${fmtSigned(tpMargin)} dB)")
             add("Compresseur : seuil ${masterParams.compThresholdDb.roundToInt()} dB · ratio ${fmt(masterParams.compRatio.toDouble())}:1")
             add("Équilibre graves/stéréo : HPF ${masterParams.highPassHz.roundToInt()} Hz · Mono sub ${monoHz.roundToInt()} Hz · Largeur ${(safeWidth * 100).roundToInt()}%")
-            if (clips > 0L || dcWarn) {
-                add("Réparation auto : $clips clip(s) détecté(s) · DC ${fmt(analysis.dcOffsetDb)} dB")
+            if (clips > 0L || dcWarn || autoProminence) {
+                add("Réparation auto : $clips clip(s) · DC ${fmt(analysis.dcOffsetDb)} dB${if (autoProminence) " · Anti-Prominence ${(cleanParams.spectralProminenceStrength * 100).roundToInt()}%" else ""}")
             }
         }
 
         val steps = buildList {
             if (pipelineConfig.enableCleaning) {
-                add("1. Nettoyage non destructif (DC fix, HPF ${cleanParams.highPassHz.roundToInt()} Hz${if (autoDeClip) ", De-Clip" else ""}${if (autoDeHum) ", De-Hum ${deHumHz}Hz" else ""})")
+                add("1. Nettoyage non destructif (DC fix, HPF ${cleanParams.highPassHz.roundToInt()} Hz${if (autoDeClip) ", De-Clip" else ""}${if (autoDeHum) ", De-Hum ${deHumHz}Hz" else ""}${if (autoProminence) ", Anti-Prominence STFT" else ""})")
             }
             if (pipelineConfig.enableEnhance) {
                 add("• Sublimation ${enhanceParams.profileName} (chaleur ${fmtSigned(enhanceParams.warmthDb.toDouble())} dB, clarté ${fmtSigned(enhanceParams.clarityDb.toDouble())} dB)")
@@ -463,6 +498,9 @@ object SimpleModeEngine {
         }
         if (cleanEnabled && analysis.dcOffsetDb > -48.0) {
             parts += "Un léger décalage DC (${fmt(analysis.dcOffsetDb)} dB) sera retiré automatiquement."
+        }
+        if (cleanEnabled && selections.wantSpectralProminence) {
+            parts += "Un filtrage STFT Anti-Prominence réduira les pics spectraux agressifs."
         }
         if (tpMargin < 0.0) {
             parts += "Marge crête négative corrigée par limiteur 4x oversamplé."

@@ -109,6 +109,8 @@ fun LibraryScreen(
     onPreviewPlaylistAsAlbum: suspend (Long, String) -> UaoRepository.PlaylistAlbumExportPreview? = { _, _ -> null },
     onExportPlaylistAsAlbum: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
     onOpenOptions: () -> Unit = {},
+    onConvertAndExportToSaf: ((AudioTrackItem, com.example.core.models.ExportParams, android.net.Uri, String) -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     integratedPlayerSlot: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -120,6 +122,7 @@ fun LibraryScreen(
     var showProfilesDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var safExportTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
 
@@ -782,7 +785,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -848,7 +852,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -866,7 +871,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -932,7 +938,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -950,7 +957,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -1032,7 +1040,8 @@ fun LibraryScreen(
                                         onDelete = { onDeleteTrack(track) },
                                         editionInfo = editionByTrackId[track.id],
                                         onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onExport = { safExportTrack = track }
                                     )
                                 }
                             }
@@ -1078,7 +1087,7 @@ fun LibraryScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Fermer") } }
         )
     }
 
@@ -1224,6 +1233,26 @@ fun LibraryScreen(
                             Text("Actions", maxLines = 1)
                         }
                     }
+                    TrackHealthStrip(
+                        track = t,
+                        onAnalyze = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) },
+                        onMaster = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }
+                    )
+                    Button(
+                        onClick = {
+                            detailTrack = null
+                            safExportTrack = t
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_export_saf_button")
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exporter vers un dossier choisi…", maxLines = 1)
+                    }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text("Ajouter à une playlist :", style = MaterialTheme.typography.titleSmall)
@@ -1330,6 +1359,19 @@ fun LibraryScreen(
                 onOpenModule(module, t)
             },
             onDismiss = { v9QuickActionsTarget = false to null }
+        )
+    }
+
+    safExportTrack?.let { exportTarget ->
+        SafExportDialog(
+            track = exportTarget,
+            initialExportParams = uiState.exportParams,
+            onDismiss = { safExportTrack = null },
+            onExportCompleted = { res ->
+                onShowMessage(res.message)
+                android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_SHORT).show()
+            },
+            onConvertAndExport = onConvertAndExportToSaf
         )
     }
 }

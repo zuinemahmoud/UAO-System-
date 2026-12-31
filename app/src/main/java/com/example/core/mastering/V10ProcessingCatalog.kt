@@ -612,6 +612,20 @@ object V10ProcessingCatalog {
             )
         ),
         V10EffectSpec(
+            id = "spectral_prominence",
+            name = "Spectral Prominence Cleaner (STFT)",
+            category = EffectCategory.RESTORATION,
+            status = EngineSupportStatus.IMPLEMENTED,
+            backingEngine = "AudioRestorationEngine.cleanSpectralProminenceWav",
+            supportsLivePreview = false,
+            supportsMidSide = false,
+            description = "1024-pt Hann 50% OLA spectral envelope flattener removing harsh narrowband resonances & whistling peaks.",
+            params = listOf(
+                EffectParamSpec("strength", "Strength", 0.15, 1.0, 0.65, "", 0.05),
+                EffectParamSpec("thresholdDb", "Prominence Threshold", 2.5, 16.0, 6.0, "dB", 0.5)
+            )
+        ),
+        V10EffectSpec(
             id = "denoise",
             name = "Noise Gate (Time-Domain)",
             category = EffectCategory.RESTORATION,
@@ -1169,6 +1183,19 @@ object V10ProcessingCatalog {
                 V10ChainNode("yt_2", "clarity_enhancer", params = mapOf("amount" to 0.3)),
                 V10ChainNode("yt_3", "compressor", params = mapOf("thresholdDb" to -16.0, "ratio" to 2.2, "attackMs" to 18.0, "releaseMs" to 145.0, "kneeDb" to 6.0, "makeupDb" to 0.75)),
                 V10ChainNode("yt_4", "streaming_delivery", params = mapOf("targetLufs" to -14.0, "truePeakDbtp" to -1.0))
+            )
+        ),
+        V10ProcessingPreset(
+            id = "spectral_prominence_rescue",
+            name = "Anti-Prominence Spectrale",
+            description = "Tames sharp narrowband resonances and whistling peaks via 1024-pt STFT attenuation.",
+            targetLufs = -14.0,
+            targetTruePeakDbtp = -1.0,
+            isBuiltIn = true,
+            nodes = listOf(
+                V10ChainNode("sp_1", "silence_management", params = mapOf("hpfHz" to 26.0)),
+                V10ChainNode("sp_2", "spectral_prominence", params = mapOf("strength" to 0.68, "thresholdDb" to 5.5)),
+                V10ChainNode("sp_3", "limiter", params = mapOf("gainDb" to 0.0, "ceilingDb" to -1.0, "releaseMs" to 65.0))
             )
         )
     )

@@ -113,7 +113,7 @@ object UaoAiService {
             } else null
         }
 
-        suspend fun tryModeAStreaming(): Pair<String, String>? {
+        suspend fun tryModeAStreaming(localOnly: Boolean = false): Pair<String, String>? {
             val sys = globalCfg.globalSystemPrompt
             val streamingInvoker = AIFallbackManager.AiProviderInvoker { ctx, provider, sPrompt, uPrompt ->
                 MultiAiHttpClient.completeTextStreaming(
@@ -132,6 +132,7 @@ object UaoAiService {
                 userPrompt = prompt,
                 includesPrivateAudioOrFingerprint = false,
                 idempotencyKey = idempotencyKey,
+                localOnly = localOnly,
                 invoker = streamingInvoker
             )
             if (fb.succeeded && fb.response != null) {
@@ -149,8 +150,8 @@ object UaoAiService {
         when (mode) {
             AiPreferredMode.OFFLINE_ONLY -> {
                 tryModeBLocalGguf()?.let { return it }
-                // Even in OFFLINE_ONLY, AIRouter allows localhost PrivateLM / 127.0.0.1 servers (blocks cloud)
-                tryModeAStreaming()?.let { return it }
+                // Even in OFFLINE_ONLY, AIRouter allows localhost PrivateLM / 127.0.0.1 servers (strictly blocks cloud)
+                tryModeAStreaming(localOnly = true)?.let { return it }
             }
             AiPreferredMode.LOCAL_FIRST -> {
                 tryModeBLocalGguf()?.let { return it }
@@ -308,7 +309,7 @@ object UaoAiService {
                 context = context,
                 taskKind = "cleaning_plan",
                 capability = AiCapability.DIAGNOSIS,
-                systemPrompt = "Return valid JSON only with fields: rationale, removeDcOffset, highPassEnabled, highPassHz, deHumEnabled, deHumHz, deClipEnabled, clickRepairEnabled, clickSensitivity, noiseGateEnabled, noiseGateThresholdDb, trimEdges, silenceDetectThresholdDb.",
+                systemPrompt = "Return valid JSON only with fields: rationale, removeDcOffset, highPassEnabled, highPassHz, deHumEnabled, deHumHz, deClipEnabled, clickRepairEnabled, clickSensitivity, noiseGateEnabled, noiseGateThresholdDb, trimEdges, silenceDetectThresholdDb, spectralProminenceEnabled, spectralProminenceStrength, spectralProminenceThresholdDb.",
                 userPrompt = prompt,
                 includesPrivateAudioOrFingerprint = false
             )
@@ -339,6 +340,14 @@ object UaoAiService {
         val wantsHum60 = "60hz" in q || "60 hz" in q
         val wantsGentle = "doux" in q || "gentle" in q || "transparent" in q
         val wantsStudio = "studio" in q || "complet" in q || "précis" in q || "precis" in q
+        val wantsProminence = "prominence" in q || "résonan" in q || "resonan" in q || "pic" in q || "agressif" in q || "spectral" in q
+
+        val specBands = analysis?.spectrumBandsDb.orEmpty()
+        val activeSpec = specBands.filter { it > -65.0 }
+        val promExcess = if (specBands.size == 10 && activeSpec.size >= 4) {
+            ((specBands.maxOrNull() ?: -96.0) - activeSpec.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val hasProminence = promExcess > 8.5 || analysis?.issues?.any { "prominence" in it.lowercase() } == true
 
         val hpHz = when {
             wantsVoice -> 80f
@@ -348,7 +357,7 @@ object UaoAiService {
             else -> 32f
         }.coerceIn(20f, 120f)
 
-        val clickEnabled = wantsVinyl || wantsStudio || (analysis?.clippingEvents ?: 0) >= 2 || baseParams.clickRepairEnabled
+        val clickEnabled = wantsVinyl || wantsStudio || (analysis?.clippingEvents ?: 0) >= 2 || (!wantsGentle && baseParams.clickRepairEnabled)
         val clickSens = when {
             wantsVinyl -> 0.80f
             wantsStudio -> 0.72f
@@ -363,8 +372,12 @@ object UaoAiService {
             else -> -52f
         }.coerceIn(-70f, -28f)
 
+        val promEnabled = wantsProminence || hasProminence || (wantsStudio && promExcess > 7.5)
+        val promStrength = if (hasProminence) (0.55f + ((promExcess - 8.5).toFloat() * 0.04f)).coerceIn(0.55f, 0.90f) else 0.65f
+        val promThresh = if (promExcess > 12.0) 5.5f else 6.0f
+
         val suggested = baseParams.copy(
-            removeDcOffset = hasDc || wantsStudio || wantsGentle || true,
+            removeDcOffset = true,
             highPassEnabled = wantsVoice || wantsStudio || subBand > -26.0 || hasDc || wantsGentle,
             highPassHz = hpHz,
             deHumEnabled = wantsHum50 || wantsHum60,
@@ -375,7 +388,10 @@ object UaoAiService {
             noiseGateEnabled = gateEnabled,
             noiseGateThresholdDb = gateThresh,
             silenceDetectThresholdDb = if (wantsVoice) -44f else -48f,
-            trimEdges = hasSilences || wantsVoice || "silence" in q
+            trimEdges = hasSilences || wantsVoice || "silence" in q,
+            spectralProminenceEnabled = promEnabled,
+            spectralProminenceStrength = promStrength,
+            spectralProminenceThresholdDb = promThresh
         )
 
         val activeStages = buildList {
@@ -384,6 +400,7 @@ object UaoAiService {
             if (suggested.deHumEnabled) add("De-Hum ${suggested.deHumHz} Hz")
             if (suggested.deClipEnabled) add("De-Clip")
             if (suggested.clickRepairEnabled) add("Click ${(suggested.clickSensitivity * 100).toInt()}%")
+            if (suggested.spectralProminenceEnabled) add("Anti-Prominence ${(suggested.spectralProminenceStrength * 100).toInt()}%")
             if (suggested.noiseGateEnabled) add("Gate ${suggested.noiseGateThresholdDb.toInt()} dB")
             if (suggested.trimEdges) add("Trim Silences")
         }
@@ -404,7 +421,27 @@ object UaoAiService {
         analysis: AnalysisResult?
     ): Pair<String, CleanParams> {
         val hasClip = (analysis?.clippingSamples ?: 0L) > 0L
+        val specBands = analysis?.spectrumBandsDb.orEmpty()
+        val activeSpec = specBands.filter { it > -65.0 }
+        val promExcess = if (specBands.size == 10 && activeSpec.size >= 4) {
+            ((specBands.maxOrNull() ?: -96.0) - activeSpec.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val hasProminence = promExcess > 9.5 || analysis?.issues?.any { "prominence" in it.lowercase() } == true
+
         return when (profileId) {
+            "prominence" -> "Profil Anti-Prominence Spectrale" to baseParams.copy(
+                removeDcOffset = true,
+                highPassEnabled = true,
+                highPassHz = 30f,
+                deHumEnabled = false,
+                deClipEnabled = hasClip,
+                clickRepairEnabled = baseParams.clickRepairEnabled,
+                noiseGateEnabled = false,
+                trimEdges = false,
+                spectralProminenceEnabled = true,
+                spectralProminenceStrength = if (promExcess > 12.0) 0.78f else 0.65f,
+                spectralProminenceThresholdDb = if (promExcess > 12.0) 5.5f else 6.0f
+            )
             "gentle" -> "Profil Doux & Transparent" to baseParams.copy(
                 removeDcOffset = true,
                 highPassEnabled = true,
@@ -413,7 +450,8 @@ object UaoAiService {
                 deClipEnabled = hasClip,
                 clickRepairEnabled = false,
                 noiseGateEnabled = false,
-                trimEdges = false
+                trimEdges = false,
+                spectralProminenceEnabled = false
             )
             "voice" -> "Profil Voix & Podcast" to baseParams.copy(
                 removeDcOffset = true,
@@ -427,7 +465,10 @@ object UaoAiService {
                 noiseGateEnabled = true,
                 noiseGateThresholdDb = -46f,
                 silenceDetectThresholdDb = -44f,
-                trimEdges = true
+                trimEdges = true,
+                spectralProminenceEnabled = hasProminence,
+                spectralProminenceStrength = 0.58f,
+                spectralProminenceThresholdDb = 6.5f
             )
             "repair" -> "Profil Clips & Vinyle" to baseParams.copy(
                 removeDcOffset = true,
@@ -438,7 +479,10 @@ object UaoAiService {
                 clickRepairEnabled = true,
                 clickSensitivity = 0.80f,
                 noiseGateEnabled = false,
-                trimEdges = false
+                trimEdges = false,
+                spectralProminenceEnabled = hasProminence,
+                spectralProminenceStrength = 0.65f,
+                spectralProminenceThresholdDb = 6.0f
             )
             else -> "Profil Studio Précision" to baseParams.copy(
                 removeDcOffset = true,
@@ -446,13 +490,16 @@ object UaoAiService {
                 highPassHz = 34f,
                 deHumEnabled = true,
                 deHumHz = 50,
-                deClipEnabled = hasClip || true,
+                deClipEnabled = true,
                 clickRepairEnabled = true,
                 clickSensitivity = 0.68f,
                 noiseGateEnabled = true,
                 noiseGateThresholdDb = -54f,
                 silenceDetectThresholdDb = -50f,
-                trimEdges = analysis?.silenceRegions?.isNotEmpty() == true
+                trimEdges = analysis?.silenceRegions?.isNotEmpty() == true,
+                spectralProminenceEnabled = hasProminence,
+                spectralProminenceStrength = if (promExcess > 12.0) 0.75f else 0.62f,
+                spectralProminenceThresholdDb = 6.0f
             )
         }
     }
@@ -477,7 +524,10 @@ object UaoAiService {
                 noiseGateEnabled = j.optBoolean("noiseGateEnabled", baseParams.noiseGateEnabled),
                 noiseGateThresholdDb = j.optDouble("noiseGateThresholdDb", baseParams.noiseGateThresholdDb.toDouble()).toFloat().coerceIn(-70f, -28f),
                 trimEdges = j.optBoolean("trimEdges", baseParams.trimEdges),
-                silenceDetectThresholdDb = j.optDouble("silenceDetectThresholdDb", baseParams.silenceDetectThresholdDb.toDouble()).toFloat().coerceIn(-66f, -30f)
+                silenceDetectThresholdDb = j.optDouble("silenceDetectThresholdDb", baseParams.silenceDetectThresholdDb.toDouble()).toFloat().coerceIn(-66f, -30f),
+                spectralProminenceEnabled = j.optBoolean("spectralProminenceEnabled", baseParams.spectralProminenceEnabled),
+                spectralProminenceStrength = j.optDouble("spectralProminenceStrength", baseParams.spectralProminenceStrength.toDouble()).toFloat().coerceIn(0.15f, 1.0f),
+                spectralProminenceThresholdDb = j.optDouble("spectralProminenceThresholdDb", baseParams.spectralProminenceThresholdDb.toDouble()).toFloat().coerceIn(2.5f, 16.0f)
             )
             rationale to suggested
         }.getOrNull()
@@ -486,7 +536,8 @@ object UaoAiService {
     private fun generateOfflineAdvice(prompt: String, capability: AiCapability): String {
         val lower = prompt.lowercase()
         val routed = com.example.core.intelligence.FunctionGemmaCommandRouter.routeCommand(prompt)
-        val isCleaning = "cleaning" in lower || "nettoyage" in lower || "de-clip" in lower || "de-hum" in lower || "bruit" in lower || "vinyle" in lower
+        val isCleaning = "cleaning" in lower || "nettoyage" in lower || "de-clip" in lower || "de-hum" in lower || "bruit" in lower || "vinyle" in lower || "prominence" in lower
+        val hasProminenceAdvice = "prominence" in lower || "résonan" in lower || "resonan" in lower
         val isAnalyze = "analyse" in lower || "analyze" in lower || "diagnost" in lower
         val isVocal = "vocal" in lower || "voix" in lower || "stem" in lower || "sifflante" in lower
         val isEditor = "editor" in lower || "éditeur" in lower || "editeur" in lower || "crossfade" in lower || "mixdown" in lower
@@ -560,7 +611,12 @@ object UaoAiService {
             isSoundCloud -> {
                 notes += "• SoundCloud : préparez votre master à -14 LUFS et ≤ -1.0 dBTP en WAV 24-bit pour éviter la perte due au transcodage."
             }
-            isCleaning -> notes += "• Ordre Cleaning recommandé : Suppression DC → HPF → De-Hum (50/60 Hz si buzz) → De-Clip → Click Repair → Noise Gate doux."
+            isCleaning -> {
+                notes += "• Ordre Cleaning recommandé : Suppression DC → HPF → De-Hum (50/60 Hz) → De-Clip → Click Repair → Anti-Prominence Spectrale (STFT) → Noise Gate doux."
+                if (hasProminenceAdvice) {
+                    notes += "• Prominence spectrale : activez Anti-Prominence (60–75 %, seuil 5.5–6.5 dB) pour lisser les pics de résonance étroits avant le mastering."
+                }
+            }
             capability == AiCapability.MASTERING_ADVICE -> notes += "• Chaîne Mastering : HPF 28–32 Hz → EQ corrective douce → Compresseur 2.2:1 → Limiteur -1.0 dBTP."
             capability == AiCapability.METADATA_REVIEW -> notes += "• Métadonnées : utilisez Quick Tag non destructif pour écrire RIFF INFO + sidecar JSON."
             capability == AiCapability.REPORT_SYNTHESIS -> notes += "• Rapport DIN : comparez LUFS intégré, dBTP et 0 clipping entre Source (A) et Sortie (B)."

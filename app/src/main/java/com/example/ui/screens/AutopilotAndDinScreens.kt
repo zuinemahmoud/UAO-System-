@@ -253,7 +253,7 @@ fun AutopilotAndDinScreen(
                                     onClick = onCancelBackgroundAutopilot,
                                     modifier = Modifier.fillMaxWidth().testTag("cancel_autopilot_bg_button")
                                 ) {
-                                    Text("Cancel Background Worker")
+                                    Text("Annuler la tâche en arrière-plan")
                                 }
                             }
                         } else {
@@ -266,7 +266,7 @@ fun AutopilotAndDinScreen(
                                     onClick = onCancelAutopilot,
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                     modifier = Modifier.weight(1f).testTag("autopilot_cancel_button")
-                                ) { Text("Cancel") }
+                                ) { Text("Annuler") }
                             }
                         }
                         Row(

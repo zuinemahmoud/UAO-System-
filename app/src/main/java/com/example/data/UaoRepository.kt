@@ -265,6 +265,21 @@ class UaoRepository(
             updatedAt = now
         ),
         PresetEntity(
+            name = "Anti-Prominence Spectrale",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Atténuation STFT 1024-pt des résonances étroites, pics agressifs et sifflements.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 30.0)
+                put("deClipEnabled", false); put("clickRepairEnabled", true); put("clickSensitivity", 0.55)
+                put("noiseGateEnabled", false)
+                put("spectralProminenceEnabled", true)
+                put("spectralProminenceStrength", 0.68)
+                put("spectralProminenceThresholdDb", 6.0)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
             name = "FLAC 24-bit Archive",
             moduleId = ModuleType.EXPORT.id,
             description = "Lossless RFC 9639 FLAC compression keeping studio resolution.",
@@ -289,7 +304,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Export M4A AAC-LC 48 kHz optimisé pour lecture mobile et partage social.",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2)
+                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2); put("bitrateKbps", 256)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -299,7 +314,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Wide compatibility high-bitrate MP3 export (Jump3r offline).",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2)
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 320)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -338,6 +353,43 @@ class UaoRepository(
                 put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 42.0)
                 put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true)
                 put("clickSensitivity", 0.55); put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Acoustic / Jazz Natural (-15.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Dynamique naturelle préservée, léger creux bas-médiums et air doux pour jazz/acoustique.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -15.5); put("ceilingDbtp", -1.2); put("highPassHz", 24.0)
+                put("lowShelfDb", 0.3); put("lowMidDipDb", -0.5); put("presenceDb", 0.6)
+                put("airShelfDb", 1.0); put("compThresholdDb", -18.5); put("compRatio", 1.7)
+                put("stereoWidth", 1.05); put("saturationDrive", 0.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "R&B / Soul Silky (-12.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Grave chaud et centré, de-esser soyeux et largeur stéréo subtile pour voix soul/R&B.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -12.5); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
+                put("lowShelfDb", 1.2); put("lowMidDipDb", -0.8); put("presenceDb", 0.9)
+                put("airShelfDb", 1.2); put("compThresholdDb", -16.0); put("compRatio", 2.4)
+                put("stereoWidth", 1.12); put("monoMakerHz", 110.0); put("deEsserAmount", 0.38)
+                put("saturationDrive", 0.16)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Radio / Podcast MP3 192 kbps",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Compromis clarté / légèreté idéal pour diffusion radio, podcast et envoi rapide.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 192)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -563,9 +615,15 @@ class UaoRepository(
                 put("clickSensitivity", params.clickSensitivity)
                 put("noiseGateEnabled", params.noiseGateEnabled)
                 put("trimEdges", params.trimEdges)
+                put("spectralProminenceEnabled", params.spectralProminenceEnabled)
+                put("spectralProminenceStrength", params.spectralProminenceStrength)
+                put("spectralProminenceThresholdDb", params.spectralProminenceThresholdDb)
                 put("clicksRepaired", stats.clicksRepaired)
                 put("deClippedSamples", stats.deClippedSamples)
                 put("deHumApplied", stats.deHumApplied)
+                put("spectralProminenceApplied", stats.spectralProminenceApplied)
+                put("spectralProminenceReductionDb", stats.spectralProminenceReductionDb)
+                put("spectralProminencePeakHz", stats.spectralProminencePeakHz)
                 put("dcRemovedLinear", stats.dcRemovedLinear)
                 put("qaPassed", qa.passed)
                 put("sourceIntegrityOk", qa.sourceIntegrityOk)
@@ -573,7 +631,8 @@ class UaoRepository(
             }
             val deHumStr = if (stats.deHumApplied) " · De-Hum ${params.deHumHz}Hz" else ""
             val deClipStr = if (stats.deClippedSamples > 0) " · De-Clip ${stats.deClippedSamples}" else ""
-            val summary = "Cleaned: ${stats.clicksRepaired} clicks$deHumStr$deClipStr · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val promStr = if (stats.spectralProminenceApplied) " · Anti-Prominence -${"%.1f".format(stats.spectralProminenceReductionDb)}dB@${stats.spectralProminencePeakHz}Hz" else ""
+            val summary = "Cleaned: ${stats.clicksRepaired} clicks$deHumStr$deClipStr$promStr · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
                 ModuleType.CLEANING, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -1004,7 +1063,9 @@ class UaoRepository(
                     val stats = AudioCleaner.cleanWav(currentWav, out, cleanParams, curDc, isCancelled)
                     currentWav = out
                     curDc = 0.0
-                    executedStages.add("Clean (${stats.clicksRepaired} clicks${if (stats.deHumApplied) ", de-hum" else ""})")
+                    executedStages.add(
+                        "Clean (${stats.clicksRepaired} clicks${if (stats.deHumApplied) ", de-hum" else ""}${if (stats.spectralProminenceApplied) ", anti-prominence -${"%.1f".format(stats.spectralProminenceReductionDb)}dB" else ""})"
+                    )
                 }
                 if (config.enableEnhance) {
                     onProgress(0.36f, "Pipeline [2/5]: Enhance…")

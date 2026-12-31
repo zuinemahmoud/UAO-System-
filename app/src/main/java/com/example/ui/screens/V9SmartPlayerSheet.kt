@@ -356,7 +356,7 @@ fun V9QuickActionsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Quick Actions Center", style = MaterialTheme.typography.titleMedium)
+                    Text("Centre d'actions rapides", style = MaterialTheme.typography.titleMedium)
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(8.dp)
@@ -408,7 +408,7 @@ fun V9QuickActionsDialog(
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
-                            label = { Text(cat) },
+                            label = { Text(if (cat == "All") "Tout" else cat) },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
@@ -547,7 +547,7 @@ fun V9QuickActionsDialog(
                                     ) {
                                         Icon(
                                             if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
-                                            contentDescription = if (isFav) "Remove favorite action" else "Favorite action",
+                                            contentDescription = if (isFav) "Retirer des favoris" else "Ajouter aux favoris",
                                             tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -558,17 +558,17 @@ fun V9QuickActionsDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
     )
 
     pendingConfirm?.let { spec ->
         AlertDialog(
             onDismissRequest = { pendingConfirm = null },
-            title = { Text("Confirm ${spec.title}") },
+            title = { Text("Confirmer · ${spec.title}") },
             text = {
                 Text(
-                    "Open ${spec.title} for ${track?.displayName ?: "selected context"}?\n\n" +
-                        "Originals are preserved (processing creates a new derived copy). Prerequisites: ${spec.prerequisites}."
+                    "Ouvrir « ${spec.title} » pour ${track?.displayName ?: "le contexte sélectionné"} ?\n\n" +
+                        "Les originaux sont préservés (chaque traitement crée une copie dérivée). Prérequis : ${spec.prerequisites}."
                 )
             },
             confirmButton = {
@@ -577,9 +577,9 @@ fun V9QuickActionsDialog(
                     pendingConfirm = null
                     onInvokeAction(spec.targetModule, track)
                     onDismiss()
-                }) { Text("Open Module") }
+                }) { Text("Ouvrir") }
             },
-            dismissButton = { TextButton(onClick = { pendingConfirm = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { pendingConfirm = null }) { Text("Annuler") } }
         )
     }
 }

@@ -6,10 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -17,6 +20,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -51,6 +56,7 @@ import kotlinx.coroutines.flow.first
 private enum class TopTab(val labelRes: Int, val icon: ImageVector) {
     DASHBOARD(R.string.nav_dashboard, Icons.Default.Dashboard),
     LIBRARY(R.string.nav_library, Icons.Default.LibraryMusic),
+    OUTPUT(R.string.nav_output, Icons.Default.AudioFile),
     WORKFLOW(R.string.nav_workflow, Icons.Default.AccountTree),
     MODULES(R.string.nav_tools, Icons.Default.GridView),
     REPORTS(R.string.nav_reports, Icons.Default.History),
@@ -161,18 +167,54 @@ fun UaoSystemApp(
         }
     }
 
+    // Official PrivateLM auto-connect loopback monitor (respects Eco mode & pauses cleanly in background)
+    val lifecycleOwnerForBridge = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val latestEcoMode by androidx.compose.runtime.rememberUpdatedState(prefs.ecoPowerMode)
+    DisposableEffect(lifecycleOwnerForBridge, context, prefs.ecoPowerMode) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START,
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                    com.example.core.ai.PrivateLmAutoBridge.startAutoMonitor(context, ecoPowerMode = latestEcoMode)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP ->
+                    com.example.core.ai.PrivateLmAutoBridge.stopAutoMonitor()
+                else -> Unit
+            }
+        }
+        lifecycleOwnerForBridge.lifecycle.addObserver(observer)
+        com.example.core.ai.PrivateLmAutoBridge.startAutoMonitor(context, ecoPowerMode = latestEcoMode)
+        onDispose {
+            lifecycleOwnerForBridge.lifecycle.removeObserver(observer)
+            com.example.core.ai.PrivateLmAutoBridge.stopAutoMonitor()
+        }
+    }
+
     val smartActionEntries by com.example.core.jobs.SmartActionCenterStore.entries.collectAsStateWithLifecycle()
     val studioJobs by com.example.core.jobs.StudioJobManager.jobs.collectAsStateWithLifecycle()
-    val pendingActionCount = smartActionEntries.values.count { it.hasPendingChanges }
-    val activeStudioJobs = studioJobs.filter { it.isActive }
-    val hasActionError = smartActionEntries.values.any { it.visualState == com.example.core.jobs.SmartActionVisualState.ERROR }
-    val hasActionReady = smartActionEntries.values.any { it.visualState == com.example.core.jobs.SmartActionVisualState.RESULT_READY }
+    val pendingActionCount = remember(smartActionEntries) {
+        smartActionEntries.values.count { it.hasPendingChanges }
+    }
+    val pendingSortedActions = remember(smartActionEntries) {
+        smartActionEntries.values.sortedByDescending { it.updatedAtMs }
+    }
+    val activeStudioJobs = remember(studioJobs) {
+        studioJobs.filter { it.isActive }
+    }
+    val hasActionError = remember(smartActionEntries) {
+        smartActionEntries.values.any { it.visualState == com.example.core.jobs.SmartActionVisualState.ERROR }
+    }
+
+    val latestUiState by androidx.compose.runtime.rememberUpdatedState(uiState)
+    val latestTracks by androidx.compose.runtime.rememberUpdatedState(tracks)
+    val latestActiveModule by androidx.compose.runtime.rememberUpdatedState(activeModule)
 
     val voiceManager = remember(context) {
         com.example.core.voice.UaoVoiceAssistantManager(
             context = context,
             router = object : com.example.core.voice.VoiceCommandRouter {
                 override fun route(command: com.example.core.voice.ParsedVoiceCommand): String {
+                    val snapState = latestUiState
+                    val snapTracks = latestTracks
                     return when (command.intent) {
                         com.example.core.voice.VoiceCommandIntent.OPEN_CLEANING -> {
                             activeModule = ModuleType.CLEANING
@@ -196,18 +238,26 @@ fun UaoSystemApp(
                             val count = com.example.core.jobs.SmartActionCenterStore.pendingCount()
                             "Vous avez $count modification(s) en attente."
                         }
+                        com.example.core.voice.VoiceCommandIntent.READ_BPM -> {
+                            activeModule = ModuleType.SAMPLE_STUDIO
+                            "Ouverture de Sample Studio pour mesurer le BPM et les transitoires."
+                        }
+                        com.example.core.voice.VoiceCommandIntent.READ_KEY -> {
+                            activeModule = ModuleType.MIDI_STUDIO
+                            "Ouverture de MIDI Studio pour détecter la tonalité (Audio → Tonalité)."
+                        }
                         com.example.core.voice.VoiceCommandIntent.READ_ISSUES -> {
-                            val issues = uiState.latestAnalysis?.issues.orEmpty()
+                            val issues = snapState.latestAnalysis?.issues.orEmpty()
                             if (issues.isEmpty()) "Aucun problème audio critique détecté sur la dernière analyse."
                             else "Problèmes détectés : ${issues.joinToString(", ")}."
                         }
                         com.example.core.voice.VoiceCommandIntent.EXPLAIN_REPORT -> {
-                            val a = uiState.latestAnalysis
+                            val a = snapState.latestAnalysis
                             if (a == null) "Aucune analyse disponible pour l'instant."
                             else "LUFS intégré ${"%.1f".format(a.lufsIntegrated)}, crête vraie ${"%.1f".format(a.truePeakDbtp)} dBTP, ${a.clippingSamples} clip(s)."
                         }
                         com.example.core.voice.VoiceCommandIntent.ANALYZE_FILE -> {
-                            val tr = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+                            val tr = snapTracks.firstOrNull { it.id == snapState.selectedTrackId } ?: snapTracks.firstOrNull()
                             if (tr != null) {
                                 viewModel.analyzeSelected(tr)
                                 "Analyse lancée pour ${tr.displayName}."
@@ -220,6 +270,19 @@ fun UaoSystemApp(
                         else -> command.responseHint
                     }
                 }
+            },
+            privateLmContextProvider = {
+                val snapState = latestUiState
+                val tr = latestTracks.firstOrNull { it.id == snapState.selectedTrackId }
+                val a = snapState.latestAnalysis
+                buildString {
+                    latestActiveModule?.let { appendLine("Module actif : ${it.title}") }
+                    tr?.let { appendLine("Piste active : ${it.displayName} (${it.format}, ${it.sampleRate} Hz, ${it.bitDepth}-bit)") }
+                    a?.let {
+                        appendLine("Analyse : LUFS=${"%.1f".format(it.lufsIntegrated)}, TP=${"%.2f".format(it.truePeakDbtp)} dBTP, Clips=${it.clippingSamples}, Corr=${"%.2f".format(it.stereoCorrelation)}")
+                        if (it.issues.isNotEmpty()) appendLine("Problèmes : ${it.issues.joinToString(" | ")}")
+                    }
+                }.trim().ifBlank { null }
             }
         )
     }
@@ -240,13 +303,15 @@ fun UaoSystemApp(
             ).show()
         }
     }
+    var showVoiceDialog by remember { mutableStateOf(false) }
     val triggerVoiceAssistant: () -> Unit = {
+        showVoiceDialog = true
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
-            if (voiceState.listening) voiceManager.stopSpeaking() else voiceManager.startListening()
+            if (voiceState.listening) voiceManager.stopListening()
         } else {
             micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
         }
@@ -333,12 +398,15 @@ fun UaoSystemApp(
         }
     }
 
-    // Back handling for fullscreen player, Autopilot & secondary module screens
-    BackHandler(enabled = showFullscreenPlayer || showAutopilot || activeModule != null) {
+    val canReturnSimpleSubTab = experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE &&
+        (currentTab == TopTab.OUTPUT || currentTab == TopTab.SETTINGS)
+    // Back handling for fullscreen player, Autopilot, secondary module screens, or Output/Settings in Simple mode
+    BackHandler(enabled = showFullscreenPlayer || showAutopilot || activeModule != null || canReturnSimpleSubTab) {
         when {
             showFullscreenPlayer -> showFullscreenPlayer = false
             showAutopilot -> showAutopilot = false
-            else -> activeModule = null
+            activeModule != null -> activeModule = null
+            else -> currentTab = TopTab.DASHBOARD
         }
     }
 
@@ -350,6 +418,12 @@ fun UaoSystemApp(
     }
     val hasLatestOutput = latestOutputTrack != null ||
         (uiState.latestOutcome?.outputPath?.isNotBlank() == true)
+    val openOutputTab: () -> Unit = {
+        showAutopilot = false
+        activeModule = null
+        showFullscreenPlayer = false
+        currentTab = TopTab.OUTPUT
+    }
     val openLatestOutput: () -> Unit = {
         val tr = latestOutputTrack
         val outcome = uiState.latestOutcome
@@ -358,7 +432,7 @@ fun UaoSystemApp(
                 showAutopilot = false
                 activeModule = null
                 showFullscreenPlayer = false
-                currentTab = TopTab.LIBRARY
+                currentTab = TopTab.OUTPUT
                 miniPlayerHidden = false
                 viewModel.selectTrack(tr)
                 viewModel.playFile(tr.filePath, tr.displayName, "A")
@@ -368,13 +442,13 @@ fun UaoSystemApp(
                 showAutopilot = false
                 activeModule = null
                 showFullscreenPlayer = false
-                currentTab = TopTab.LIBRARY
+                currentTab = TopTab.OUTPUT
                 miniPlayerHidden = false
                 viewModel.playFile(outcome.outputPath, outcome.outputName, "B")
                 android.widget.Toast.makeText(context, "Dernier Output : ${outcome.outputName}", android.widget.Toast.LENGTH_SHORT).show()
             }
             else -> {
-                android.widget.Toast.makeText(context, "Aucun morceau Output disponible pour le moment.", android.widget.Toast.LENGTH_SHORT).show()
+                openOutputTab()
             }
         }
     }
@@ -401,12 +475,20 @@ fun UaoSystemApp(
                     ) {
                         TopTab.entries.forEach { tab ->
                             val isWorkflow = tab == TopTab.WORKFLOW
+                            val isOutput = tab == TopTab.OUTPUT
                             val selected = if (isWorkflow) {
                                 showSmartActionCenter
                             } else {
                                 !showAutopilot && activeModule == null && currentTab == tab
                             }
                             val label = stringResource(tab.labelRes)
+                            val tokens = com.example.ui.theme.LocalUaoTokens.current
+                            val tabTint = when {
+                                isOutput -> tokens.topBarAccents.output
+                                isWorkflow -> tokens.topBarAccents.workflow
+                                selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
@@ -415,7 +497,11 @@ fun UaoSystemApp(
                                     } else {
                                         showAutopilot = false
                                         activeModule = null
-                                        if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE && tab != TopTab.DASHBOARD) {
+                                        if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE &&
+                                            tab != TopTab.DASHBOARD &&
+                                            tab != TopTab.OUTPUT &&
+                                            tab != TopTab.SETTINGS
+                                        ) {
                                             viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
                                         }
                                         currentTab = tab
@@ -434,23 +520,36 @@ fun UaoSystemApp(
                                             }
                                         ) {
                                             com.example.ui.components.AnimatedSendJobIcon(
-                                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tint = tabTint,
                                                 stripeColor = MaterialTheme.colorScheme.surface,
-                                                size = 22.dp,
+                                                size = 20.dp,
                                                 active = pendingActionCount > 0 || uiState.activeJob.running || activeStudioJobs.isNotEmpty(),
                                                 contentDescription = label
                                             )
                                         }
+                                    } else if (isOutput) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (uiState.activeJob.running || activeStudioJobs.isNotEmpty()) {
+                                                    Badge(containerColor = tokens.topBarAccents.workflow)
+                                                } else if (hasLatestOutput) {
+                                                    Badge(containerColor = tokens.topBarAccents.output)
+                                                }
+                                            }
+                                        ) {
+                                            Icon(tab.icon, contentDescription = label, tint = tabTint, modifier = Modifier.size(20.dp))
+                                        }
                                     } else {
-                                        Icon(tab.icon, contentDescription = label)
+                                        Icon(tab.icon, contentDescription = label, modifier = Modifier.size(20.dp))
                                     }
                                 },
                                 label = {
                                     Text(
                                         text = label,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
                                     )
                                 },
                                 modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
@@ -473,12 +572,20 @@ fun UaoSystemApp(
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         TopTab.entries.forEach { tab ->
                             val isWorkflow = tab == TopTab.WORKFLOW
+                            val isOutput = tab == TopTab.OUTPUT
                             val selected = if (isWorkflow) {
                                 showSmartActionCenter
                             } else {
                                 !showAutopilot && activeModule == null && currentTab == tab
                             }
                             val label = stringResource(tab.labelRes)
+                            val tokens = com.example.ui.theme.LocalUaoTokens.current
+                            val tabTint = when {
+                                isOutput -> tokens.topBarAccents.output
+                                isWorkflow -> tokens.topBarAccents.workflow
+                                selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
@@ -487,7 +594,11 @@ fun UaoSystemApp(
                                     } else {
                                         showAutopilot = false
                                         activeModule = null
-                                        if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE && tab != TopTab.DASHBOARD) {
+                                        if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE &&
+                                            tab != TopTab.DASHBOARD &&
+                                            tab != TopTab.OUTPUT &&
+                                            tab != TopTab.SETTINGS
+                                        ) {
                                             viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
                                         }
                                         currentTab = tab
@@ -506,18 +617,30 @@ fun UaoSystemApp(
                                             }
                                         ) {
                                             com.example.ui.components.AnimatedSendJobIcon(
-                                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tint = tabTint,
                                                 stripeColor = MaterialTheme.colorScheme.surface,
                                                 size = 22.dp,
                                                 active = pendingActionCount > 0 || uiState.activeJob.running || activeStudioJobs.isNotEmpty(),
                                                 contentDescription = label
                                             )
                                         }
+                                    } else if (isOutput) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (uiState.activeJob.running || activeStudioJobs.isNotEmpty()) {
+                                                    Badge(containerColor = tokens.topBarAccents.workflow)
+                                                } else if (hasLatestOutput) {
+                                                    Badge(containerColor = tokens.topBarAccents.output)
+                                                }
+                                            }
+                                        ) {
+                                            Icon(tab.icon, contentDescription = label, tint = tabTint)
+                                        }
                                     } else {
                                         Icon(tab.icon, contentDescription = label)
                                     }
                                 },
-                                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
                             )
                         }
@@ -554,6 +677,7 @@ fun UaoSystemApp(
                                         onCheckedChange = {
                                             showAutopilot = false
                                             activeModule = null
+                                            currentTab = TopTab.DASHBOARD
                                             viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.SIMPLE)
                                         },
                                         colors = IconButtonDefaults.filledIconToggleButtonColors(
@@ -599,86 +723,70 @@ fun UaoSystemApp(
                                 }
                             }
 
+                            val topAccents = com.example.ui.theme.LocalUaoTokens.current.topBarAccents
+                            val useVariedColors = prefs.variedIconColors
+                            val uniformAccent = MaterialTheme.colorScheme.primary
+                            fun resolveBtnAccent(distinct: Color): Color = if (useVariedColors) distinct else uniformAccent
+
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
-                                Surface(
-                                    onClick = openLatestOutput,
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (hasLatestOutput) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .padding(horizontal = 2.dp)
-                                        .testTag("top_output_button")
+                                val outputActive = currentTab == TopTab.OUTPUT && activeModule == null && !showAutopilot
+                                val outputWorking = uiState.activeJob.running || activeStudioJobs.isNotEmpty()
+                                val outputColor = if (outputWorking) resolveBtnAccent(topAccents.workflow) else resolveBtnAccent(topAccents.output)
+                                TopBarActionIconButton(
+                                    onClick = openOutputTab,
+                                    accentColor = outputColor,
+                                    highlighted = outputActive || hasLatestOutput || outputWorking,
+                                    testTag = "top_output_button"
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    BadgedBox(
+                                        badge = {
+                                            if (outputWorking) {
+                                                Badge(containerColor = resolveBtnAccent(topAccents.workflow))
+                                            } else if (hasLatestOutput) {
+                                                Badge(containerColor = resolveBtnAccent(topAccents.output))
+                                            }
+                                        }
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.AudioFile,
-                                            contentDescription = if (latestOutputTrack != null) {
-                                                "Ouvrir le dernier Output : ${latestOutputTrack.displayName}"
-                                            } else {
-                                                "Aucun morceau Output disponible"
+                                            contentDescription = when {
+                                                outputWorking -> "Output · Travail en cours"
+                                                latestOutputTrack != null -> "Output · Dernier morceau : ${latestOutputTrack.displayName}"
+                                                else -> "Ouvrir Output"
                                             },
-                                            tint = if (hasLatestOutput) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "Output",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            color = if (hasLatestOutput) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1
+                                            tint = outputColor,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
+
                                 val workflowHighlighted = pendingActionCount > 0 || hasActionError || showSmartActionCenter
-                                val workflowTint = when {
-                                    hasActionError -> MaterialTheme.colorScheme.error
-                                    workflowHighlighted -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                Surface(
+                                val workflowColor = if (hasActionError) MaterialTheme.colorScheme.error else resolveBtnAccent(topAccents.workflow)
+                                TopBarActionIconButton(
                                     onClick = { showSmartActionCenter = true },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (hasActionError) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else if (workflowHighlighted) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .padding(horizontal = 2.dp)
-                                        .testTag("top_smart_action_center_button")
+                                    accentColor = workflowColor,
+                                    highlighted = workflowHighlighted,
+                                    testTag = "top_smart_action_center_button"
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    BadgedBox(
+                                        badge = {
+                                            if (hasActionError) {
+                                                Badge(containerColor = MaterialTheme.colorScheme.error)
+                                            } else if (pendingActionCount > 0) {
+                                                Badge(containerColor = workflowColor) {
+                                                    Text(pendingActionCount.toString())
+                                                }
+                                            }
+                                        }
                                     ) {
                                         com.example.ui.components.AnimatedSendJobIcon(
-                                            tint = if (hasActionError) MaterialTheme.colorScheme.onErrorContainer else if (workflowHighlighted) MaterialTheme.colorScheme.onPrimaryContainer else workflowTint,
-                                            stripeColor = if (hasActionError) MaterialTheme.colorScheme.errorContainer else if (workflowHighlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            size = 18.dp,
+                                            tint = workflowColor,
+                                            stripeColor = workflowColor.copy(alpha = 0.16f),
+                                            size = 20.dp,
                                             active = pendingActionCount > 0 || uiState.activeJob.running || activeStudioJobs.isNotEmpty(),
                                             contentDescription = if (pendingActionCount > 0) {
                                                 "Workflow ($pendingActionCount en attente)"
@@ -686,16 +794,11 @@ fun UaoSystemApp(
                                                 "Ouvrir Workflow"
                                             }
                                         )
-                                        Text(
-                                            text = if (pendingActionCount > 0) "Workflow ($pendingActionCount)" else "Workflow",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            color = if (hasActionError) MaterialTheme.colorScheme.onErrorContainer else if (workflowHighlighted) MaterialTheme.colorScheme.onPrimaryContainer else workflowTint,
-                                            maxLines = 1
-                                        )
                                     }
                                 }
-                                IconButton(
+
+                                val playerColor = resolveBtnAccent(topAccents.floatingPlayer)
+                                TopBarActionIconButton(
                                     onClick = {
                                         if (unifiedPlayerState.hasActiveTrack) {
                                             miniPlayerHidden = !miniPlayerHidden
@@ -703,74 +806,93 @@ fun UaoSystemApp(
                                             android.widget.Toast.makeText(context, "Aucun morceau actif à afficher.", android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    modifier = Modifier.size(48.dp).testTag("top_toggle_floating_player_button")
+                                    accentColor = playerColor,
+                                    highlighted = showSmartFloatingButton,
+                                    testTag = "top_toggle_floating_player_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.PictureInPictureAlt,
                                         contentDescription = if (showSmartFloatingButton) "Masquer le lecteur flottant" else "Afficher le lecteur flottant",
-                                        tint = if (showSmartFloatingButton) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = playerColor,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(
+
+                                val voiceColor = if (voiceState.listening) MaterialTheme.colorScheme.error else resolveBtnAccent(topAccents.voiceMic)
+                                TopBarActionIconButton(
                                     onClick = triggerVoiceAssistant,
-                                    modifier = Modifier.size(48.dp).testTag("top_voice_mic_button")
+                                    accentColor = voiceColor,
+                                    highlighted = voiceState.listening,
+                                    testTag = "top_voice_mic_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Mic,
                                         contentDescription = if (voiceState.listening) "Assistant vocal en écoute" else "Assistant vocal",
-                                        tint = if (voiceState.listening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        tint = voiceColor,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(
+
+                                val popupColor = if (playback.error != null) MaterialTheme.colorScheme.error else resolveBtnAccent(topAccents.smartPopup)
+                                TopBarActionIconButton(
                                     onClick = { showSmartPopup = true },
-                                    modifier = Modifier.size(48.dp).testTag("top_smart_popup_button")
+                                    accentColor = popupColor,
+                                    highlighted = showSmartPopup || playback.error != null,
+                                    testTag = "top_smart_popup_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AutoFixHigh,
                                         contentDescription = "Popup intelligent et confort audio",
-                                        tint = if (playback.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        tint = popupColor,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(
+
+                                val quickColor = resolveBtnAccent(topAccents.quickAccess)
+                                TopBarActionIconButton(
                                     onClick = { showQuickAccessPopup = true },
-                                    modifier = Modifier.size(48.dp).testTag("top_quick_access_button")
+                                    accentColor = quickColor,
+                                    highlighted = showQuickAccessPopup,
+                                    testTag = "top_quick_access_button"
                                 ) {
                                     com.example.ui.components.AnimatedBoltIcon(
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = quickColor,
                                         size = 20.dp,
                                         contentDescription = "Accès rapide et thèmes"
                                     )
                                 }
-                                IconButton(
+
+                                val aiColor = resolveBtnAccent(topAccents.aiLauncher)
+                                TopBarActionIconButton(
                                     onClick = { showAiLauncherPopup = true },
-                                    modifier = Modifier.size(48.dp).testTag("top_ai_launcher_button")
+                                    accentColor = aiColor,
+                                    highlighted = showAiLauncherPopup,
+                                    testTag = "top_ai_launcher_button"
                                 ) {
                                     com.example.ui.components.AnimatedAiSparkleIcon(
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = aiColor,
                                         size = 20.dp,
                                         contentDescription = "Lanceur IA UAO"
                                     )
                                 }
-                                IconButton(
+
+                                val settingsActive = currentTab == TopTab.SETTINGS && activeModule == null && !showAutopilot
+                                val settingsColor = resolveBtnAccent(topAccents.settings)
+                                TopBarActionIconButton(
                                     onClick = {
                                         showAutopilot = false
                                         activeModule = null
                                         currentTab = TopTab.SETTINGS
                                         viewModel.refreshStorageUsage()
                                     },
-                                    modifier = Modifier.size(48.dp).testTag("top_settings_button")
+                                    accentColor = settingsColor,
+                                    highlighted = settingsActive,
+                                    testTag = "top_settings_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Settings,
                                         contentDescription = "Ouvrir les réglages",
-                                        tint = if (currentTab == TopTab.SETTINGS && activeModule == null && !showAutopilot) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        tint = settingsColor,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -819,42 +941,7 @@ fun UaoSystemApp(
                         }
                     }
 
-                    ActiveJobOverlayBanner(
-                        job = uiState.activeJob,
-                        onCancel = viewModel::cancelActiveJob
-                    )
-
-                    if (activeStudioJobs.isNotEmpty()) {
-                        val firstJob = activeStudioJobs.first()
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showSmartProgressCenter = true }
-                                .testTag("compact_smart_progress_bar")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${firstJob.type.label} · ${firstJob.stepLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = firstJob.progressFraction?.let { "${(it * 100).toInt()} %" } ?: "En cours",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
+                    // Live job progress is rendered as a floating 3-mode pop-up overlay at the top of the root BoxWithConstraints.
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val openModule: (ModuleType) -> Unit = { mod ->
@@ -957,7 +1044,7 @@ fun UaoSystemApp(
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ANALYZE, activeTrack) },
                                     onUpdateActionParam = viewModel::updateRecommendedActionParam,
                                     onPreviewAction = viewModel::previewRecommendedAction,
-                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, false) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
                                     onUndoAiAction = viewModel::undoLastAiAction,
@@ -986,7 +1073,7 @@ fun UaoSystemApp(
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.CLEANING, activeTrack) },
                                     onUpdateActionParam = viewModel::updateRecommendedActionParam,
                                     onPreviewAction = viewModel::previewRecommendedAction,
-                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, false) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
                                     onUndoAiAction = viewModel::undoLastAiAction,
@@ -1022,7 +1109,7 @@ fun UaoSystemApp(
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.MASTER, activeTrack) },
                                     onUpdateActionParam = viewModel::updateRecommendedActionParam,
                                     onPreviewAction = viewModel::previewRecommendedAction,
-                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, false) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
                                     onUndoAiAction = viewModel::undoLastAiAction,
@@ -1049,7 +1136,7 @@ fun UaoSystemApp(
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.ENHANCE, activeTrack) },
                                     onUpdateActionParam = viewModel::updateRecommendedActionParam,
                                     onPreviewAction = viewModel::previewRecommendedAction,
-                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, true) },
+                                    onApplyAction = { act -> viewModel.applyRecommendedAction(act, false) },
                                     onApplyAllActions = viewModel::applyAllRecommendedActions,
                                     canUndoAiAction = uiState.canUndoAiAction,
                                     onUndoAiAction = viewModel::undoLastAiAction,
@@ -1146,7 +1233,8 @@ fun UaoSystemApp(
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     contextualAutoSuggestion = uiState.contextualAutoBanner,
                                     onContextualAuto = { viewModel.runContextualAutoForModule(ModuleType.EXPORT, activeTrack) },
-                                    onOpenNextModule = openModule
+                                    onOpenNextModule = openModule,
+                                    onRunExportToSaf = { tr, uri -> viewModel.runExport(tr, uri) }
                                 )
                                 ModuleType.PRESETS -> PresetsScreen(
                                     presets = presets,
@@ -1184,18 +1272,26 @@ fun UaoSystemApp(
                                     albumAutoPlan = uiState.albumAutoPlan,
                                     onRunAlbumAuto = viewModel::runAlbumBatchAuto,
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
-                                    onOpenNextModule = openModule
+                                    onOpenNextModule = openModule,
+                                    onRunBatchToSaf = { uri -> viewModel.runBatchQueue(uri) }
                                 )
                                 ModuleType.AUDIO_EDITOR -> AudioEditorScreen(
                                     track = activeTrack,
                                     allTracks = tracks,
                                     analysis = uiState.latestAnalysis,
+                                    playback = playback,
                                     aiState = aiState,
                                     storage = viewModel.repository.storage,
                                     onBack = { activeModule = null },
                                     onChangeTrack = { activeModule = null; currentTab = TopTab.LIBRARY },
                                     onPlayOutput = { path, name -> viewModel.playFile(path, name, "B") },
                                     onIndexOutputFile = viewModel::indexOutputFile,
+                                    onSeekPlayback = viewModel::seekPlayback,
+                                    onTogglePause = viewModel::togglePause,
+                                    onPlayRegion = { path, label, sMs, eMs, loop ->
+                                        viewModel.playRegion(path, label, sMs, eMs, loop, trackId = activeTrack?.id)
+                                    },
+                                    onSetRegionLoop = viewModel::setRegionLoop,
                                     onAskAi = { q -> viewModel.askModuleAi(ModuleType.AUDIO_EDITOR, q) },
                                     onClearAi = viewModel::clearAiState,
                                     onOpenNextModule = openModule,
@@ -1363,7 +1459,10 @@ fun UaoSystemApp(
                                 )
                                 else -> {}
                             }
-                        } else if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE) {
+                        } else if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE &&
+                            currentTab != TopTab.OUTPUT &&
+                            currentTab != TopTab.SETTINGS
+                        ) {
                             SimpleModeScreen(
                                 tracks = tracks,
                                 activeTrack = activeTrack,
@@ -1403,7 +1502,8 @@ fun UaoSystemApp(
                                     currentTab = TopTab.MODULES
                                 },
                                 onOpenSettings = {
-                                    viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
+                                    showAutopilot = false
+                                    activeModule = null
                                     currentTab = TopTab.SETTINGS
                                     viewModel.refreshStorageUsage()
                                 },
@@ -1436,7 +1536,36 @@ fun UaoSystemApp(
                                         }
                                     },
                                     pendingActionCount = pendingActionCount,
-                                    onOpenSmartAction = { showSmartActionCenter = true }
+                                    onOpenSmartAction = { showSmartActionCenter = true },
+                                    playback = playback,
+                                    onAnalyzeActiveTrack = { tr -> viewModel.analyzeSelected(tr) }
+                                )
+                                TopTab.OUTPUT -> OutputScreen(
+                                    activeJob = uiState.activeJob,
+                                    studioJobs = studioJobs,
+                                    pendingActions = pendingSortedActions,
+                                    latestOutcome = uiState.latestOutcome,
+                                    latestOutputTrack = latestOutputTrack,
+                                    tracks = tracks,
+                                    currentlyPlayingPath = playback.activePath,
+                                    isPlaying = playback.isPlaying,
+                                    onCancelActiveJob = viewModel::cancelActiveJob,
+                                    onOpenWorkflowCenter = { showSmartActionCenter = true },
+                                    onPlayOutput = { path, name ->
+                                        miniPlayerHidden = false
+                                        viewModel.playFile(path, name, "B")
+                                    },
+                                    onSelectTrack = viewModel::selectTrack,
+                                    onOpenModule = openModule,
+                                    onOpenLibrary = {
+                                        if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE) {
+                                            viewModel.setAppExperienceTier(com.example.data.prefs.AppExperienceTier.EXPERT)
+                                        }
+                                        currentTab = TopTab.LIBRARY
+                                    },
+                                    onBack = if (experienceTier == com.example.data.prefs.AppExperienceTier.SIMPLE) {
+                                        { currentTab = TopTab.DASHBOARD }
+                                    } else null
                                 )
                                 TopTab.WORKFLOW -> Unit
                                 TopTab.LIBRARY -> {
@@ -1506,6 +1635,8 @@ fun UaoSystemApp(
                                             currentTab = TopTab.SETTINGS
                                             viewModel.refreshStorageUsage()
                                         },
+                                        onConvertAndExportToSaf = viewModel::exportAndCopyToSaf,
+                                        onShowMessage = viewModel::showMessage,
                                         integratedPlayerSlot = null
                                     )
                                 }
@@ -1595,6 +1726,29 @@ fun UaoSystemApp(
 
                 }
             }
+        }
+
+        // Floating 3-mode Top Job Pop-up (Mode bouton / Mode petit / Mode grand)
+        if (!showFullscreenPlayer) {
+            com.example.ui.components.TopJobPopupOverlay(
+                activeJob = uiState.activeJob,
+                studioJobs = studioJobs,
+                onCancelActiveJob = viewModel::cancelActiveJob,
+                onCancelStudioJob = { id -> com.example.core.jobs.StudioJobManager.cancel(id) },
+                onOpenProgressCenter = { showSmartProgressCenter = true },
+                onOpenModule = { mod ->
+                    showAutopilot = false
+                    if (mod == ModuleType.REPORTS) {
+                        activeModule = null
+                        currentTab = TopTab.REPORTS
+                    } else {
+                        if (mod == ModuleType.AI_CREATIVE) creativeInitialTab = 3
+                        if (mod == ModuleType.MODEL_MANAGER) modelManagerInitialTab = 0
+                        activeModule = mod
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
 
         // Smart In-App Floating Player Button (Phase 4 — single source of truth)
@@ -1829,6 +1983,14 @@ fun UaoSystemApp(
         )
     }
 
+    if (showVoiceDialog) {
+        com.example.ui.dialogs.VoiceAssistantDialog(
+            voiceManager = voiceManager,
+            voiceState = voiceState,
+            onDismiss = { showVoiceDialog = false }
+        )
+    }
+
     if (showAiLauncherPopup) {
         com.example.ui.components.AiQuickLauncherDialog(
             activeTrack = activeTrack,
@@ -2006,5 +2168,36 @@ fun UaoSystemApp(
         com.example.ui.components.SmartProgressCenterDialog(
             onDismiss = { showSmartProgressCenter = false }
         )
+    }
+}
+
+@Composable
+private fun TopBarActionIconButton(
+    onClick: () -> Unit,
+    accentColor: Color,
+    highlighted: Boolean,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(accentColor.copy(alpha = if (highlighted) 0.22f else 0.12f))
+                .then(
+                    if (highlighted) {
+                        Modifier.border(1.dp, accentColor.copy(alpha = 0.7f), CircleShape)
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+        }
     }
 }

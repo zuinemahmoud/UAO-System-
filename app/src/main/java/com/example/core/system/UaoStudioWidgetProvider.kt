@@ -40,7 +40,14 @@ object UaoStudioWidgetStateHelper {
             )
         }
         val stateTxt = if (isPlaying) playingLabel else pausedLabel
-        val sub = if (artist.isNotBlank()) "$stateTxt · ${artist.trim()}" else stateTxt
+        val timeSegment = if (durMs > 0L) {
+            "${UaoQuickTileStateHelper.formatTimeMs(posMs.coerceAtMost(durMs))} / ${UaoQuickTileStateHelper.formatTimeMs(durMs)}"
+        } else ""
+        val sub = buildString {
+            append(stateTxt)
+            if (timeSegment.isNotEmpty()) append(" · ").append(timeSegment)
+            if (artist.isNotBlank()) append(" · ").append(artist.trim())
+        }
         return StudioWidgetUiModel(
             title = title.trim(),
             subtitle = sub,

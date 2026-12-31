@@ -35,6 +35,13 @@ data class SpectralDeNoiseStats(
     val snrEstimateGainDb: Double
 )
 
+data class SpectralProminenceStats(
+    val peakFrequencyHz: Int,
+    val maxExcessDb: Double,
+    val avgAttenuationDb: Double,
+    val framesProcessed: Int
+)
+
 data class DeClickStats(
     val clicksRepaired: Int,
     val cracklesRepaired: Int,
@@ -618,6 +625,310 @@ object AudioRestorationEngine {
     }
 
     // -------------------------------------------------------------------------
+    // B2. SPECTRAL PROMINENCE & RESONANCE CLEANER (STFT 1024-pt Hann 50% OLA)
+    // -------------------------------------------------------------------------
+
+    fun cleanSpectralProminenceWav(
+        inputWav: File,
+        outputWav: File,
+        strength: Double = 0.65,
+        thresholdDb: Double = 6.0,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
+    ): SpectralProminenceStats {
+        require(inputWav.canonicalPath != outputWav.canonicalPath) { "Refusing in-place overwrite" }
+        val header = WavCodec.readHeader(inputWav)
+        val sr = header.sampleRate
+        val ch = header.channels.coerceIn(1, 2)
+        val totalFrames = header.totalFrames.coerceAtLeast(1L)
+        val half = STFT_SIZE / 2
+        val bins = half + 1
+        val window = periodicHann(STFT_SIZE)
+        val alpha = strength.coerceIn(0.15, 1.0)
+        val thresh = thresholdDb.coerceIn(2.5, 16.0)
+        val binHz = sr.toDouble() / STFT_SIZE.toDouble()
+
+        // Pass 1: Accumulate long-term power spectrum (sampled densely on short files, bounded stride on long files)
+        val powerSum = DoubleArray(bins)
+        var statFrames = 0
+        val ringEst = DoubleArray(STFT_SIZE)
+        var estFill = 0
+        val real = DoubleArray(STFT_SIZE)
+        val imag = DoubleArray(STFT_SIZE)
+        val targetWindows = 256L
+        val strideFrames = maxOf(STFT_HOP.toLong(), totalFrames / targetWindows)
+        var nextCaptureFrame = 0L
+
+        WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, offset ->
+            if (isCancelled()) throw InterruptedException("Spectral Prominence cancelled")
+            for (f in 0 until frames) {
+                val g = offset + f
+                if (estFill > 0 || g >= nextCaptureFrame) {
+                    var mono = 0.0
+                    for (c in 0 until ch) mono += buf[f * ch + c]
+                    ringEst[estFill++] = mono / ch.toDouble()
+                    if (estFill == STFT_SIZE) {
+                        for (i in 0 until STFT_SIZE) {
+                            real[i] = ringEst[i] * window[i]
+                            imag[i] = 0.0
+                        }
+                        FftProcessor.fft(real, imag)
+                        for (k in 0 until bins) {
+                            val p = real[k] * real[k] + imag[k] * imag[k]
+                            powerSum[k] += p
+                        }
+                        statFrames++
+                        estFill = 0
+                        nextCaptureFrame = g + strideFrames
+                    }
+                }
+            }
+            onProgress((((offset + frames).toFloat() / totalFrames.toFloat()) * 0.25f).coerceIn(0f, 0.25f))
+            true
+        }
+
+        // Normalize power identically to Pass 2 magnitude (mag * 2 / N)^2 so Pass 1 & Pass 2 share the exact dBFS scale
+        val normFactor = if (statFrames > 0) {
+            4.0 / (statFrames.toDouble() * STFT_SIZE.toDouble() * STFT_SIZE.toDouble())
+        } else 1.0
+        val binDb = DoubleArray(bins) { k ->
+            val p = powerSum[k] * normFactor
+            if (p > 1e-14) (10.0 * log10(p)).coerceIn(-96.0, 0.0) else -96.0
+        }
+
+        // Measure both 10-band per-bin average density (white-noise normalized) and total octave energy (pink/musical normalized)
+        val bandPowerSums = DoubleArray(10)
+        val bandCounts = IntArray(10)
+        for (k in 1 until bins - 1) {
+            val idx = FftProcessor.bandIndexForFrequency(k * binHz)
+            if (idx in 0 until 10) {
+                bandPowerSums[idx] += powerSum[k] * normFactor
+                bandCounts[idx]++
+            }
+        }
+        val bandDb = DoubleArray(10) { b ->
+            val p = if (bandCounts[b] > 0) bandPowerSums[b] / bandCounts[b].toDouble() else 0.0
+            if (p > 1e-14) (10.0 * log10(p)).coerceIn(-96.0, 0.0) else -96.0
+        }
+        val bandEnergyDb = DoubleArray(10) { b ->
+            val p = if (bandCounts[b] > 0) bandPowerSums[b] else 0.0
+            if (p > 1e-14) (10.0 * log10(p)).coerceIn(-96.0, 0.0) else -96.0
+        }
+        val activeDensityBands = bandDb.filter { it > -75.0 }
+        val activeEnergyBands = bandEnergyDb.filter { it > -68.0 }
+        val meanActiveDb = when {
+            activeDensityBands.size >= 4 -> activeDensityBands.average()
+            else -> binDb.filter { it > -75.0 }.ifEmpty { listOf(-60.0) }.average()
+        }
+        val meanActiveEnergyDb = when {
+            activeEnergyBands.size >= 4 -> activeEnergyBands.average()
+            else -> binDb.filter { it > -68.0 }.ifEmpty { listOf(-60.0) }.average()
+        }
+
+        val minAudibleBin = maxOf(1, (40.0 / binHz).toInt())
+        val maxAudibleBin = minOf(bins - 1, (18500.0 / binHz).toInt())
+        val staticGainRaw = DoubleArray(bins) { 1.0 }
+        val maxCutDb = 4.5 + alpha * 14.5
+        val slope = 0.50 + alpha * 0.50
+        var maxExcessDb = 0.0
+        var peakFreqHz = 0
+
+        for (k in minAudibleBin..maxAudibleBin) {
+            // Wide local neighbor envelope excluding immediate +/- 3 bins (~130 Hz) so narrow resonances stand out
+            var neighSum = 0.0
+            var neighCnt = 0
+            val lo = maxOf(minAudibleBin, k - 22)
+            val hi = minOf(maxAudibleBin, k + 22)
+            for (n in lo..hi) {
+                if (abs(n - k) >= 4) {
+                    neighSum += binDb[n]
+                    neighCnt++
+                }
+            }
+            val rawLocalEnvelopeDb = if (neighCnt > 0) neighSum / neighCnt.toDouble() else meanActiveEnergyDb
+            val hasBroadbandBed = rawLocalEnvelopeDb > -58.0
+            val localExcess = if (hasBroadbandBed) {
+                val localFloor = max(rawLocalEnvelopeDb, meanActiveDb - 4.0)
+                (binDb[k] - localFloor).coerceAtLeast(0.0)
+            } else {
+                // Sparse tonal/harmonic spectrum: compare against active octave-energy reference to preserve balanced chords
+                (binDb[k] - (meanActiveEnergyDb + 2.0)).coerceAtLeast(0.0)
+            }
+
+            val bandIdx = FftProcessor.bandIndexForFrequency(k * binHz)
+            val octaveExcess = if (bandIdx in 0..9 && activeEnergyBands.size >= 4) {
+                val densityEx = (bandDb[bandIdx] - meanActiveDb).coerceAtLeast(0.0)
+                val energyEx = (bandEnergyDb[bandIdx] - meanActiveEnergyDb).coerceAtLeast(0.0)
+                min(densityEx, energyEx)
+            } else 0.0
+
+            val toneProminentAboveMix = binDb[k] > meanActiveEnergyDb + 2.0 || hasBroadbandBed
+            val effectiveExcess = if (!toneProminentAboveMix) {
+                0.0
+            } else {
+                max(localExcess, if (binDb[k] > bandEnergyDb.getOrElse(bandIdx) { -96.0 } - 8.0) octaveExcess else 0.0)
+            }
+            if (effectiveExcess > maxExcessDb && binDb[k] > -62.0) {
+                maxExcessDb = effectiveExcess
+                peakFreqHz = (k * binHz).toInt()
+            }
+            if (effectiveExcess > thresh && binDb[k] > -65.0) {
+                val over = effectiveExcess - thresh
+                val cutDb = (over * slope).coerceIn(0.0, maxCutDb)
+                staticGainRaw[k] = FftProcessor.dbToLinear(-cutDb)
+            }
+        }
+
+        // Smooth static gain curve across +/- 2 bins to avoid sharp notch ringing
+        val staticGain = DoubleArray(bins) { k ->
+            val g2L = staticGainRaw[(k - 2).coerceAtLeast(0)]
+            val g1L = staticGainRaw[(k - 1).coerceAtLeast(0)]
+            val g0 = staticGainRaw[k]
+            val g1R = staticGainRaw[(k + 1).coerceAtMost(bins - 1)]
+            val g2R = staticGainRaw[(k + 2).coerceAtMost(bins - 1)]
+            (0.10 * g2L + 0.20 * g1L + 0.40 * g0 + 0.20 * g1R + 0.10 * g2R).coerceIn(0.08, 1.0)
+        }
+
+        // Pass 2: 50% Hann OLA STFT combining static track contour + gentle dynamic resonance suppression
+        val frameDb = DoubleArray(bins)
+        val gain = DoubleArray(bins)
+        val smoothGain = DoubleArray(bins)
+        val prevGain = Array(ch) { DoubleArray(bins) { 1.0 } }
+        val inRing = Array(ch) { DoubleArray(STFT_SIZE) }
+        val olaOut = Array(ch) { DoubleArray(STFT_SIZE) }
+        val inBuffer = Array(ch) { DoubleArray(STFT_HOP) }
+        var hopFill = 0
+        var framesProcessed = 0
+        var activeGainSum = 0.0
+        var activeGainCount = 0L
+        val minTotalGain = FftProcessor.dbToLinear(-18.0)
+        val dynThresh = thresh + 3.5
+        val dynMaxCut = 3.0 + alpha * 7.5
+        val outChunk = DoubleArray(STFT_HOP * ch)
+
+        WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+            WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, offset ->
+                if (isCancelled()) throw InterruptedException("Spectral Prominence cancelled")
+                for (f in 0 until frames) {
+                    for (c in 0 until ch) inBuffer[c][hopFill] = buf[f * ch + c]
+                    hopFill++
+                    if (hopFill == STFT_HOP) {
+                        for (c in 0 until ch) {
+                            System.arraycopy(inRing[c], STFT_HOP, inRing[c], 0, STFT_HOP)
+                            System.arraycopy(inBuffer[c], 0, inRing[c], STFT_HOP, STFT_HOP)
+                            for (i in 0 until STFT_SIZE) {
+                                real[i] = inRing[c][i] * window[i]
+                                imag[i] = 0.0
+                            }
+                            FftProcessor.fft(real, imag)
+
+                            for (k in 0 until bins) {
+                                val mag = hypot(real[k], imag[k])
+                                frameDb[k] = FftProcessor.linearToDb(mag * (2.0 / STFT_SIZE))
+                            }
+
+                            for (k in 0 until bins) {
+                                val sG = staticGain[k]
+                                var dG = 1.0
+                                if (k in minAudibleBin..maxAudibleBin && frameDb[k] > -60.0 && frameDb[k] > meanActiveEnergyDb + thresh) {
+                                    var lSum = 0.0
+                                    var lCnt = 0
+                                    val lo = maxOf(minAudibleBin, k - 12)
+                                    val hi = minOf(maxAudibleBin, k + 12)
+                                    for (n in lo..hi) {
+                                        if (abs(n - k) >= 3) {
+                                            lSum += frameDb[n]
+                                            lCnt++
+                                        }
+                                    }
+                                    val rawLocalAvg = if (lCnt > 0) lSum / lCnt.toDouble() else frameDb[k]
+                                    val dynRef = if (rawLocalAvg > -58.0) {
+                                        max(rawLocalAvg, meanActiveDb - 4.0)
+                                    } else {
+                                        meanActiveEnergyDb + 2.0
+                                    }
+                                    val dynEx = (frameDb[k] - dynRef) - dynThresh
+                                    if (dynEx > 0.0) {
+                                        val dynCut = (dynEx * (0.25 + 0.40 * alpha)).coerceIn(0.0, dynMaxCut)
+                                        dG = FftProcessor.dbToLinear(-dynCut)
+                                    }
+                                }
+                                gain[k] = (sG * dG).coerceIn(minTotalGain, 1.0)
+                            }
+
+                            for (k in 0 until bins) {
+                                val gL = gain[(k - 1).coerceAtLeast(0)]
+                                val gC = gain[k]
+                                val gR = gain[(k + 1).coerceAtMost(bins - 1)]
+                                val freqSmoothed = 0.2 * gL + 0.6 * gC + 0.2 * gR
+                                val tSmoothed = 0.55 * prevGain[c][k] + 0.45 * freqSmoothed
+                                prevGain[c][k] = tSmoothed
+                                smoothGain[k] = tSmoothed
+                                if (k in minAudibleBin..maxAudibleBin && tSmoothed < 0.985) {
+                                    activeGainSum += tSmoothed
+                                    activeGainCount++
+                                }
+                            }
+
+                            for (k in 0 until bins) {
+                                val g = smoothGain[k]
+                                real[k] *= g
+                                imag[k] *= g
+                                if (k in 1 until half) {
+                                    val mirror = STFT_SIZE - k
+                                    real[mirror] *= g
+                                    imag[mirror] *= g
+                                }
+                            }
+                            FftProcessor.ifft(real, imag)
+
+                            for (i in 0 until STFT_HOP) {
+                                outChunk[i * ch + c] = (olaOut[c][i] + real[i]).coerceIn(-1.0, 1.0)
+                            }
+                            System.arraycopy(olaOut[c], STFT_HOP, olaOut[c], 0, STFT_HOP)
+                            for (i in 0 until STFT_HOP) {
+                                olaOut[c][i] = real[STFT_HOP + i]
+                            }
+                        }
+                        if (framesProcessed > 0) {
+                            writer.writeInterleaved(outChunk, STFT_HOP)
+                        }
+                        framesProcessed++
+                        hopFill = 0
+                    }
+                }
+                val p = 0.25f + (((offset + frames).toFloat() / totalFrames.toFloat()) * 0.75f)
+                onProgress(p.coerceIn(0.25f, 1f))
+                true
+            }
+            if (hopFill > 0) {
+                for (c in 0 until ch) {
+                    for (i in 0 until hopFill) {
+                        outChunk[i * ch + c] = (olaOut[c][i] + inBuffer[c][i] * 0.5).coerceIn(-1.0, 1.0)
+                    }
+                }
+                writer.writeInterleaved(outChunk, hopFill)
+            } else if (framesProcessed > 0) {
+                for (c in 0 until ch) {
+                    for (i in 0 until STFT_HOP) {
+                        outChunk[i * ch + c] = olaOut[c][i].coerceIn(-1.0, 1.0)
+                    }
+                }
+                writer.writeInterleaved(outChunk, STFT_HOP)
+            }
+        }
+
+        val meanGain = if (activeGainCount > 0) (activeGainSum / activeGainCount).coerceIn(minTotalGain, 1.0) else 1.0
+        val avgAttenDb = (-20.0 * log10(meanGain)).coerceIn(0.0, 24.0)
+        return SpectralProminenceStats(
+            peakFrequencyHz = peakFreqHz,
+            maxExcessDb = maxExcessDb,
+            avgAttenuationDb = avgAttenDb,
+            framesProcessed = framesProcessed
+        )
+    }
+
+    // -------------------------------------------------------------------------
     // C. TRANSIENT-SAFE DE-CLICK & DE-CRACKLE (Cross-chunk buffer!)
     // -------------------------------------------------------------------------
 
@@ -627,7 +938,8 @@ object AudioRestorationEngine {
         clickSensitivity: Double = 0.65,
         crackleSensitivity: Double = 0.35,
         protectTransients: Boolean = true,
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
     ): DeClickStats {
         require(inputWav.canonicalPath != outputWav.canonicalPath) { "Refusing in-place overwrite" }
         val header = WavCodec.readHeader(inputWav)
@@ -707,6 +1019,7 @@ object AudioRestorationEngine {
                 } else {
                     carryCount = 0
                 }
+                onProgress(((offset + frames).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
                 true
             }
         }
@@ -1071,13 +1384,14 @@ object AudioRestorationEngine {
                 )
             )
         }
-        // Metallic narrow ringing check from 10-band octave spectrum
+        // Spectral prominence / metallic resonance check from 10-band octave spectrum
         if (analysis.spectrumBandsDb.size == 10) {
             val active = analysis.spectrumBandsDb.filter { it > -65.0 }
             if (active.size >= 4) {
                 val avg = active.average()
                 val peakIdx = analysis.spectrumBandsDb.indices.maxByOrNull { analysis.spectrumBandsDb[it] } ?: -1
-                if (peakIdx in 4..8 && analysis.spectrumBandsDb[peakIdx] - avg > 14.0) {
+                val excess = if (peakIdx in 0..9) analysis.spectrumBandsDb[peakIdx] - avg else 0.0
+                if (peakIdx in 1..8 && excess > 11.5) {
                     val centerHz = FftProcessor.OCTAVE_CENTERS_HZ[peakIdx].toInt()
                     findings.add(
                         ArtifactFinding(
@@ -1087,11 +1401,11 @@ object AudioRestorationEngine {
                             endMs = analysis.durationMs,
                             freqLowHz = (centerHz * 0.7).toInt(),
                             freqHighHz = (centerHz * 1.4).toInt(),
-                            severity = "LOW",
-                            confidencePercent = 66,
-                            artisticRiskNote = "Strong pure-tone synths or whistles can trigger this warning — review before notching.",
-                            proposedAction = "Consider gentle Resonance Notch around $centerHz Hz",
-                            canAutoRepair = false
+                            severity = if (excess > 14.0) "HIGH" else "MEDIUM",
+                            confidencePercent = if (excess > 14.0) 84 else 74,
+                            artisticRiskNote = "Strong pure-tone synths or solo instruments can raise one octave band — preview A/B if intentional.",
+                            proposedAction = "Run Anti-Prominence Spectrale (STFT) around $centerHz Hz (+${"%.1f".format(excess)} dB)",
+                            canAutoRepair = true
                         )
                     )
                 }
