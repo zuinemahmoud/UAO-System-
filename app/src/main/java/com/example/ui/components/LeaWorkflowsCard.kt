@@ -237,16 +237,18 @@ fun LeaWorkflowPlanCard(
             ) {
                 OutlinedButton(
                     onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("lea_toggle_calc_${plan.id}")
                 ) {
                     Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (expanded) "Masquer" else "Calculs")
+                    Text(if (expanded) "Masquer" else "Calculs", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onApplyWorkflow(plan) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)

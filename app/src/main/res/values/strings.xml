@@ -2,6 +2,7 @@
     <string name="app_name">UAO System</string>
     <string name="nav_dashboard">Home</string>
     <string name="nav_library">Library</string>
+    <string name="nav_output">Output</string>
     <string name="nav_modules">Modules</string>
     <string name="nav_tools">Tools</string>
     <string name="nav_workflow">Workflow</string>

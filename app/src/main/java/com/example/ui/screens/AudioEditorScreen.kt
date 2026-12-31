@@ -23,8 +23,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ai.AiUiState
+import com.example.core.audio.HighResWaveformData
+import com.example.core.audio.HighResWaveformExtractor
 import com.example.core.audio.MediaDecoder
 import com.example.core.audio.WavCodec
+import com.example.core.audio.WaveformRegion
 import com.example.core.autopilot.ContextualAutoEngine
 import com.example.core.autopilot.ContextualAutoSuggestion
 import com.example.core.dsp.AudioEditorEngine
@@ -40,9 +43,11 @@ import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.HighResWaveformView
 import com.example.ui.components.ModuleInterconnectStrip
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.UaoAiAssistantCard
+import com.example.ui.components.WaveformToolMode
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.NominalGreen
 import com.example.ui.theme.PeakAmber
@@ -50,18 +55,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material3.AlertDialog
+import com.example.core.dsp.LabeledWaveformMarker
+import com.example.core.playback.PlaybackState
+import com.example.ui.components.SafExportDialog
+import com.example.ui.components.SafExportMode
+import com.example.ui.components.WaveformCompareMode
 
 @Composable
 fun AudioEditorScreen(
     track: AudioTrackItem?,
     allTracks: List<AudioTrackItem> = emptyList(),
     analysis: AnalysisResult? = null,
+    playback: PlaybackState = PlaybackState(),
     aiState: AiUiState = AiUiState.Idle,
     storage: UaoStorageManager,
     onBack: () -> Unit,
     onChangeTrack: () -> Unit,
     onPlayOutput: (String, String) -> Unit,
     onIndexOutputFile: (File, Long?) -> Unit,
+    onSeekPlayback: (Int) -> Unit = {},
+    onTogglePause: () -> Unit = {},
+    onPlayRegion: (String, String, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetRegionLoop: (Int?, Int?, Boolean) -> Unit = { _, _, _ -> },
     onAskAi: (String) -> Unit = {},
     onClearAi: () -> Unit = {},
     onMessage: (String) -> Unit,
@@ -69,14 +87,22 @@ fun AudioEditorScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var peaks by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
+    var waveformData by remember(track?.id) { mutableStateOf<HighResWaveformData?>(null) }
+    var comparisonWaveform by remember(track?.id) { mutableStateOf<HighResWaveformData?>(null) }
+    var compareMode by remember(track?.id) { mutableStateOf(WaveformCompareMode.A_ONLY) }
+    var waveformLoading by remember(track?.id) { mutableStateOf(false) }
     var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
     var startFrac by remember(track?.id) { mutableFloatStateOf(0f) }
     var endFrac by remember(track?.id) { mutableFloatStateOf(1f) }
     var gainDb by remember(track?.id) { mutableFloatStateOf(0f) }
     var fadeMs by remember(track?.id) { mutableIntStateOf(500) }
-    var zoom by remember { mutableIntStateOf(1) }
-    var markers by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
+    var regionLoopEnabled by remember(track?.id) { mutableStateOf(false) }
+    var showFineAdjust by remember { mutableStateOf(false) }
+    var labeledMarkers by remember(track?.id) { mutableStateOf<List<LabeledWaveformMarker>>(emptyList()) }
+    var focusMarkerFraction by remember { mutableStateOf<Float?>(null) }
+    var showAddMarkerDialog by remember { mutableStateOf(false) }
+    var editingMarker by remember { mutableStateOf<LabeledWaveformMarker?>(null) }
+    var pendingSafTrimFile by remember { mutableStateOf<File?>(null) }
     var undoStack by remember(track?.id) { mutableStateOf<List<EditorStepRecord>>(emptyList()) }
     var redoStack by remember(track?.id) { mutableStateOf<List<EditorStepRecord>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -93,26 +119,87 @@ fun AudioEditorScreen(
     var soloB by remember { mutableStateOf(false) }
 
     LaunchedEffect(track?.filePath) {
-        val t = track ?: return@LaunchedEffect
-        peaks = withContext(Dispatchers.IO) {
-            val src = File(t.filePath)
-            if (WavCodec.isWavFile(src)) {
-                AudioEditorEngine.extractWaveformPeaks(src, 140)
-            } else {
-                val tmp = storage.createTempFile("ed_wf", "wav")
-                try {
-                    MediaDecoder.decodeToTempWav(src, tmp) { false }
-                    AudioEditorEngine.extractWaveformPeaks(tmp, 140)
-                } catch (_: Exception) {
-                    emptyList()
-                } finally {
-                    tmp.delete()
+        val t = track ?: run {
+            waveformData = null
+            waveformLoading = false
+            return@LaunchedEffect
+        }
+        waveformLoading = true
+        waveformData = try {
+            withContext(Dispatchers.IO) {
+                val src = File(t.filePath)
+                if (!src.exists()) {
+                    null
+                } else if (WavCodec.isWavFile(src)) {
+                    HighResWaveformExtractor.extractFromWav(src, bins = 1024)
+                } else {
+                    val tmp = storage.createTempFile("ed_wf", "wav")
+                    try {
+                        MediaDecoder.decodeToTempWav(src, tmp) { false }
+                        HighResWaveformExtractor.extractFromWav(tmp, bins = 1024)
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        tmp.delete()
+                    }
                 }
             }
+        } finally {
+            waveformLoading = false
         }
     }
 
-    fun executeOp(op: EditorOpType) {
+    LaunchedEffect(lastOutputPath) {
+        val outPath = lastOutputPath ?: run {
+            comparisonWaveform = null
+            compareMode = WaveformCompareMode.A_ONLY
+            return@LaunchedEffect
+        }
+        val outData = withContext(Dispatchers.IO) {
+            val f = File(outPath)
+            if (f.exists() && WavCodec.isWavFile(f)) {
+                HighResWaveformExtractor.extractFromWav(f, bins = 1024)
+            } else {
+                null
+            }
+        }
+        comparisonWaveform = outData
+        if (outData != null && compareMode == WaveformCompareMode.A_ONLY) {
+            compareMode = WaveformCompareMode.OVERLAY
+        }
+    }
+
+    val totalMsForPlayback = remember(waveformData?.durationMs, track?.durationMs, playback.durationMs) {
+        waveformData?.durationMs?.takeIf { it > 0L }
+            ?: track?.durationMs?.takeIf { it > 0L }
+            ?: playback.durationMs.toLong().coerceAtLeast(0L)
+    }
+
+    val activePlayheadFraction = remember(playback.activePath, playback.positionMs, playback.durationMs, track?.filePath, lastOutputPath) {
+        val matchesCurrent = track != null && (playback.activePath == track.filePath || (lastOutputPath != null && playback.activePath == lastOutputPath))
+        if (matchesCurrent && playback.durationMs > 0) {
+            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+    }
+
+    val isPlayingCurrent = track != null &&
+        playback.isPlaying &&
+        (playback.activePath == track.filePath || (lastOutputPath != null && playback.activePath == lastOutputPath))
+
+    // Live-sync loop boundaries while the user adjusts region handles
+    LaunchedEffect(startFrac, endFrac, regionLoopEnabled, totalMsForPlayback) {
+        if (totalMsForPlayback > 0L && regionLoopEnabled) {
+            onSetRegionLoop(
+                (startFrac * totalMsForPlayback).toInt(),
+                (endFrac * totalMsForPlayback).toInt(),
+                true
+            )
+        }
+    }
+
+    fun executeOp(op: EditorOpType, exportToSafAfter: Boolean = false) {
         val t = track ?: return
         if (busy) return
         busy = true
@@ -120,7 +207,7 @@ fun AudioEditorScreen(
             try {
                 val result = withContext(Dispatchers.IO) {
                     val src = File(t.filePath)
-                    if (!src.exists()) throw IllegalStateException("Source file missing on disk")
+                    if (!src.exists()) throw IllegalStateException("Fichier source introuvable sur le disque")
                     val hashBefore = PathSecurity.sha256(src)
                     val base = PathSecurity.sanitizeBaseName(t.displayName)
                     val suffix = op.name.lowercase()
@@ -133,7 +220,7 @@ fun AudioEditorScreen(
                         AudioEditorEngine.applyOperation(tempIn, tempOut, op, startFrac, endFrac, gainDb, fadeMs)
                         PathSecurity.atomicCommit(tempOut, target, storage.dataRoot)
                         val qa = AudioQualityVerifier.verifyWavOutput(src, hashBefore, target)
-                        if (!qa.sourceIntegrityOk) throw SecurityException("Source SHA-256 changed!")
+                        if (!qa.sourceIntegrityOk) throw SecurityException("Intégrité SHA-256 source altérée !")
                         target to qa.passed
                     } finally {
                         if (tempIn != src && tempIn.exists()) tempIn.delete()
@@ -147,10 +234,13 @@ fun AudioEditorScreen(
                 lastOutputPath = file.absolutePath
                 lastOutputName = file.name
                 onIndexOutputFile(file, t.id)
-                onMessage("${op.label} saved → ${file.name} (QA=${if (qaOk) "OK" else "WARN"})")
+                onMessage("${op.label} enregistré → ${file.name} (QA=${if (qaOk) "OK" else "WARN"})")
+                if (exportToSafAfter) {
+                    pendingSafTrimFile = file
+                }
             } catch (e: Exception) {
                 UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Op ${op.name} failed: ${e.message}", e)
-                onMessage("Editor error: ${e.message ?: "Failed"}")
+                onMessage("Erreur éditeur : ${e.message ?: "Échec"}")
             } finally {
                 busy = false
             }
@@ -159,8 +249,8 @@ fun AudioEditorScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
-            title = "13 · Audio Editor",
-            subtitle = "NON-DESTRUCTIVE WAVEFORM · TRIM, SPLIT, FADE, REVERSE & UNDO",
+            title = "13 · Éditeur Audio",
+            subtitle = "FORME D'ONDE NON DESTRUCTIVE · DÉCOUPE, BOUCLE, FONDU, A/B & MARQUEURS",
             onBack = onBack
         )
         LazyColumn(
@@ -170,115 +260,265 @@ fun AudioEditorScreen(
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
 
-            // Waveform & Selection Region Card
+            // Visionneuse haute résolution + transport boucle + superposition A/B
             item {
-                val primary = MaterialTheme.colorScheme.primary
-                val bg = MaterialTheme.colorScheme.surfaceVariant
-                val selColor = NominalGreen.copy(alpha = 0.22f)
-                Surface(
-                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("WAVEFORM TIMELINE (${zoom}×)", style = MaterialTheme.typography.labelSmall, color = primary)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(1, 2, 4).forEach { z ->
-                                    FilterChip(
-                                        selected = zoom == z,
-                                        onClick = { zoom = z },
-                                        label = { Text("${z}×") },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HighResWaveformView(
+                        waveform = waveformData,
+                        comparisonWaveform = comparisonWaveform,
+                        compareMode = compareMode,
+                        onCompareModeChange = { compareMode = it },
+                        region = WaveformRegion(startFrac, endFrac),
+                        onRegionChange = { next ->
+                            startFrac = next.startFrac.coerceIn(0f, 0.99f)
+                            endFrac = next.endFrac.coerceIn((startFrac + 0.005f).coerceAtMost(1f), 1f)
+                        },
+                        playheadFraction = activePlayheadFraction,
+                        onSeek = { frac ->
+                            if (totalMsForPlayback > 0L) {
+                                val targetMs = (frac * totalMsForPlayback).toInt()
+                                if (track != null && playback.activePath != track.filePath && playback.activePath != lastOutputPath) {
+                                    onPlayRegion(track.filePath, track.displayName, targetMs, (endFrac * totalMsForPlayback).toInt(), regionLoopEnabled)
+                                } else {
+                                    onSeekPlayback(targetMs)
                                 }
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(110.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(bg)
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val w = size.width
-                                val h = size.height
-                                val mid = h / 2f
-                                val sX = w * startFrac
-                                val eX = w * endFrac
-                                drawRect(selColor, topLeft = Offset(sX, 0f), size = Size((eX - sX).coerceAtLeast(2f), h))
-                                if (peaks.isNotEmpty()) {
-                                    val visibleCount = (peaks.size / zoom).coerceAtLeast(8)
-                                    val startIdx = ((peaks.size - visibleCount) * startFrac).toInt().coerceIn(0, peaks.size - visibleCount)
-                                    val barW = w / visibleCount
-                                    for (i in 0 until visibleCount) {
-                                        val amp = peaks[startIdx + i] * mid * 0.92f
-                                        val x = i * barW + barW / 2f
-                                        drawLine(primary, Offset(x, mid - amp), Offset(x, mid + amp), strokeWidth = (barW * 0.65f).coerceAtLeast(1.5f))
+                        },
+                        isPlayingSelection = isPlayingCurrent,
+                        isRegionLooping = regionLoopEnabled,
+                        onPlaySelection = track?.let { tr ->
+                            {
+                                if (isPlayingCurrent) {
+                                    onTogglePause()
+                                } else {
+                                    val sMs = (startFrac * totalMsForPlayback).toInt()
+                                    val eMs = (endFrac * totalMsForPlayback).toInt()
+                                    val outPath = lastOutputPath
+                                    val activePath = if (compareMode == WaveformCompareMode.B_ONLY && outPath != null) {
+                                        outPath
+                                    } else {
+                                        tr.filePath
                                     }
-                                }
-                                markers.forEach { m ->
-                                    drawLine(PeakAmber, Offset(w * m, 0f), Offset(w * m, h), strokeWidth = 2f)
+                                    val activeLabel = if (activePath == lastOutputPath) (lastOutputName ?: tr.displayName) else tr.displayName
+                                    onPlayRegion(activePath, activeLabel, sMs, eMs, regionLoopEnabled)
                                 }
                             }
-                        }
-                        val totalMs = track?.durationMs ?: 0L
-                        val selStartMs = (startFrac * totalMs).toLong()
-                        val selEndMs = (endFrac * totalMs).toLong()
-                        Text(
-                            if (totalMs > 0L) {
-                                "Sélection : ${formatDuration(selStartMs)} → ${formatDuration(selEndMs)} (${(startFrac * 100).toInt()}%–${(endFrac * 100).toInt()}%) · Marqueurs : ${markers.size}"
-                            } else {
-                                "Start: ${(startFrac * 100).toInt()}%  ·  End: ${(endFrac * 100).toInt()}%  ·  Markers: ${markers.size}"
-                            },
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        RangeSlider(
-                            value = startFrac..endFrac,
-                            onValueChange = { r ->
-                                startFrac = r.start.coerceIn(0f, 0.98f)
-                                endFrac = r.endInclusive.coerceIn(startFrac + 0.02f, 1f)
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("editor_region_slider")
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val quickRanges = listOf(
-                                Triple("Tout 0–100%", 0f, 1f),
-                                Triple("Intro 0–15%", 0f, 0.15f),
-                                Triple("Corps 10–90%", 0.10f, 0.90f),
-                                Triple("Outro 85–100%", 0.85f, 1f)
-                            )
-                            items(quickRanges) { (lbl, s, e) ->
-                                FilterChip(
-                                    selected = kotlin.math.abs(startFrac - s) < 0.01f && kotlin.math.abs(endFrac - e) < 0.01f,
-                                    onClick = { startFrac = s; endFrac = e },
-                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                        },
+                        onToggleRegionLoop = {
+                            val next = !regionLoopEnabled
+                            regionLoopEnabled = next
+                            if (totalMsForPlayback > 0L) {
+                                onSetRegionLoop(
+                                    (startFrac * totalMsForPlayback).toInt(),
+                                    (endFrac * totalMsForPlayback).toInt(),
+                                    next
                                 )
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = { markers = (markers + startFrac).distinct().sorted() },
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        },
+                        labeledMarkers = labeledMarkers,
+                        focusMarkerFraction = focusMarkerFraction,
+                        loading = waveformLoading,
+                        canvasHeight = 164.dp,
+                        initialToolMode = WaveformToolMode.SELECT,
+                        emptyMessage = "Sélectionnez une piste audio pour inspecter la forme d'onde haute résolution."
+                    )
+
+                    // Barre d'actions directe : Couper & Exporter + Marqueur + Projet + Ajustement fin
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Action principale en un geste : Couper & Exporter vers un dossier
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Marker", maxLines = 1)
+                                Button(
+                                    onClick = { executeOp(EditorOpType.TRIM, exportToSafAfter = true) },
+                                    enabled = track != null && !busy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("editor_trim_and_export_button")
+                                ) {
+                                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Couper & Exporter…", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { showFineAdjust = !showFineAdjust },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("editor_fine_adjust_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showFineAdjust) Icons.Default.ExpandLess else Icons.Default.Tune,
+                                        contentDescription = "Ajustement fin de la sélection",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Fin", maxLines = 1)
+                                }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    val snap = EditorProjectSnapshot(track?.displayName ?: "untitled", startFrac, endFrac, markers, undoStack)
-                                    val json = AudioEditorEngine.exportProjectJson(snap)
-                                    val f = storage.writeJsonReportFile("editor_project", json)
-                                    onMessage("Project saved: ${f.name}")
-                                },
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Save Project", maxLines = 1)
+
+                            // Panneau d'ajustement fin repliable (évite le double contrôle slider en permanence)
+                            AnimatedVisibility(visible = showFineAdjust) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val selStartMs = (startFrac * totalMsForPlayback).toLong()
+                                    val selEndMs = (endFrac * totalMsForPlayback).toLong()
+                                    Text(
+                                        if (totalMsForPlayback > 0L) {
+                                            "Sélection précise : ${formatDuration(selStartMs)} → ${formatDuration(selEndMs)} (${(startFrac * 100).toInt()} %–${(endFrac * 100).toInt()} %)"
+                                        } else {
+                                            "Début : ${(startFrac * 100).toInt()} % · Fin : ${(endFrac * 100).toInt()} %"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    RangeSlider(
+                                        value = startFrac..endFrac,
+                                        onValueChange = { r ->
+                                            startFrac = r.start.coerceIn(0f, 0.99f)
+                                            endFrac = r.endInclusive.coerceIn((startFrac + 0.005f).coerceAtMost(1f), 1f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("editor_region_slider")
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val quickRanges = listOf(
+                                            Triple("Tout 0–100 %", 0f, 1f),
+                                            Triple("Intro 0–15 %", 0f, 0.15f),
+                                            Triple("Corps 10–90 %", 0.10f, 0.90f),
+                                            Triple("Outro 85–100 %", 0.85f, 1f)
+                                        )
+                                        items(quickRanges) { (lbl, s, e) ->
+                                            FilterChip(
+                                                selected = kotlin.math.abs(startFrac - s) < 0.01f && kotlin.math.abs(endFrac - e) < 0.01f,
+                                                onClick = { startFrac = s; endFrac = e },
+                                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Marqueurs nommés interactifs
+                            if (labeledMarkers.isNotEmpty()) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(labeledMarkers, key = { "${it.fraction}_${it.createdAtMs}" }) { marker ->
+                                        val markerTime = if (totalMsForPlayback > 0L) {
+                                            formatDuration((marker.fraction * totalMsForPlayback).toLong())
+                                        } else {
+                                            "${(marker.fraction * 100).toInt()} %"
+                                        }
+                                        InputChip(
+                                            selected = false,
+                                            onClick = {
+                                                focusMarkerFraction = marker.fraction
+                                                startFrac = marker.fraction.coerceIn(0f, 0.98f)
+                                                if (totalMsForPlayback > 0L) {
+                                                    onSeekPlayback((marker.fraction * totalMsForPlayback).toInt())
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    "${marker.label} · $markerTime",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Bookmark,
+                                                    contentDescription = null,
+                                                    tint = PeakAmber,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                IconButton(
+                                                    onClick = { editingMarker = marker },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Edit,
+                                                        contentDescription = "Modifier le marqueur ${marker.label}",
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Boutons Marqueur / Sauvegarder / Charger
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { showAddMarkerDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_add_marker_button")
+                                ) {
+                                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Marqueur", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val snap = EditorProjectSnapshot(
+                                            trackName = track?.displayName ?: "sans_titre",
+                                            startFraction = startFrac,
+                                            endFraction = endFrac,
+                                            markers = labeledMarkers.map { it.fraction },
+                                            history = undoStack,
+                                            labeledMarkers = labeledMarkers
+                                        )
+                                        val json = AudioEditorEngine.exportProjectJson(snap)
+                                        val f = storage.writeJsonReportFile("editor_project", json)
+                                        onMessage("Projet enregistré : ${f.name}")
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_save_project_button")
+                                ) {
+                                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sauvegarder", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val tName = track?.displayName ?: ""
+                                        val loaded = storage.reportsDir
+                                            .listFiles { f -> f.isFile && f.name.startsWith("editor_project") && f.name.endsWith(".json") }
+                                            ?.sortedByDescending { it.lastModified() }
+                                            ?.firstNotNullOfOrNull { f ->
+                                                val snap = runCatching { AudioEditorEngine.importProjectJson(f.readText()) }.getOrNull()
+                                                if (snap != null && (tName.isBlank() || snap.trackName == tName)) snap else null
+                                            }
+                                        if (loaded != null) {
+                                            startFrac = loaded.startFraction
+                                            endFrac = loaded.endFraction
+                                            labeledMarkers = loaded.labeledMarkers
+                                            undoStack = loaded.history
+                                            onMessage("Projet rechargé (${loaded.labeledMarkers.size} marqueur(s))")
+                                        } else {
+                                            onMessage("Aucun projet enregistré trouvé pour cette piste.")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("editor_load_project_button")
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = "Charger le dernier projet", modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -287,7 +527,7 @@ fun AudioEditorScreen(
 
             item {
                 ContextualAutoModuleCard(
-                    moduleTitle = "Audio Editor",
+                    moduleTitle = "Éditeur Audio",
                     suggestion = autoSuggestion,
                     onRunAuto = {
                         val s = ContextualAutoEngine.suggestForAudioEditor(track, analysis)
@@ -326,10 +566,10 @@ fun AudioEditorScreen(
                     color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("NON-DESTRUCTIVE OPERATIONS (NEW WAV COPY)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Text("Region Gain: ${if (gainDb >= 0) "+" else ""}${"%.1f".format(gainDb)} dB", style = MaterialTheme.typography.bodySmall)
+                        Text("OPÉRATIONS NON DESTRUCTIVES (NOUVELLE COPIE WAV)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text("Gain de sélection : ${if (gainDb >= 0) "+" else ""}${"%.1f".format(gainDb)} dB", style = MaterialTheme.typography.bodySmall)
                         Slider(value = gainDb, onValueChange = { gainDb = it }, valueRange = -18f..12f)
-                        Text("Fade In/Out: $fadeMs ms", style = MaterialTheme.typography.bodySmall)
+                        Text("Fondu entrée / sortie : $fadeMs ms", style = MaterialTheme.typography.bodySmall)
                         Slider(value = fadeMs.toFloat(), onValueChange = { fadeMs = it.toInt() }, valueRange = 50f..4000f)
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,12 +601,12 @@ fun AudioEditorScreen(
                                 endFrac = last.endFraction
                                 gainDb = last.paramDb
                                 fadeMs = last.fadeMs
-                                onMessage("Undid selection & parameters for ${last.op.label}")
+                                onMessage("Action annulée : ${last.op.label}")
                             }
                         },
                         enabled = undoStack.isNotEmpty(),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text("Undo (${undoStack.size})") }
+                    ) { Text("Annuler (${undoStack.size})") }
                     OutlinedButton(
                         onClick = {
                             if (redoStack.isNotEmpty()) {
@@ -377,12 +617,12 @@ fun AudioEditorScreen(
                                 endFrac = next.endFraction
                                 gainDb = next.paramDb
                                 fadeMs = next.fadeMs
-                                onMessage("Restored ${next.op.label}")
+                                onMessage("Action rétablie : ${next.op.label}")
                             }
                         },
                         enabled = redoStack.isNotEmpty(),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text("Redo (${redoStack.size})") }
+                    ) { Text("Rétablir (${redoStack.size})") }
                 }
             }
 
@@ -398,14 +638,14 @@ fun AudioEditorScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.multitrack_mixdown_title), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         if (track == null || trackB == null) {
-                            Text("Import or generate at least 2 tracks in Library to enable real stereo mixdown & crossfade join.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Importez ou générez au moins 2 pistes dans la Bibliothèque pour activer le mixage stéréo et le fondu croisé.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            Text("Layer A: ${track.displayName}", style = MaterialTheme.typography.bodySmall)
+                            Text("Couche A : ${track.displayName}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = muteA, onClick = { muteA = !muteA }, label = { Text("Mute A") }, modifier = Modifier.heightIn(min = 48.dp))
+                                FilterChip(selected = muteA, onClick = { muteA = !muteA }, label = { Text("Muet A") }, modifier = Modifier.heightIn(min = 48.dp))
                                 FilterChip(selected = soloA, onClick = { soloA = !soloA }, label = { Text("Solo A") }, modifier = Modifier.heightIn(min = 48.dp))
                             }
-                            Text("Gain A: ${"%.1f".format(mixGainA)} dB · Pan A: ${"%.2f".format(mixPanA)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Gain A : ${"%.1f".format(mixGainA)} dB · Pan A : ${"%.2f".format(mixPanA)}", style = MaterialTheme.typography.labelSmall)
                             Slider(value = mixGainA, onValueChange = { mixGainA = it }, valueRange = -18f..6f)
                             Slider(value = mixPanA, onValueChange = { mixPanA = it }, valueRange = -1f..1f)
 
@@ -419,12 +659,12 @@ fun AudioEditorScreen(
                                     )
                                 }
                             }
-                            Text("Layer B: ${trackB.displayName}", style = MaterialTheme.typography.bodySmall)
+                            Text("Couche B : ${trackB.displayName}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = muteB, onClick = { muteB = !muteB }, label = { Text("Mute B") }, modifier = Modifier.heightIn(min = 48.dp))
+                                FilterChip(selected = muteB, onClick = { muteB = !muteB }, label = { Text("Muet B") }, modifier = Modifier.heightIn(min = 48.dp))
                                 FilterChip(selected = soloB, onClick = { soloB = !soloB }, label = { Text("Solo B") }, modifier = Modifier.heightIn(min = 48.dp))
                             }
-                            Text("Gain B: ${"%.1f".format(mixGainB)} dB · Pan B: ${"%.2f".format(mixPanB)}", style = MaterialTheme.typography.labelSmall)
+                            Text("Gain B : ${"%.1f".format(mixGainB)} dB · Pan B : ${"%.2f".format(mixPanB)}", style = MaterialTheme.typography.labelSmall)
                             Slider(value = mixGainB, onValueChange = { mixGainB = it }, valueRange = -18f..6f)
                             Slider(value = mixPanB, onValueChange = { mixPanB = it }, valueRange = -1f..1f)
 
@@ -455,7 +695,7 @@ fun AudioEditorScreen(
                                                         )
                                                         PathSecurity.atomicCommit(tmp, target, storage.dataRoot)
                                                         val qa = AudioQualityVerifier.verifyWavOutput(srcA, hashA, target)
-                                                        if (!qa.sourceIntegrityOk) throw SecurityException("Source SHA-256 changed!")
+                                                        if (!qa.sourceIntegrityOk) throw SecurityException("Intégrité SHA-256 source altérée !")
                                                         target
                                                     } finally {
                                                         if (inA != srcA && inA.exists()) inA.delete()
@@ -466,10 +706,10 @@ fun AudioEditorScreen(
                                                 lastOutputPath = out.absolutePath
                                                 lastOutputName = out.name
                                                 onIndexOutputFile(out, track.id)
-                                                onMessage("Mixdown saved → ${out.name}")
+                                                onMessage("Mixage enregistré → ${out.name}")
                                             } catch (e: Exception) {
                                                 UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Mixdown failed: ${e.message}", e)
-                                                onMessage("Mixdown error: ${e.message ?: "Failed"}")
+                                                onMessage("Erreur mixage : ${e.message ?: "Échec"}")
                                             } finally {
                                                 busy = false
                                             }
@@ -477,7 +717,7 @@ fun AudioEditorScreen(
                                     },
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_mixdown_button")
-                                ) { Text("Mix A + B", maxLines = 1) }
+                                ) { Text("Mixer A + B", maxLines = 1) }
 
                                 OutlinedButton(
                                     onClick = {
@@ -505,10 +745,10 @@ fun AudioEditorScreen(
                                                 lastOutputPath = out.absolutePath
                                                 lastOutputName = out.name
                                                 onIndexOutputFile(out, track.id)
-                                                onMessage("Crossfade join saved → ${out.name}")
+                                                onMessage("Fondu croisé enregistré → ${out.name}")
                                             } catch (e: Exception) {
                                                 UaoErrorLogStore.log(context, "AUDIO_EDITOR", "Crossfade failed: ${e.message}", e)
-                                                onMessage("Crossfade error: ${e.message ?: "Failed"}")
+                                                onMessage("Erreur fondu croisé : ${e.message ?: "Échec"}")
                                             } finally {
                                                 busy = false
                                             }
@@ -516,7 +756,7 @@ fun AudioEditorScreen(
                                     },
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("editor_crossfade_button")
-                                ) { Text("Crossfade Join", maxLines = 1) }
+                                ) { Text("Fondu croisé", maxLines = 1) }
                             }
                         }
                     }
@@ -526,21 +766,22 @@ fun AudioEditorScreen(
             lastOutputPath?.let { outPath ->
                 item {
                     Button(
-                        onClick = { onPlayOutput(outPath, lastOutputName ?: "Edited Output") },
+                        onClick = { onPlayOutput(outPath, lastOutputName ?: "Résultat édité") },
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Preview Latest Output")
+                        Text("Écouter le dernier résultat")
                     }
                 }
             }
             item {
                 ModuleInterconnectStrip(
                     targets = listOf(
-                        ModuleType.CLEANING to "Cleaning",
+                        ModuleType.CLEANING to "Nettoyage",
                         ModuleType.MASTER to "Master V9",
-                        ModuleType.VOCAL_STUDIO to "Vocal Studio",
+                        ModuleType.VOCAL_STUDIO to "Studio Vocal",
                         ModuleType.SAMPLE_STUDIO to "Sample Studio",
                         ModuleType.MIDI_STUDIO to "MIDI Studio",
                         ModuleType.EXPORT to "Export"
@@ -549,5 +790,152 @@ fun AudioEditorScreen(
                 )
             }
         }
+    }
+
+    // Dialogue d'ajout d'un marqueur nommé
+    if (showAddMarkerDialog) {
+        val anchorFrac = activePlayheadFraction ?: startFrac
+        var labelText by remember { mutableStateOf("Marqueur ${labeledMarkers.size + 1}") }
+        val presets = listOf("Intro", "Couplet", "Refrain", "Drop", "Pont", "Coupe", "Outro")
+        AlertDialog(
+            onDismissRequest = { showAddMarkerDialog = false },
+            title = { Text("Nouveau marqueur") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (totalMsForPlayback > 0L) {
+                            "Position : ${formatDuration((anchorFrac * totalMsForPlayback).toLong())}"
+                        } else {
+                            "Position : ${(anchorFrac * 100).toInt()} %"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = labelText,
+                        onValueChange = { labelText = it },
+                        label = { Text("Nom du marqueur") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("marker_label_input")
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(presets) { p ->
+                            FilterChip(
+                                selected = labelText == p,
+                                onClick = { labelText = p },
+                                label = { Text(p, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = labelText.trim().ifBlank { "Marqueur ${labeledMarkers.size + 1}" }
+                        labeledMarkers = (labeledMarkers + LabeledWaveformMarker(anchorFrac, cleaned))
+                            .sortedBy { it.fraction }
+                        focusMarkerFraction = anchorFrac
+                        showAddMarkerDialog = false
+                        onMessage("Marqueur « $cleaned » ajouté.")
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("marker_confirm_button")
+                ) { Text("Ajouter") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAddMarkerDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Annuler") }
+            }
+        )
+    }
+
+    // Dialogue d'édition / suppression d'un marqueur existant
+    editingMarker?.let { target ->
+        var editLabel by remember(target) { mutableStateOf(target.label) }
+        AlertDialog(
+            onDismissRequest = { editingMarker = null },
+            title = { Text("Modifier le marqueur") },
+            text = {
+                OutlinedTextField(
+                    value = editLabel,
+                    onValueChange = { editLabel = it },
+                    label = { Text("Nom du marqueur") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updated = editLabel.trim().ifBlank { target.label }
+                        labeledMarkers = labeledMarkers.map {
+                            if (it.createdAtMs == target.createdAtMs && it.fraction == target.fraction) {
+                                it.copy(label = updated)
+                            } else it
+                        }
+                        editingMarker = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Enregistrer") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            labeledMarkers = labeledMarkers.filterNot {
+                                it.createdAtMs == target.createdAtMs && it.fraction == target.fraction
+                            }
+                            editingMarker = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+                    TextButton(
+                        onClick = { editingMarker = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Annuler") }
+                }
+            }
+        )
+    }
+
+    // Export direct SAF après découpe en 1 clic
+    pendingSafTrimFile?.let { trimmed ->
+        val tempItem = remember(trimmed.absolutePath) {
+            AudioTrackItem(
+                id = -1L,
+                displayName = trimmed.name,
+                filePath = trimmed.absolutePath,
+                format = "WAV",
+                codec = "PCM",
+                sampleRate = waveformData?.sampleRate ?: track?.sampleRate ?: 44100,
+                bitDepth = track?.bitDepth ?: 16,
+                channels = waveformData?.channels ?: track?.channels ?: 2,
+                durationMs = (waveformData?.durationMs ?: track?.durationMs ?: 0L).let {
+                    ((endFrac - startFrac).coerceIn(0.01f, 1f) * it).toLong()
+                },
+                sizeBytes = trimmed.length(),
+                sha256 = "",
+                folderCategory = "OUTPUT",
+                isProcessed = true,
+                parentTrackId = track?.id
+            )
+        }
+        SafExportDialog(
+            track = tempItem,
+            onDismiss = { pendingSafTrimFile = null },
+            onExportCompleted = { res ->
+                pendingSafTrimFile = null
+                onMessage(
+                    if (res.ok) {
+                        "Exporté vers ${res.folderName.ifBlank { "le dossier choisi" }} : ${res.fileName}"
+                    } else {
+                        "Erreur export : ${res.message.ifBlank { "Échec" }}"
+                    }
+                )
+            }
+        )
     }
 }

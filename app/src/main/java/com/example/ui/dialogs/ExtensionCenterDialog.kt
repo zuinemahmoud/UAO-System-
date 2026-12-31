@@ -118,7 +118,7 @@ fun ExtensionCenterDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.testTag("extension_center_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Fermer")
                     }
                 }
 

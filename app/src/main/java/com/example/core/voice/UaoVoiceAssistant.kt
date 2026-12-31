@@ -7,16 +7,31 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.core.ai.AiCapability
+import com.example.core.ai.AiProviderId
+import com.example.core.ai.PrivateLmAutoBridge
+import com.example.core.ai.UaoAiService
+import com.example.core.runtime.UaoErrorLogStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class VoiceLanguage(val tag: String, val label: String) {
     SYSTEM("", "Système"),
@@ -26,14 +41,85 @@ enum class VoiceLanguage(val tag: String, val label: String) {
     ES("es-ES", "Español");
 
     fun toLocale(): Locale = if (tag.isBlank()) Locale.getDefault() else Locale.forLanguageTag(tag)
+
+    companion object {
+        fun fromTagOrName(raw: String?): VoiceLanguage {
+            if (raw.isNullOrBlank()) return SYSTEM
+            return entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.tag.equals(raw, ignoreCase = true)
+            } ?: SYSTEM
+        }
+    }
 }
+
+data class TtsVoiceInfo(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val isNetworkRequired: Boolean = false
+)
 
 data class VoiceAssistantSettings(
     val language: VoiceLanguage = VoiceLanguage.SYSTEM,
     val ttsEnabled: Boolean = true,
     val pauseOrDuckAudio: Boolean = true,
-    val speechRate: Float = 1.0f
+    val speechRate: Float = 1.0f,
+    val pitch: Float = 1.0f,
+    val selectedVoiceName: String = "",
+    val preferOfflineStt: Boolean = true,
+    val showPartialResults: Boolean = true,
+    val autoRouteUnknownToPrivateLm: Boolean = true,
+    val autoSpeakPrivateLmReplies: Boolean = true
 )
+
+/**
+ * Lightweight local persistence for native Android TTS/STT options (SharedPreferences).
+ */
+object VoiceSettingsStore {
+    private const val PREFS_NAME = "uao_voice_settings"
+    private const val KEY_LANG = "language"
+    private const val KEY_TTS_ENABLED = "tts_enabled"
+    private const val KEY_DUCK = "pause_or_duck"
+    private const val KEY_RATE = "speech_rate"
+    private const val KEY_PITCH = "pitch"
+    private const val KEY_VOICE_NAME = "voice_name"
+    private const val KEY_OFFLINE_STT = "prefer_offline_stt"
+    private const val KEY_PARTIAL = "show_partial_results"
+    private const val KEY_ROUTE_LM = "auto_route_privatelms"
+    private const val KEY_SPEAK_LM = "auto_speak_privatelms"
+
+    fun load(context: Context): VoiceAssistantSettings {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return VoiceAssistantSettings(
+            language = VoiceLanguage.fromTagOrName(sp.getString(KEY_LANG, VoiceLanguage.SYSTEM.name)),
+            ttsEnabled = sp.getBoolean(KEY_TTS_ENABLED, true),
+            pauseOrDuckAudio = sp.getBoolean(KEY_DUCK, true),
+            speechRate = sp.getFloat(KEY_RATE, 1.0f).coerceIn(0.6f, 1.6f),
+            pitch = sp.getFloat(KEY_PITCH, 1.0f).coerceIn(0.6f, 1.5f),
+            selectedVoiceName = sp.getString(KEY_VOICE_NAME, "").orEmpty(),
+            preferOfflineStt = sp.getBoolean(KEY_OFFLINE_STT, true),
+            showPartialResults = sp.getBoolean(KEY_PARTIAL, true),
+            autoRouteUnknownToPrivateLm = sp.getBoolean(KEY_ROUTE_LM, true),
+            autoSpeakPrivateLmReplies = sp.getBoolean(KEY_SPEAK_LM, true)
+        )
+    }
+
+    fun save(context: Context, settings: VoiceAssistantSettings) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LANG, settings.language.name)
+            .putBoolean(KEY_TTS_ENABLED, settings.ttsEnabled)
+            .putBoolean(KEY_DUCK, settings.pauseOrDuckAudio)
+            .putFloat(KEY_RATE, settings.speechRate.coerceIn(0.6f, 1.6f))
+            .putFloat(KEY_PITCH, settings.pitch.coerceIn(0.6f, 1.5f))
+            .putString(KEY_VOICE_NAME, settings.selectedVoiceName)
+            .putBoolean(KEY_OFFLINE_STT, settings.preferOfflineStt)
+            .putBoolean(KEY_PARTIAL, settings.showPartialResults)
+            .putBoolean(KEY_ROUTE_LM, settings.autoRouteUnknownToPrivateLm)
+            .putBoolean(KEY_SPEAK_LM, settings.autoSpeakPrivateLmReplies)
+            .apply()
+    }
+}
 
 enum class VoiceCommandIntent {
     ANALYZE_FILE,
@@ -59,6 +145,41 @@ data class ParsedVoiceCommand(
     val requiresConfirmation: Boolean = false,
     val responseHint: String
 )
+
+/**
+ * Pure helper mapping Android [SpeechRecognizer] error codes to clear French messages.
+ */
+fun mapSpeechErrorToFrench(errorCode: Int): String = when (errorCode) {
+    SpeechRecognizer.ERROR_AUDIO -> "Erreur d'enregistrement audio micro."
+    SpeechRecognizer.ERROR_CLIENT -> "Session vocale interrompue."
+    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permission microphone (RECORD_AUDIO) requise."
+    SpeechRecognizer.ERROR_NETWORK -> "Réseau requis par le moteur STT (activez le pack hors-ligne)."
+    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Délai réseau dépassé pour la reconnaissance vocale."
+    SpeechRecognizer.ERROR_NO_MATCH -> "Aucune parole reconnue. Réessayez plus près du micro."
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Moteur vocal occupé, réessayez dans un instant."
+    SpeechRecognizer.ERROR_SERVER -> "Service de reconnaissance vocale indisponible."
+    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Aucune voix détectée avant la fin du délai."
+    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "Langue non prise en charge par ce moteur STT."
+    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Pack de langue STT absent (téléchargez-le hors-ligne)."
+    else -> "Erreur reconnaissance vocale (code $errorCode)."
+}
+
+/**
+ * Pure helper translating the actual AI provider id returned by [UaoAiService]
+ * into an honest, accurate French source label (never mislabeling offline fallback as PrivateLM).
+ */
+fun resolveVoiceReplySourceLabel(sourceId: String, connectedPort: Int?): String {
+    val clean = sourceId.trim()
+    val lower = clean.lowercase(Locale.ROOT)
+    return when {
+        lower == AiProviderId.UAO_SMART_INTELLIGENCE.id -> "UAO Smart Intelligence (Hors-ligne)"
+        lower.startsWith("gguf:") -> "Modèle local GGUF"
+        lower.contains("privatelm") || lower.contains("local_server") ->
+            "PrivateLM${connectedPort?.let { " :$it" }.orEmpty()}"
+        clean.isBlank() -> "Assistant IA"
+        else -> clean
+    }
+}
 
 /**
  * 100% deterministic offline voice command parser (FR / EN / AR / ES).
@@ -167,21 +288,21 @@ class VoiceFeedbackController(context: Context) {
                 )
                 .build()
             focusRequest = req
-            am.requestAudioFocus(req)
+            runCatching { am.requestAudioFocus(req) }
         } else {
             @Suppress("DEPRECATION")
-            am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, hint)
+            runCatching { am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, hint) }
         }
     }
 
     fun releaseFocus() {
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
             focusRequest = null
         } else {
             @Suppress("DEPRECATION")
-            am.abandonAudioFocus(null)
+            runCatching { am.abandonAudioFocus(null) }
         }
     }
 }
@@ -190,8 +311,11 @@ class AndroidTtsEngine(private val context: Context) {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ready = false
+    private val utteranceCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    fun isReady(): Boolean = ready
 
     fun init(onReady: (Boolean) -> Unit = {}) {
         if (tts != null) {
@@ -202,32 +326,106 @@ class AndroidTtsEngine(private val context: Context) {
             tts = TextToSpeech(context.applicationContext) { status ->
                 ready = status == TextToSpeech.SUCCESS
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) { _isSpeaking.value = true }
-                    override fun onDone(utteranceId: String?) { _isSpeaking.value = false }
+                    override fun onStart(utteranceId: String?) {
+                        _isSpeaking.value = true
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        finishUtterance(utteranceId)
+                    }
+
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { _isSpeaking.value = false }
+                    override fun onError(utteranceId: String?) {
+                        finishUtterance(utteranceId)
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        finishUtterance(utteranceId)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        finishUtterance(utteranceId)
+                    }
                 })
                 onReady(ready)
             }
-        }.onFailure {
+        }.onFailure { err ->
+            UaoErrorLogStore.log(context, "TTS_ENGINE", "Init failed: ${err.message}", err)
             ready = false
             onReady(false)
         }
     }
 
+    private fun finishUtterance(utteranceId: String?) {
+        if (utteranceId != null) {
+            val cb = utteranceCallbacks.remove(utteranceId)
+            _isSpeaking.value = utteranceCallbacks.isNotEmpty()
+            cb?.invoke()
+        } else {
+            _isSpeaking.value = utteranceCallbacks.isNotEmpty()
+        }
+    }
+
+    fun availableVoices(language: VoiceLanguage): List<TtsVoiceInfo> {
+        val engine = tts ?: return emptyList()
+        if (!ready) return emptyList()
+        val targetLang = language.toLocale().language
+        return runCatching {
+            engine.voices
+                ?.filter { v ->
+                    language == VoiceLanguage.SYSTEM ||
+                        v.locale?.language.equals(targetLang, ignoreCase = true)
+                }
+                ?.sortedWith(compareBy<android.speech.tts.Voice> { it.isNetworkConnectionRequired }.thenBy { it.locale?.toLanguageTag().orEmpty() }.thenBy { it.name })
+                ?.take(24)
+                ?.map { v ->
+                    val tag = v.locale?.toLanguageTag().orEmpty()
+                    val mode = if (v.isNetworkConnectionRequired) "Réseau" else "Local"
+                    val shortName = v.name.substringAfterLast("-").take(14).ifBlank { v.name.take(14) }
+                    TtsVoiceInfo(
+                        name = v.name,
+                        label = "$tag · $shortName ($mode)",
+                        localeTag = tag,
+                        isNetworkRequired = v.isNetworkConnectionRequired
+                    )
+                }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
     fun speak(text: String, settings: VoiceAssistantSettings, onComplete: () -> Unit = {}): Boolean {
         val engine = tts ?: return false
         if (!ready || !settings.ttsEnabled || text.isBlank()) return false
-        val loc = settings.language.toLocale()
-        val langResult = engine.setLanguage(loc)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.getDefault())
+
+        val chosenVoice = if (settings.selectedVoiceName.isNotBlank()) {
+            runCatching {
+                engine.voices?.firstOrNull { it.name == settings.selectedVoiceName }
+            }.getOrNull()
+        } else {
+            null
         }
+
+        if (chosenVoice != null) {
+            runCatching { engine.voice = chosenVoice }
+        } else {
+            val loc = settings.language.toLocale()
+            val langResult = engine.setLanguage(loc)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.getDefault())
+            }
+        }
+
         engine.setSpeechRate(settings.speechRate.coerceIn(0.6f, 1.6f))
+        engine.setPitch(settings.pitch.coerceIn(0.6f, 1.5f))
+
         val id = "uao_tts_${UUID.randomUUID().toString().take(8)}"
+        utteranceCallbacks[id] = onComplete
         _isSpeaking.value = true
-        val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        val res = runCatching {
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        }.getOrDefault(TextToSpeech.ERROR)
         if (res != TextToSpeech.SUCCESS) {
+            utteranceCallbacks.remove(id)
             _isSpeaking.value = false
             onComplete()
             return false
@@ -237,7 +435,10 @@ class AndroidTtsEngine(private val context: Context) {
 
     fun stop() {
         runCatching { tts?.stop() }
+        val pending = utteranceCallbacks.values.toList()
+        utteranceCallbacks.clear()
         _isSpeaking.value = false
+        pending.forEach { runCatching { it() } }
     }
 
     fun release() {
@@ -249,14 +450,26 @@ class AndroidTtsEngine(private val context: Context) {
 }
 
 class AndroidSttEngine(private val context: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
     private var recognizer: SpeechRecognizer? = null
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
 
     fun isAvailable(): Boolean = runCatching {
         SpeechRecognizer.isRecognitionAvailable(context.applicationContext)
     }.getOrDefault(false)
 
     fun startSingleUtterance(
-        language: VoiceLanguage,
+        settings: VoiceAssistantSettings,
+        onPartialResult: (String) -> Unit = {},
+        onRmsChanged: (Float) -> Unit = {},
         onResult: (String) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -266,41 +479,67 @@ class AndroidSttEngine(private val context: Context) {
         }
         stop()
         val appCtx = context.applicationContext
-        val rec = SpeechRecognizer.createSpeechRecognizer(appCtx)
+        val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(appCtx) }.getOrNull()
+        if (rec == null) {
+            onError("Impossible d'initialiser le moteur STT Android.")
+            return
+        }
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                onRmsChanged(rmsdB)
+            }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
             override fun onError(error: Int) {
                 stop()
-                onError("Erreur reconnaissance vocale (code $error).")
+                onError(mapSpeechErrorToFrench(error))
             }
             override fun onResults(results: Bundle?) {
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 stop()
                 if (text.isNotBlank()) onResult(text) else onError("Aucune parole comprise.")
             }
-            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (settings.showPartialResults) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (partial.isNotBlank()) onPartialResult(partial)
+                }
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.toLocale().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, settings.language.toLocale().toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, settings.showPartialResults)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, settings.preferOfflineStt)
+            }
         }
-        rec.startListening(intent)
+        runOnMain {
+            runCatching {
+                rec.startListening(intent)
+            }.onFailure { err ->
+                stop()
+                UaoErrorLogStore.log(appCtx, "STT_ENGINE", "startListening failed: ${err.message}", err)
+                onError("Impossible de démarrer l'écoute vocale.")
+            }
+        }
     }
 
     fun stop() {
-        runCatching {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-            recognizer?.destroy()
+        runOnMain {
+            val rec = recognizer ?: return@runOnMain
+            recognizer = null
+            runCatching {
+                rec.stopListening()
+                rec.cancel()
+                rec.destroy()
+            }
         }
-        recognizer = null
     }
 }
 
@@ -308,66 +547,163 @@ data class VoiceAssistantUiState(
     val settings: VoiceAssistantSettings = VoiceAssistantSettings(),
     val listening: Boolean = false,
     val speaking: Boolean = false,
+    val ttsReady: Boolean = false,
+    val sttAvailable: Boolean = false,
+    val availableVoices: List<TtsVoiceInfo> = emptyList(),
+    val partialTranscript: String = "",
+    val micRmsDb: Float = 0f,
     val lastTranscript: String = "",
     val lastResponse: String = "",
+    val lastReplySource: String = "",
+    val privateLmThinking: Boolean = false,
     val lastError: String? = null
 )
 
 /**
- * Push-to-talk Android Voice Assistant Manager (Phase 11).
+ * Push-to-talk native Android Voice Assistant Manager with full TTS/STT options
+ * and automatic PrivateLM loopback integration.
  * - Zero permanent background listening.
  * - Strictly halts TTS before starting STT so STT never listens to TTS output.
- * - Releases AudioFocus, TTS, and SpeechRecognizer cleanly.
+ * - Releases AudioFocus, TTS, SpeechRecognizer, and PrivateLM jobs cleanly.
  */
 class UaoVoiceAssistantManager(
     context: Context,
-    private val router: VoiceCommandRouter
+    private val router: VoiceCommandRouter,
+    private val privateLmContextProvider: () -> String? = { null }
 ) {
     private val appCtx = context.applicationContext
     private val tts = AndroidTtsEngine(appCtx)
     private val stt = AndroidSttEngine(appCtx)
     private val feedback = VoiceFeedbackController(appCtx)
+    private val lmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lmJob: Job? = null
 
-    private val _state = MutableStateFlow(VoiceAssistantUiState())
+    private val initialSettings = runCatching { VoiceSettingsStore.load(appCtx) }.getOrDefault(VoiceAssistantSettings())
+    private val _state = MutableStateFlow(
+        VoiceAssistantUiState(
+            settings = initialSettings,
+            sttAvailable = stt.isAvailable()
+        )
+    )
     val state: StateFlow<VoiceAssistantUiState> = _state.asStateFlow()
 
-    fun updateSettings(settings: VoiceAssistantSettings) {
-        _state.value = _state.value.copy(settings = settings)
-        if (!settings.ttsEnabled) stopSpeaking()
+    fun refreshCapabilities() {
+        val sttOk = stt.isAvailable()
+        tts.init { ready ->
+            _state.value = _state.value.copy(
+                ttsReady = ready,
+                sttAvailable = sttOk,
+                availableVoices = if (ready) tts.availableVoices(_state.value.settings.language) else emptyList()
+            )
+        }
+    }
+
+    fun updateSettings(
+        settings: VoiceAssistantSettings,
+        refreshVoices: Boolean = true
+    ) {
+        val normalized = settings.copy(
+            speechRate = settings.speechRate.coerceIn(0.6f, 1.6f),
+            pitch = settings.pitch.coerceIn(0.6f, 1.5f)
+        )
+        runCatching { VoiceSettingsStore.save(appCtx, normalized) }
+        val languageChanged = normalized.language != _state.value.settings.language
+        val voices = if ((refreshVoices || languageChanged) && tts.isReady()) {
+            tts.availableVoices(normalized.language)
+        } else {
+            _state.value.availableVoices
+        }
+        _state.value = _state.value.copy(
+            settings = normalized,
+            availableVoices = voices
+        )
+        if (!normalized.ttsEnabled) stopSpeaking()
     }
 
     fun startListening() {
-        // Critical: stop TTS before listening so microphone never captures assistant speech
+        // Critical: stop TTS & pending PrivateLM request before listening
+        cancelPrivateLm()
         stopSpeaking()
         if (!stt.isAvailable()) {
-            _state.value = _state.value.copy(listening = false, lastError = "Service STT Android indisponible sur cet appareil.")
+            _state.value = _state.value.copy(
+                listening = false,
+                sttAvailable = false,
+                lastError = "Service STT Android indisponible sur cet appareil."
+            )
             return
         }
         feedback.acquireFocus(_state.value.settings.pauseOrDuckAudio)
-        _state.value = _state.value.copy(listening = true, lastError = null)
+        _state.value = _state.value.copy(
+            listening = true,
+            sttAvailable = true,
+            partialTranscript = "",
+            micRmsDb = 0f,
+            lastError = null
+        )
         stt.startSingleUtterance(
-            language = _state.value.settings.language,
+            settings = _state.value.settings,
+            onPartialResult = { partial ->
+                _state.value = _state.value.copy(partialTranscript = partial)
+            },
+            onRmsChanged = { rms ->
+                _state.value = _state.value.copy(micRmsDb = rms)
+            },
             onResult = { transcript ->
-                _state.value = _state.value.copy(listening = false, lastTranscript = transcript)
+                _state.value = _state.value.copy(
+                    listening = false,
+                    partialTranscript = "",
+                    micRmsDb = 0f,
+                    lastTranscript = transcript
+                )
                 handleTranscript(transcript)
             },
             onError = { err ->
                 feedback.releaseFocus()
-                _state.value = _state.value.copy(listening = false, lastError = err)
+                _state.value = _state.value.copy(
+                    listening = false,
+                    partialTranscript = "",
+                    micRmsDb = 0f,
+                    lastError = err
+                )
             }
         )
     }
 
+    fun stopListening() {
+        stt.stop()
+        feedback.releaseFocus()
+        _state.value = _state.value.copy(
+            listening = false,
+            partialTranscript = "",
+            micRmsDb = 0f
+        )
+    }
+
     fun handleTranscript(transcript: String): ParsedVoiceCommand {
-        val parsed = VoiceCommandParser.parse(transcript, _state.value.settings.language)
+        val cfg = _state.value.settings
+        val parsed = VoiceCommandParser.parse(transcript, cfg.language)
         if (parsed.intent == VoiceCommandIntent.STOP_SPEAKING) {
             stopSpeaking()
+            cancelPrivateLm()
         }
         if (parsed.intent == VoiceCommandIntent.DISABLE_VOICE) {
-            updateSettings(_state.value.settings.copy(ttsEnabled = false))
+            updateSettings(cfg.copy(ttsEnabled = false))
         }
+
+        // Route free-form questions automatically to PrivateLM when enabled
+        if (parsed.intent == VoiceCommandIntent.UNKNOWN && cfg.autoRouteUnknownToPrivateLm && transcript.isNotBlank()) {
+            _state.value = _state.value.copy(lastTranscript = transcript, lastError = null)
+            askPrivateLm(transcript)
+            return parsed
+        }
+
         val reply = router.route(parsed).ifBlank { parsed.responseHint }
-        _state.value = _state.value.copy(lastTranscript = transcript, lastResponse = reply)
+        _state.value = _state.value.copy(
+            lastTranscript = transcript,
+            lastResponse = reply,
+            lastReplySource = "Hors-ligne (Commandes UAO)",
+            lastError = null
+        )
         if (parsed.intent != VoiceCommandIntent.STOP_SPEAKING && parsed.intent != VoiceCommandIntent.DISABLE_VOICE) {
             speakReply(reply)
         } else {
@@ -376,15 +712,104 @@ class UaoVoiceAssistantManager(
         return parsed
     }
 
-    fun speakReply(text: String) {
+    /**
+     * Automatically connects to PrivateLM (if enabled) and streams a concise reply,
+     * optionally reading it back with native Android TTS.
+     */
+    fun askPrivateLm(promptText: String) {
+        val clean = promptText.trim()
+        if (clean.isBlank()) return
+        cancelPrivateLm()
+        _state.value = _state.value.copy(
+            lastTranscript = clean,
+            privateLmThinking = true,
+            lastResponse = "",
+            lastReplySource = "Connexion PrivateLM…",
+            lastError = null
+        )
+        lmJob = lmScope.launch {
+            try {
+                // Auto-probe and activate PrivateLM bridge if not connected yet
+                var bridge = PrivateLmAutoBridge.status.value
+                if (!bridge.isConnected && PrivateLmAutoBridge.isAutoConnectEnabled(appCtx)) {
+                    bridge = PrivateLmAutoBridge.probeAndConnectNow(appCtx, autoActivateProvider = true)
+                }
+                val studioContext = runCatching { privateLmContextProvider()?.trim() }.getOrNull().orEmpty()
+                val enrichedPrompt = if (studioContext.isNotBlank()) {
+                    "$studioContext\n\nQuestion utilisateur : $clean"
+                } else {
+                    clean
+                }
+                val (reply, source) = UaoAiService.streamAdviceRouted(
+                    context = appCtx,
+                    prompt = enrichedPrompt,
+                    capability = AiCapability.DIAGNOSIS
+                ) { partial ->
+                    _state.value = _state.value.copy(
+                        lastResponse = partial,
+                        lastReplySource = if (bridge.isConnected) "PrivateLM :${bridge.port}" else "Assistant IA"
+                    )
+                }
+                val finalReply = reply.trim().ifBlank { "Aucune réponse reçue de PrivateLM." }
+                val sourceLabel = resolveVoiceReplySourceLabel(source, bridge.port)
+                _state.value = _state.value.copy(
+                    privateLmThinking = false,
+                    lastResponse = finalReply,
+                    lastReplySource = sourceLabel
+                )
+                if (_state.value.settings.autoSpeakPrivateLmReplies && _state.value.settings.ttsEnabled) {
+                    speakReply(finalReply)
+                }
+            } catch (_: CancellationException) {
+                _state.value = _state.value.copy(privateLmThinking = false)
+            } catch (e: Exception) {
+                UaoErrorLogStore.log(appCtx, "VOICE_PRIVATELM", "Erreur voix->PrivateLM : ${e.message}", e)
+                _state.value = _state.value.copy(
+                    privateLmThinking = false,
+                    lastReplySource = "PrivateLM indisponible",
+                    lastError = "Impossible de joindre PrivateLM : ${e.message ?: "serveur arrêté"}."
+                )
+            }
+        }
+    }
+
+    fun retryLastPrivateLm() {
+        val last = _state.value.lastTranscript.trim()
+        if (last.isNotEmpty()) {
+            askPrivateLm(last)
+        }
+    }
+
+    fun cancelPrivateLm() {
+        lmJob?.cancel()
+        lmJob = null
+        _state.value = _state.value.copy(privateLmThinking = false)
+    }
+
+    fun testTts(customSample: String? = null) {
+        val sample = customSample?.takeIf { it.isNotBlank() } ?: when (_state.value.settings.language) {
+            VoiceLanguage.EN -> "Native Android voice synthesis is ready in UAO System."
+            VoiceLanguage.ES -> "La síntesis de voz nativa de Android está lista en UAO System."
+            VoiceLanguage.AR -> "خدمة تحويل النص إلى كلام جاهزة في تطبيق UAO System."
+            else -> "Synthèse vocale native Android prête dans UAO System."
+        }
+        speakReply(sample, forceAllow = true)
+    }
+
+    fun speakReply(text: String, forceAllow: Boolean = false) {
         val cfg = _state.value.settings
-        if (!cfg.ttsEnabled || text.isBlank()) return
+        if ((!cfg.ttsEnabled && !forceAllow) || text.isBlank()) return
+        val effectiveCfg = if (forceAllow) cfg.copy(ttsEnabled = true) else cfg
         stt.stop()
-        feedback.acquireFocus(cfg.pauseOrDuckAudio)
+        feedback.acquireFocus(effectiveCfg.pauseOrDuckAudio)
         tts.init { ok ->
+            _state.value = _state.value.copy(
+                ttsReady = ok,
+                availableVoices = if (ok) tts.availableVoices(effectiveCfg.language) else emptyList()
+            )
             if (ok) {
                 _state.value = _state.value.copy(speaking = true)
-                val started = tts.speak(text, cfg) {
+                val started = tts.speak(text, effectiveCfg) {
                     _state.value = _state.value.copy(speaking = false)
                     feedback.releaseFocus()
                 }
@@ -394,6 +819,10 @@ class UaoVoiceAssistantManager(
                 }
             } else {
                 feedback.releaseFocus()
+                _state.value = _state.value.copy(
+                    speaking = false,
+                    lastError = "Moteur TTS Android indisponible sur cet appareil."
+                )
             }
         }
     }
@@ -405,6 +834,8 @@ class UaoVoiceAssistantManager(
     }
 
     fun release() {
+        cancelPrivateLm()
+        lmScope.cancel()
         stt.stop()
         tts.release()
         feedback.releaseFocus()

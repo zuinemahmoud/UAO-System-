@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
@@ -324,7 +325,7 @@ fun BoxWithConstraintsScope.FloatingSmartPlayer(
                                 Icon(
                                     imageVector = when {
                                         volume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
-                                        volume < 0.5f -> Icons.Default.VolumeDown
+                                        volume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
                                         else -> Icons.AutoMirrored.Filled.VolumeUp
                                     },
                                     contentDescription = if (volume <= 0.01f) "Rétablir le son" else "Couper le son",

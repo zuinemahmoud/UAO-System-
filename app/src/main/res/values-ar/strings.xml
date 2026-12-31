@@ -2,6 +2,7 @@
     <string name="app_name">UAO System</string>
     <string name="nav_dashboard">الرئيسية</string>
     <string name="nav_library">المكتبة</string>
+    <string name="nav_output">المخرجات</string>
     <string name="nav_modules">الوحدات</string>
     <string name="nav_tools">الأدوات</string>
     <string name="nav_workflow">سير العمل</string>

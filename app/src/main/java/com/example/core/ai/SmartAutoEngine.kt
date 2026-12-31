@@ -102,6 +102,27 @@ object SmartAutoEngine {
             )
         }
 
+        val bands = analysis.spectrumBandsDb
+        if (bands.size == 10) {
+            val activeBands = bands.filter { it > -65.0 }
+            if (activeBands.size >= 4) {
+                val maxIdx = bands.indices.maxByOrNull { bands[it] } ?: 0
+                val promExcess = bands[maxIdx] - activeBands.average()
+                if (promExcess > 9.5) {
+                    val bandLabels = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+                    warnings.add("Spectral prominence around ${bandLabels[maxIdx]} (+${"%.1f".format(promExcess)} dB vs mean).")
+                    ranked.add(
+                        SmartAutoAction(
+                            title = "Run Anti-Prominence Spectrale around ${bandLabels[maxIdx]}",
+                            reason = "Tames narrowband resonance spike (+${"%.1f".format(promExcess)} dB) before loudness limiting.",
+                            priority = if (promExcess > 12.0) SmartAutoPriority.HIGH else SmartAutoPriority.NORMAL,
+                            moduleHint = "CLEANING"
+                        )
+                    )
+                }
+            }
+        }
+
         if (isLowLoudness) {
             warnings.add("Low integrated loudness (${"%.1f".format(analysis.lufsIntegrated)} LUFS).")
             val tgt = if (likelyVoice) -16.0f else -14.0f

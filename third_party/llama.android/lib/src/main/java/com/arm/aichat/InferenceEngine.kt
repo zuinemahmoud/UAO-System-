@@ -14,6 +14,24 @@ interface InferenceEngine {
     val state: StateFlow<State>
 
     /**
+     * Applies user-configured inference hyperparameters prior to loading or generating.
+     */
+    fun configure(
+        threads: Int = 4,
+        batchSize: Int = 256,
+        useMmap: Boolean = true,
+        temperature: Float = 0.35f,
+        topP: Float = 0.90f,
+        topK: Int = 40,
+        repeatPenalty: Float = 1.12f
+    ) {}
+
+    /**
+     * Requests immediate cancellation of any active token generation loop.
+     */
+    fun abortGeneration() {}
+
+    /**
      * Load a model from the given path.
      *
      * @throws UnsupportedArchitectureException if model architecture not supported
@@ -76,7 +94,9 @@ interface InferenceEngine {
 
     companion object {
         const val DEFAULT_PREDICT_LENGTH = 1024
-        const val DEFAULT_CONTEXT_SIZE = 1024
+        const val MIN_CONTEXT_SIZE = 256
+        const val DEFAULT_CONTEXT_SIZE = 2048
+        const val MAX_CONTEXT_SIZE = 8192
     }
 }
 
@@ -95,4 +115,6 @@ val State.isModelLoaded: Boolean
         this is State.ProcessingUserPrompt ||
         this is State.Generating
 
-class UnsupportedArchitectureException : Exception()
+class UnsupportedArchitectureException(
+    message: String = "Unsupported or incompatible GGUF model architecture"
+) : Exception(message)

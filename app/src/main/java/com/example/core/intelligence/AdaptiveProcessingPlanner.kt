@@ -223,6 +223,87 @@ object AdaptiveProcessingPlanner {
             )
         }
 
+        if ("SPECTRAL_PROMINENCE" in codes) {
+            needClean = true
+            val ex = report.estimations.spectralProminenceExcessDb
+            val strength = (0.55f + ((ex - 8.5).toFloat() * 0.04f)).coerceIn(0.55f, 0.90f)
+            clean = clean.copy(
+                spectralProminenceEnabled = true,
+                spectralProminenceStrength = strength,
+                spectralProminenceThresholdDb = 5.5f
+            )
+            actions.add(
+                PlannedTreatmentAction(
+                    id = "fix_spectral_prominence",
+                    problemIdentified = "Spectral prominence at ${report.estimations.spectralProminenceBandLabel} (+${"%.1f".format(ex)} dB)",
+                    treatmentSelected = "STFT Anti-Prominence Cleaner (${(strength * 100).toInt()}%, thresh 5.5 dB)",
+                    parameters = mapOf(
+                        "spectralProminenceEnabled" to "true",
+                        "spectralProminenceStrength" to "%.2f".format(strength),
+                        "spectralProminenceThresholdDb" to "5.5"
+                    ),
+                    expectedResult = "Attenuated resonant octave spike while preserving surrounding tonal balance",
+                    potentialRisks = "Excessive strength on solo lead instruments may slightly soften intentional tone peaks.",
+                    verificationMetrics = listOf("spectrumBandsDb", "issues"),
+                    requiresUserApproval = requiresApproval
+                )
+            )
+        }
+
+        if ("INFRASONIC_SUB_RUMBLE" in codes) {
+            needClean = true
+            val hpfHz = report.estimations.recommendedHpfHz
+            clean = clean.copy(highPassEnabled = true, highPassHz = hpfHz)
+            actions.add(
+                PlannedTreatmentAction(
+                    id = "fix_sub_rumble",
+                    problemIdentified = "Infrasonic sub-bass mud (+${"%.1f".format(report.estimations.subBassRumbleExcessDb)} dB @ 31.5 Hz)",
+                    treatmentSelected = "Steep linear-phase HPF at ${hpfHz.toInt()} Hz",
+                    parameters = mapOf("highPassEnabled" to "true", "highPassHz" to "${hpfHz.toInt()}"),
+                    expectedResult = "Removes inaudible power-wasting sub rumble, reclaiming ~1.5 dB limiter headroom",
+                    potentialRisks = "Preserves musical bass kick punch (above 55 Hz).",
+                    verificationMetrics = listOf("spectrumBandsDb", "crestFactorDb"),
+                    requiresUserApproval = requiresApproval
+                )
+            )
+        }
+
+        if ("MIDRANGE_BOXINESS" in codes) {
+            needMaster = true
+            val dipDb = report.estimations.recommendedLowMidDipDb
+            master = master.copy(lowMidDipDb = dipDb)
+            actions.add(
+                PlannedTreatmentAction(
+                    id = "fix_boxiness",
+                    problemIdentified = "Acoustic boxiness / mud buildup (+${"%.1f".format(report.estimations.midrangeBoxinessExcessDb)} dB @ 250–500 Hz)",
+                    treatmentSelected = "Targeted parametric low-mid notch at 320 Hz (${"%.1f".format(dipDb)} dB)",
+                    parameters = mapOf("lowMidDipDb" to "%.1f".format(dipDb)),
+                    expectedResult = "Cleans vocal chest resonance and restores instrumental clarity",
+                    potentialRisks = "Subtle dip prevents mix from sounding thin.",
+                    verificationMetrics = listOf("spectrumBandsDb"),
+                    requiresUserApproval = requiresApproval
+                )
+            )
+        }
+
+        if ("DULL_SPECTRAL_ROLLOFF" in codes) {
+            needMaster = true
+            val boostDb = report.estimations.recommendedAirBoostDb
+            master = master.copy(airShelfDb = boostDb)
+            actions.add(
+                PlannedTreatmentAction(
+                    id = "restore_air",
+                    problemIdentified = "Veiled spectral rolloff (-${"%.1f".format(report.estimations.highAirDeficitDb)} dB high-air deficit)",
+                    treatmentSelected = "Silk air-shelf EQ +${"%.1f".format(boostDb)} dB @ 16 kHz",
+                    parameters = mapOf("airShelfDb" to "%.1f".format(boostDb)),
+                    expectedResult = "Restores high-end sheen and spatial openness without harshness",
+                    potentialRisks = "Does not boost sibilance or presence band.",
+                    verificationMetrics = listOf("spectrumBandsDb"),
+                    requiresUserApproval = requiresApproval
+                )
+            )
+        }
+
         if (actions.isEmpty()) {
             avoided.add("Heavy DSP skipped — track measurements are already balanced and clean.")
         }

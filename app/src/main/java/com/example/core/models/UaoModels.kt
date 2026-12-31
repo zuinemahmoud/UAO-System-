@@ -205,7 +205,10 @@ data class CleanParams(
     val noiseGateThresholdDb: Float = -52f,
     val silenceDetectThresholdDb: Float = -48f,
     val silenceMinDurationMs: Int = 350,
-    val trimEdges: Boolean = false
+    val trimEdges: Boolean = false,
+    val spectralProminenceEnabled: Boolean = false,
+    val spectralProminenceStrength: Float = 0.65f,
+    val spectralProminenceThresholdDb: Float = 6.0f
 )
 
 enum class MasteringPlatformTarget(val label: String, val targetLufs: Float, val ceilingDbtp: Float) {

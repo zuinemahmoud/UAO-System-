@@ -156,7 +156,7 @@ object V10ModularDspChain {
             }
 
             // Stage 1: Real V11 Restoration & Repair engines (executed strictly before tonal/mastering!)
-            val preEffects = setOf("clipping_correction", "spectral_denoise", "denoise", "de_click", "de_crackle", "de_hum", "de_hiss", "de_reverb", "distortion_reduction", "vocal_restore")
+            val preEffects = setOf("clipping_correction", "spectral_denoise", "spectral_prominence", "denoise", "de_click", "de_crackle", "de_hum", "de_hiss", "de_reverb", "distortion_reduction", "vocal_restore")
             val preNodes = validNodes.filter { it.effectId in preEffects }
             for (node in preNodes) {
                 if (isCancelled()) throw InterruptedException("Render cancelled")
@@ -181,6 +181,18 @@ object V10ModularDspChain {
                             strength = node.params["strength"] ?: 0.65,
                             overSubtraction = node.params["overSubtraction"] ?: 1.6,
                             spectralFloor = node.params["spectralFloor"] ?: 0.08,
+                            isCancelled = isCancelled
+                        )
+                        currentFile = out
+                        applied.add(node.effectId)
+                    }
+                    "spectral_prominence" -> {
+                        val out = File.createTempFile("v11_sppr_", ".wav", tempDir)
+                        intermediates.add(out)
+                        AudioRestorationEngine.cleanSpectralProminenceWav(
+                            currentFile, out,
+                            strength = node.params["strength"] ?: 0.65,
+                            thresholdDb = node.params["thresholdDb"] ?: 6.0,
                             isCancelled = isCancelled
                         )
                         currentFile = out

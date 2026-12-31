@@ -283,7 +283,7 @@ object AutopilotOrchestrator {
                         executedDin.add(
                             DinStepRecord(
                                 AutopilotStepType.CLEAN.title, toolIdClean, toolVerClean, AutopilotStepStatus.COMPLETED,
-                                "Clicks=${stats.clicksRepaired}, DeClip=${stats.deClippedSamples}, DC=${"%.4f".format(stats.dcRemovedLinear)}",
+                                "Clicks=${stats.clicksRepaired}, DeClip=${stats.deClippedSamples}, DC=${"%.4f".format(stats.dcRemovedLinear)}, Prom=${if (stats.spectralProminenceApplied) "-${"%.1f".format(stats.spectralProminenceReductionDb)}dB@${stats.spectralProminencePeakHz}Hz" else "0"}",
                                 cleanStep.exactParameters, dur, verdict.reason
                             )
                         )

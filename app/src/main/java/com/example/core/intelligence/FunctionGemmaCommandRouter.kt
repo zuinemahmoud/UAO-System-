@@ -54,8 +54,13 @@ object FunctionGemmaCommandRouter {
             params["presenceDb"] = 1.4f
         }
 
+        if ("prominen" in q || "résonan" in q || "resonan" in q || "pic" in q || "siffl" in q) {
+            params["spectralProminenceStrength"] = 0.70f
+        }
+
         val intent = when {
-            "nettoi" in q || "bruit" in q || "noise" in q || "clip" in q -> "CLEAN_RESTORE"
+            "nettoi" in q || "bruit" in q || "noise" in q || "clip" in q ||
+                "prominen" in q || "résonan" in q || "resonan" in q -> "CLEAN_RESTORE"
             "stéréo" in q || "stereo" in q || "large" in q -> "STEREO_ENHANCE"
             "export" in q || "mp3" in q || "flac" in q || "opus" in q -> "EXPORT_CONVERT"
             else -> "MASTER_BALANCE"

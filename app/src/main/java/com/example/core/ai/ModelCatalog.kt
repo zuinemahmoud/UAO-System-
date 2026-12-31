@@ -636,8 +636,10 @@ object ModelCatalog {
                     val cat = ModelCategory.entries.firstOrNull { it.name == o.optString("category") }
                         ?: ModelCategory.AUDIO_ANALYSIS
                     val sizeMb = o.optInt("sizeMb", 1).coerceAtLeast(1)
-                    val ramLoad = o.optInt("ramLoadEstimateMb", sizeMb + 120)
-                    val ramInf = o.optInt("ramInferenceEstimateMb", maxOf(sizeMb * 2, ramLoad + 120))
+                    val defaultLoad = if (cat == ModelCategory.LLM) maxOf(sizeMb + 80, 160) else maxOf(sizeMb + 64, 128)
+                    val defaultInf = if (cat == ModelCategory.LLM) maxOf((sizeMb * 115) / 100 + 140, 280) else maxOf((sizeMb * 3) / 2, 220)
+                    val ramLoad = o.optInt("ramLoadEstimateMb", defaultLoad)
+                    val ramInf = o.optInt("ramInferenceEstimateMb", defaultInf)
                     add(
                         LocalModelSpec(
                             id = o.optString("id"),
@@ -657,7 +659,7 @@ object ModelCatalog {
                             fileName = o.optString("fileName"),
                             compatibility = RamCompatibility.RECOMMENDED,
                             tasks = o.optString("tasks", "User-registered model"),
-                            runtimeStatus = o.optString("runtimeStatus", "Modèle personnalisé (vérification dynamique RAM & SHA-256)"),
+                            runtimeStatus = o.optString("runtimeStatus", "Modèle personnalisé (mmap & vérifié)"),
                             selectable = true,
                             version = o.optString("version", "custom"),
                             runtimeName = o.optString("runtimeName", if (cat == ModelCategory.LLM) "llama.cpp (GGUF)" else "LiteRT / Custom"),
@@ -666,7 +668,7 @@ object ModelCatalog {
                             isCustom = true,
                             sourceType = o.optString("sourceType", "CUSTOM_URL"),
                             architecture = o.optString("architecture", o.optString("family", "Custom")),
-                            recommendedRamMb = o.optInt("recommendedRamMb", (ramInf * 14) / 10)
+                            recommendedRamMb = o.optInt("recommendedRamMb", (ramInf * 12) / 10)
                         )
                     )
                 }
@@ -681,16 +683,67 @@ object ModelCatalog {
 
     fun registerCustomModel(context: Context, spec: LocalModelSpec): Pair<Boolean, String?> {
         if (spec.id.isBlank() || spec.name.isBlank()) return false to "Model ID and name are required."
-        if (spec.downloadUrl.isNotBlank() && !spec.downloadUrl.startsWith("https://")) {
+        if (spec.downloadUrl.isNotBlank() && !spec.downloadUrl.startsWith("https://") && !AIRouter.isLocalEndpoint(spec.downloadUrl)) {
             return false to "Custom model download URL must use HTTPS."
         }
         val safeSpec = spec.copy(
             isCustom = true,
             fileName = PathSecurity.sanitizeFileName(spec.fileName.ifBlank { "${spec.id}.bin" })
         )
-        val current = loadCustomModels(context).filterNot { it.id == safeSpec.id } + safeSpec
+        val current = loadCustomModels(context).filterNot { it.id == safeSpec.id || (safeSpec.fileName.isNotBlank() && it.fileName == safeSpec.fileName) } + safeSpec
         saveCustomModels(context, current)
         return true to null
+    }
+
+    /**
+     * Scans [modelsDir] for any valid model files not yet present in catalog or custom registry
+     * and automatically registers them so imported or copied models are always immediately usable.
+     */
+    fun discoverOrphanedModelFiles(context: Context, modelsDir: File): List<LocalModelSpec> {
+        if (!modelsDir.exists() || !modelsDir.isDirectory) return loadCustomModels(context)
+        val knownFiles = (entries.map { it.fileName } + loadCustomModels(context).map { it.fileName })
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        val modelExts = setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin")
+        modelsDir.listFiles()?.forEach { f ->
+            if (!f.isFile || f.length() <= 32L || f.name.startsWith(".")) return@forEach
+            val ext = f.extension.lowercase()
+            if (ext !in modelExts || f.name in knownFiles) return@forEach
+            val ggufMeta = if (ext == "gguf" || ext == "bin") LocalLlmRuntimeEngine.parseGgufHeader(f) else null
+            val isGguf = ggufMeta?.isValidGguf == true || ext == "gguf"
+            val sizeMb = (f.length() / (1024L * 1024L)).toInt().coerceAtLeast(1)
+            val ramLoad = if (isGguf) maxOf(sizeMb + 80, 160) else maxOf(sizeMb + 64, 128)
+            val ramInf = if (isGguf) maxOf((sizeMb * 115) / 100 + 140, 280) else maxOf((sizeMb * 3) / 2, 220)
+            val spec = LocalModelSpec(
+                id = "local_${PathSecurity.sanitizeBaseName(f.nameWithoutExtension).lowercase()}_${f.length() % 100000}",
+                name = ggufMeta?.modelName?.takeIf { it.isNotBlank() } ?: f.nameWithoutExtension,
+                developer = "Importé (Stockage local)",
+                family = ggufMeta?.architecture ?: ext.uppercase(),
+                category = if (isGguf) ModelCategory.LLM else ModelCategory.AUDIO_ANALYSIS,
+                sizeMb = sizeMb,
+                ramLoadEstimateMb = ramLoad,
+                ramInferenceEstimateMb = ramInf,
+                tempStorageMb = sizeMb,
+                quantization = ggufMeta?.quantization ?: ext.uppercase(),
+                license = "User provided",
+                sourceUrl = "Local Storage",
+                fileName = f.name,
+                expectedSha256 = "",
+                compatibility = RamCompatibility.RECOMMENDED,
+                tasks = if (isGguf) "Modèle GGUF local prêt pour llama.cpp" else "Modèle local ($ext)",
+                runtimeStatus = "Détecté localement · Prêt",
+                selectable = true,
+                runtimeName = if (isGguf) "llama.cpp (GGUF)" else "LiteRT / Local",
+                compatibleFormats = if (isGguf) "GGUF" else ext.uppercase(),
+                isCustom = true,
+                sourceType = "LOCAL_DISCOVERY",
+                architecture = ggufMeta?.architecture ?: ext.uppercase(),
+                recommendedRamMb = (ramInf * 12) / 10
+            )
+            registerCustomModel(context, spec)
+            knownFiles.add(f.name)
+        }
+        return loadCustomModels(context)
     }
 
     fun removeCustomModel(context: Context, modelId: String): Boolean {

@@ -234,6 +234,13 @@ internal val UAO_WIKI_ENTRIES = listOf(
         module = ModuleType.LIVE_CONSOLE
     ),
     WikiEntry(
+        topic = "Accueil · Visualiseur de Spectre Audio",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Observe le spectre 10 octaves animé directement sur l'écran d'accueil, bascule entre Barres et Courbe et touche ou glisse le doigt sur une bande pour lire son niveau exact en dB.",
+        technical = "DashboardAudioSpectrumVisualizer + SpectrumCanvas: LIVE FFT telemetry (LiveAudioPlayer) ou FFT-1024 mesuré, ressorts Spring, peak-hold caps, marqueur de lecture & retour haptique.",
+        module = ModuleType.VISUALIZER_STUDIO
+    ),
+    WikiEntry(
         topic = "24 · Visualizer Studio",
         category = WikiCategory.DSP_AUDIO,
         beginner = "Observe le spectre FFT, l'oscilloscope et la corrélation stéréo en temps réel avec diagnostic IA de phase.",
@@ -974,6 +981,9 @@ fun HelpWikiAboutScreen(
                             Text("• Accessibilité & Personnalisation : cibles tactiles >= 48 dp, sémantique TalkBack, taille de texte réglable (85–130 %), 22 thèmes (Cobalt Mix, Terracotta Clay, Monochrome Carbon) et 9 presets vocaux.", style = MaterialTheme.typography.bodySmall)
                             Text("• Profil portable multi-apps MFTH : export/import JSON validé de vos réglages, profils et presets sans jamais exposer vos clés API.", style = MaterialTheme.typography.bodySmall)
                             Text("• Identité & diagnostic : écran de bienvenue, assistant de démarrage 30 s, mode Éco Énergie, journal interne d'erreurs exportable, section « À propos de moi » et Wiki IA interactif.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 8 — Visualiseur de spectre principal & durcissement : spectre 10 octaves animé sur l'écran d'accueil et en mode Simple (barres/courbe, crêtes peak-hold, inspection tactile/glissée en dB avec retour haptique, curseur de lecture), zéro assertion non-nulle non sécurisée, FileProvider/Auto-Backup durcis et zéro avertissement de compilation.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 9 — Services système, Actions rapides, IA & Presets : progression m:ss/m:ss en direct sur le widget et la tuile Paramètres Rapides, chaîne rapide « Podcast & Voix Express », 2 prompts système IA spécialisés (Analyse Spectrale & EQ, Cohérence Album), 3 nouveaux presets curatés (Jazz, R&B/Soul, MP3 192k), correction du débit bitrateKbps/dither lors de l'application d'un preset Export et zéro avertissement de dépréciation dans les services de notification.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 10 — PrivateLM auto-connecté, Export SAF, Santé des pistes & Splash interactif : passerelle officielle PrivateLM avec auto-détection loopback (network_security_config + ACCESS_NETWORK_STATE), export direct vers n'importe quel dossier choisi (Bibliothèque, Export & Batch via SAF OpenDocumentTree), bandeaux minimalistes santé & compatibilité 6 plateformes sur chaque piste, splash MFTH Studio conservé jusqu'au tap utilisateur, boutons plus fins/animés et cartes IA structurées (Problème / Explication / Résultat).", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

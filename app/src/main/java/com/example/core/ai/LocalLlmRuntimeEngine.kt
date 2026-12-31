@@ -105,11 +105,17 @@ object LocalLlmRuntimeEngine {
     @Volatile
     private var activeGenerationJob: Job? = null
 
+    @Volatile
+    private var activeInferenceConfig: LlmInferenceConfig = LlmInferenceConfig()
+
+    private val generationMutex = Mutex()
+
     fun isModelLoaded(): Boolean = _activeModel.value != null
 
     fun getLoadedModelId(): String? = _activeModel.value?.spec?.id
 
     fun cancelActiveGeneration() {
+        runCatching { llamaEngine?.abortGeneration() }
         activeGenerationJob?.cancel(CancellationException("Génération annulée par l'utilisateur"))
         activeGenerationJob = null
         _isGenerating.value = false
@@ -159,6 +165,7 @@ object LocalLlmRuntimeEngine {
             putBoolean("autoUnloadOnLowRam", clamped.autoUnloadOnLowRam)
             putString("systemPrompt", clamped.systemPrompt)
         }.apply()
+        activeInferenceConfig = clamped
         return clamped
     }
 
@@ -181,11 +188,14 @@ object LocalLlmRuntimeEngine {
 
                 val magic = bb.int
                 if (magic != GGUF_MAGIC_LE && magic != GGUF_MAGIC_BE) {
-                    // Check if it's a TFLite file
                     val isTfLite = isTfLiteFile(file)
                     return GgufMetadataInfo(
                         isValidGguf = false,
-                        error = if (isTfLite) "File is a LiteRT/TFLite model (not GGUF)" else "Invalid magic 0x${Integer.toHexString(magic)} (expected GGUF 0x46554747)"
+                        error = if (isTfLite) {
+                            "File is a LiteRT/TFLite model (not GGUF)"
+                        } else {
+                            "Invalid magic 0x${Integer.toHexString(magic)} (expected GGUF 0x46554747)"
+                        }
                     )
                 }
                 val version = bb.int
@@ -198,34 +208,37 @@ object LocalLlmRuntimeEngine {
                 var embLen = 0
                 val keyList = mutableListOf<String>()
 
-                // Read first 64 metadata KV pairs safely
-                val maxKeysToRead = minOf(kvCount, 64L).toInt()
+                val maxKeysToRead = minOf(kvCount.coerceAtLeast(0L), 128L).toInt()
                 for (k in 0 until maxKeysToRead) {
                     if (raf.filePointer >= raf.length() - 8L) break
-                    val keyLen = readGgufString(raf) ?: break
-                    keyList.add(keyLen)
+                    val key = readGgufString(raf, maxLen = 4096) ?: break
+                    keyList.add(key)
 
                     val type = raf.readIntLittleEndian()
-                    when (keyLen) {
-                        "general.architecture" -> {
-                            if (type == 8) arch = readGgufString(raf) ?: arch else skipGgufValue(raf, type)
+                    when {
+                        key == "general.architecture" -> {
+                            if (type == 8) arch = readGgufString(raf, maxLen = 512) ?: arch
+                            else if (!skipGgufValue(raf, type)) break
                         }
-                        "general.name" -> {
-                            if (type == 8) modelName = readGgufString(raf) ?: modelName else skipGgufValue(raf, type)
+                        key == "general.name" -> {
+                            if (type == 8) modelName = readGgufString(raf, maxLen = 2048) ?: modelName
+                            else if (!skipGgufValue(raf, type)) break
                         }
-                        "$arch.context_length", "general.context_length" -> {
+                        key == "general.context_length" ||
+                            key == "$arch.context_length" ||
+                            key.endsWith(".context_length") -> {
                             contextLen = readGgufUintAsInt(raf, type) ?: contextLen
                         }
-                        "$arch.embedding_length" -> {
+                        key == "$arch.embedding_length" ||
+                            key.endsWith(".embedding_length") -> {
                             embLen = readGgufUintAsInt(raf, type) ?: embLen
                         }
                         else -> {
-                            skipGgufValue(raf, type)
+                            if (!skipGgufValue(raf, type)) break
                         }
                     }
                 }
 
-                // Detect quantization hint from filename
                 val quant = detectQuantization(file.name)
 
                 GgufMetadataInfo(
@@ -235,7 +248,7 @@ object LocalLlmRuntimeEngine {
                     modelName = modelName,
                     tensorCount = tensorCount,
                     kvCount = kvCount,
-                    contextLength = contextLen.coerceIn(512, 32768),
+                    contextLength = contextLen.coerceIn(512, 131072),
                     embeddingLength = embLen,
                     quantization = quant,
                     rawKeys = keyList
@@ -263,24 +276,38 @@ object LocalLlmRuntimeEngine {
     private fun detectQuantization(fileName: String): String {
         val upper = fileName.uppercase()
         return when {
+            "IQ4_XS" in upper -> "IQ4_XS (4-bit I-Quant)"
+            "IQ4_NL" in upper -> "IQ4_NL (4-bit I-Quant)"
+            "IQ3_M" in upper || "IQ3_XS" in upper || "IQ3_XXS" in upper -> "IQ3 (3-bit I-Quant)"
+            "IQ2_" in upper -> "IQ2 (2-bit I-Quant)"
             "Q4_K_M" in upper -> "Q4_K_M (4-bit Medium)"
             "Q4_K_S" in upper -> "Q4_K_S (4-bit Small)"
+            "Q4_K" in upper -> "Q4_K (4-bit K-Quant)"
             "Q4_0" in upper -> "Q4_0 (4-bit Standard)"
             "Q4_1" in upper -> "Q4_1 (4-bit)"
             "Q2_K" in upper -> "Q2_K (2-bit Ultra-compact)"
+            "Q3_K_L" in upper -> "Q3_K_L (3-bit Large)"
             "Q3_K_M" in upper -> "Q3_K_M (3-bit Medium)"
+            "Q3_K_S" in upper -> "Q3_K_S (3-bit Small)"
             "Q5_K_M" in upper -> "Q5_K_M (5-bit High)"
+            "Q5_K_S" in upper -> "Q5_K_S (5-bit)"
+            "Q5_0" in upper -> "Q5_0 (5-bit)"
             "Q6_K" in upper -> "Q6_K (6-bit High)"
             "Q8_0" in upper -> "Q8_0 (8-bit High Precision)"
+            "BF16" in upper -> "BF16 (Brain Float 16)"
             "F16" in upper || "FP16" in upper -> "FP16 (Half Float)"
             "F32" in upper || "FP32" in upper -> "FP32 (Full Precision)"
-            else -> "Q4_K_M (Default)"
+            else -> "GGUF Quantized"
         }
     }
 
-    private fun readGgufString(raf: RandomAccessFile): String? {
+    private fun readGgufString(raf: RandomAccessFile, maxLen: Int = 8192): String? {
         val len = raf.readLongLittleEndian()
-        if (len < 0 || len > 2048) return null
+        if (len < 0L || raf.filePointer + len > raf.length()) return null
+        if (len > maxLen.toLong()) {
+            skipBytesExact(raf, len)
+            return null
+        }
         val b = ByteArray(len.toInt())
         raf.readFully(b)
         return b.toString(Charsets.UTF_8)
@@ -303,14 +330,15 @@ object LocalLlmRuntimeEngine {
 
     private fun readGgufUintAsInt(raf: RandomAccessFile, type: Int): Int? {
         return when (type) {
-            0, 1 -> raf.read().coerceAtLeast(0) // UINT8/INT8
-            2, 3 -> { // UINT16/INT16
-                val b0 = raf.read(); val b1 = raf.read()
-                (b0 or (b1 shl 8))
+            0, 1 -> raf.read().coerceAtLeast(0)
+            2, 3 -> {
+                val b0 = raf.read()
+                val b1 = raf.read()
+                if (b0 < 0 || b1 < 0) null else (b0 or (b1 shl 8))
             }
-            4, 5 -> raf.readIntLittleEndian() // UINT32/INT32
-            6 -> raf.readIntLittleEndian() // FLOAT32
-            10, 11 -> raf.readLongLittleEndian().toInt() // UINT64/INT64
+            4, 5 -> raf.readIntLittleEndian()
+            6 -> java.lang.Float.intBitsToFloat(raf.readIntLittleEndian()).toInt()
+            10, 11 -> raf.readLongLittleEndian().toInt()
             else -> {
                 skipGgufValue(raf, type)
                 null
@@ -318,24 +346,51 @@ object LocalLlmRuntimeEngine {
         }
     }
 
-    private fun skipGgufValue(raf: RandomAccessFile, type: Int) {
-        when (type) {
-            0, 1, 7 -> raf.skipBytes(1) // UINT8, INT8, BOOL
-            2, 3 -> raf.skipBytes(2) // UINT16, INT16
-            4, 5, 6 -> raf.skipBytes(4) // UINT32, INT32, FLOAT32
-            8 -> { // STRING
+    private fun ggufFixedElementSize(type: Int): Long = when (type) {
+        0, 1, 7 -> 1L
+        2, 3 -> 2L
+        4, 5, 6 -> 4L
+        10, 11, 12 -> 8L
+        else -> -1L
+    }
+
+    private fun skipBytesExact(raf: RandomAccessFile, bytesToSkip: Long): Boolean {
+        if (bytesToSkip < 0L) return false
+        if (bytesToSkip == 0L) return true
+        val target = raf.filePointer + bytesToSkip
+        if (target < 0L || target > raf.length()) return false
+        raf.seek(target)
+        return true
+    }
+
+    private fun skipGgufValue(raf: RandomAccessFile, type: Int, depth: Int = 0): Boolean {
+        if (depth > 8 || raf.filePointer >= raf.length()) return false
+        val fixed = ggufFixedElementSize(type)
+        if (fixed > 0L) {
+            return skipBytesExact(raf, fixed)
+        }
+        return when (type) {
+            8 -> {
                 val len = raf.readLongLittleEndian()
-                if (len in 0L..65536L) raf.skipBytes(len.toInt())
+                len in 0L..8_388_608L && skipBytesExact(raf, len)
             }
-            9 -> { // ARRAY
+            9 -> {
                 val itemType = raf.readIntLittleEndian()
                 val count = raf.readLongLittleEndian()
-                if (count in 0L..1000L) {
-                    for (i in 0 until count.toInt()) skipGgufValue(raf, itemType)
+                if (count < 0L) return false
+                if (count == 0L) return true
+                val elemSize = ggufFixedElementSize(itemType)
+                if (elemSize > 0L) {
+                    val totalBytes = if (count <= Long.MAX_VALUE / elemSize) count * elemSize else return false
+                    return skipBytesExact(raf, totalBytes)
                 }
+                if (count > 500_000L) return false
+                for (i in 0 until count.toInt()) {
+                    if (!skipGgufValue(raf, itemType, depth + 1)) return false
+                }
+                true
             }
-            10, 11, 12 -> raf.skipBytes(8) // UINT64, INT64, FLOAT64
-            else -> raf.skipBytes(4)
+            else -> false
         }
     }
 
@@ -347,7 +402,8 @@ object LocalLlmRuntimeEngine {
         context: Context,
         spec: LocalModelSpec,
         modelFile: File,
-        contextLimit: Int = 1024
+        contextLimit: Int = -1,
+        allowRamOverride: Boolean = true
     ): Result<ActiveLoadedModel> = runtimeMutex.withLock {
         withContext(Dispatchers.IO) {
             _runtimeStatus.value = LlmRuntimeStatus.LOADING
@@ -361,7 +417,13 @@ object LocalLlmRuntimeEngine {
                 val profile = com.example.core.runtime.HardwareAdaptationEngine.detect(context)
                 val adaptiveCfg = com.example.core.runtime.HardwareAdaptationEngine.resolveDspConfig(profile)
                 val mem = ModelOrchestrator.readDeviceMemory(context)
-                val memoryCheck = ModelOrchestrator.canLoadModel(spec, mem.availableRamMb, mem.lowMemory, profile.totalRamMb)
+                val memoryCheck = ModelOrchestrator.canLoadModel(
+                    spec = spec,
+                    availableRamMb = mem.availableRamMb,
+                    lowMemory = mem.lowMemory,
+                    totalRamMb = profile.totalRamMb,
+                    allowUserOverride = allowRamOverride
+                )
                 require(memoryCheck.first) { memoryCheck.second ?: "Insufficient memory for model" }
 
                 val engine = llamaEngine ?: AiChat.getInferenceEngine(context).also { llamaEngine = it }
@@ -372,19 +434,44 @@ object LocalLlmRuntimeEngine {
                 if (initState is InferenceEngine.State.Error) {
                     throw initState.exception
                 }
+                if (engine.state.value is InferenceEngine.State.ModelReady) {
+                    runCatching { engine.cleanUp() }
+                }
 
                 val cfg = getInferenceConfig(context)
-                val targetCtx = if (contextLimit == 1024) maxOf(adaptiveCfg.defaultLlmContextTokens, cfg.contextLength) else contextLimit
+                activeInferenceConfig = cfg
+                engine.configure(
+                    threads = cfg.threads,
+                    batchSize = cfg.batchSize,
+                    useMmap = cfg.useMmap,
+                    temperature = cfg.temperature,
+                    topP = cfg.topP,
+                    topK = cfg.topK,
+                    repeatPenalty = cfg.repeatPenalty
+                )
+
+                val requestedCtx = if (contextLimit > 0) {
+                    contextLimit
+                } else {
+                    maxOf(adaptiveCfg.defaultLlmContextTokens, cfg.contextLength)
+                }
+                val memoryCappedCtx = if (contextLimit <= 0 && mem.availableRamMb in 1L..1500L && spec.ramInferenceEstimateMb > mem.availableRamMb) {
+                    minOf(requestedCtx, 1024)
+                } else {
+                    requestedCtx
+                }
                 val effectiveContextLimit = minOf(
-                    targetCtx.coerceIn(512, 8192),
-                    metadata.contextLength
+                    memoryCappedCtx.coerceIn(InferenceEngine.MIN_CONTEXT_SIZE, InferenceEngine.MAX_CONTEXT_SIZE),
+                    metadata.contextLength.coerceAtLeast(InferenceEngine.MIN_CONTEXT_SIZE)
                 )
                 engine.loadModel(modelFile.absolutePath, effectiveContextLimit)
 
-                val ramMb = max(
-                    spec.ramLoadEstimateMb.toLong(),
-                    (modelFile.length() / (1024L * 1024L)) + 120L
-                )
+                val sizeMb = (modelFile.length() / (1024L * 1024L)).coerceAtLeast(1L)
+                val ramMb = if (cfg.useMmap) {
+                    maxOf(sizeMb + 96L, 180L)
+                } else {
+                    maxOf(spec.ramLoadEstimateMb.toLong(), sizeMb + 140L)
+                }
                 val active = ActiveLoadedModel(
                     spec = spec,
                     modelFile = modelFile,
@@ -396,27 +483,38 @@ object LocalLlmRuntimeEngine {
                 _runtimeStatus.value = LlmRuntimeStatus.RUNNING
                 active
             }.onFailure { err ->
-                _lastRuntimeError.value = err.message ?: "Échec de chargement du modèle"
+                val rawMsg = err.message ?: "Échec de chargement du modèle"
+                val friendlyMsg = if (err is UnsatisfiedLinkError || rawMsg.contains("Failed to link llama.cpp", ignoreCase = true)) {
+                    "Bibliothèque native llama.cpp absente sur cet appareil ($rawMsg). Utilisez PrivateLM en secours."
+                } else {
+                    rawMsg
+                }
+                _lastRuntimeError.value = friendlyMsg
                 _runtimeStatus.value = LlmRuntimeStatus.ERROR
-                com.example.core.runtime.UaoErrorLogStore.log(context, "LOCAL_LLM", "loadModel failed (${spec.name}): ${err.message}", err)
+                com.example.core.runtime.UaoErrorLogStore.log(context, "LOCAL_LLM", "loadModel failed (${spec.name}): $friendlyMsg", err)
             }
         }
     }
 
     fun unloadModel() {
         cancelActiveGeneration()
-        val engine = llamaEngine
-        if (engine != null) {
-            if (engine.state.value is InferenceEngine.State.ModelReady ||
-                engine.state.value is InferenceEngine.State.Error
-            ) {
-                engine.cleanUp()
+        synchronized(this) {
+            val engine = llamaEngine
+            if (engine != null) {
+                runCatching {
+                    val st = engine.state.value
+                    if (st !is InferenceEngine.State.Uninitialized &&
+                        st !is InferenceEngine.State.Initializing &&
+                        st !is InferenceEngine.State.Initialized
+                    ) {
+                        engine.cleanUp()
+                    }
+                }
             }
+            _activeModel.value = null
+            _lastRuntimeError.value = null
+            _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         }
-        _activeModel.value = null
-        _lastRuntimeError.value = null
-        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
-        System.gc()
     }
 
     suspend fun deleteModelFile(file: File, specId: String): Boolean = runtimeMutex.withLock {
@@ -430,17 +528,22 @@ object LocalLlmRuntimeEngine {
 
     private fun unloadModelInternal() {
         cancelActiveGeneration()
-        val engine = llamaEngine
-        if (engine != null) {
-            if (engine.state.value is InferenceEngine.State.ModelReady ||
-                engine.state.value is InferenceEngine.State.Error
-            ) {
-                engine.cleanUp()
+        synchronized(this) {
+            val engine = llamaEngine
+            if (engine != null) {
+                runCatching {
+                    val st = engine.state.value
+                    if (st !is InferenceEngine.State.Uninitialized &&
+                        st !is InferenceEngine.State.Initializing &&
+                        st !is InferenceEngine.State.Initialized
+                    ) {
+                        engine.cleanUp()
+                    }
+                }
             }
+            _activeModel.value = null
+            _runtimeStatus.value = LlmRuntimeStatus.STOPPED
         }
-        _activeModel.value = null
-        _runtimeStatus.value = LlmRuntimeStatus.STOPPED
-        System.gc()
     }
 
     // -------------------------------------------------------------------------
@@ -455,7 +558,7 @@ object LocalLlmRuntimeEngine {
         val startedAt = System.currentTimeMillis()
         val memoryBefore = ModelOrchestrator.readDeviceMemory(context)
         try {
-            val loadResult = loadModel(context, spec, modelFile, contextLimit = 512)
+            val loadResult = loadModel(context, spec, modelFile, contextLimit = 512, allowRamOverride = true)
             val active = loadResult.getOrThrow()
             val engine = llamaEngine ?: throw IllegalStateException("llama.cpp engine unavailable")
             engine.setSystemPrompt(
@@ -512,44 +615,48 @@ object LocalLlmRuntimeEngine {
 
     suspend fun generateText(
         prompt: String,
-        maxTokens: Int = 128,
+        maxTokens: Int = activeInferenceConfig.maxOutputTokens,
         systemPromptOverride: String? = null,
         onToken: (String) -> Unit = {}
-    ): String = withContext(Dispatchers.IO) {
-        val engine = llamaEngine ?: throw IllegalStateException("No local llama.cpp model loaded")
-        if (_activeModel.value == null) throw IllegalStateException("No local llama.cpp model loaded")
-        if (engine.state.value !is InferenceEngine.State.ModelReady) {
-            throw IllegalStateException("Loaded model is not ready")
-        }
-        val sys = systemPromptOverride?.takeIf { it.isNotBlank() }
-            ?: "You are UAO Audio Studio. Use only the supplied technical context."
-        activeGenerationJob = coroutineContext[Job]
-        _isGenerating.value = true
-        _runtimeStatus.value = LlmRuntimeStatus.RUNNING
-        _lastRuntimeError.value = null
-        try {
-            engine.setSystemPrompt(sys)
-            val response = StringBuilder()
-            engine.sendUserPrompt(prompt, predictLength = maxTokens.coerceIn(16, 2048)).collect { token ->
-                if (token.isNotEmpty()) {
-                    response.append(token)
-                    onToken(token)
-                }
+    ): String = generationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val engine = llamaEngine ?: throw IllegalStateException("No local llama.cpp model loaded")
+            if (_activeModel.value == null) throw IllegalStateException("No local llama.cpp model loaded")
+            if (engine.state.value !is InferenceEngine.State.ModelReady) {
+                throw IllegalStateException("Loaded model is not ready")
             }
-            response.toString()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            _lastRuntimeError.value = e.message ?: "Erreur inférence LLM locale"
-            _runtimeStatus.value = LlmRuntimeStatus.ERROR
-            throw e
-        } finally {
-            activeGenerationJob = null
-            _isGenerating.value = false
-            if (_activeModel.value != null && _runtimeStatus.value != LlmRuntimeStatus.ERROR) {
-                _runtimeStatus.value = LlmRuntimeStatus.RUNNING
-            } else if (_activeModel.value == null) {
-                _runtimeStatus.value = LlmRuntimeStatus.STOPPED
+            val sys = systemPromptOverride?.takeIf { it.isNotBlank() }
+                ?: activeInferenceConfig.systemPrompt.ifBlank {
+                    "You are UAO Audio Studio. Use only the supplied technical context."
+                }
+            activeGenerationJob = coroutineContext[Job]
+            _isGenerating.value = true
+            _runtimeStatus.value = LlmRuntimeStatus.RUNNING
+            _lastRuntimeError.value = null
+            try {
+                engine.setSystemPrompt(sys)
+                val response = StringBuilder()
+                engine.sendUserPrompt(prompt, predictLength = maxTokens.coerceIn(16, 2048)).collect { token ->
+                    if (token.isNotEmpty()) {
+                        response.append(token)
+                        onToken(token)
+                    }
+                }
+                response.toString()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _lastRuntimeError.value = e.message ?: "Erreur inférence LLM locale"
+                _runtimeStatus.value = LlmRuntimeStatus.ERROR
+                throw e
+            } finally {
+                activeGenerationJob = null
+                _isGenerating.value = false
+                if (_activeModel.value != null && _runtimeStatus.value != LlmRuntimeStatus.ERROR) {
+                    _runtimeStatus.value = LlmRuntimeStatus.RUNNING
+                } else if (_activeModel.value == null) {
+                    _runtimeStatus.value = LlmRuntimeStatus.STOPPED
+                }
             }
         }
     }
@@ -568,21 +675,27 @@ object LocalLlmRuntimeEngine {
         runCatching {
             targetDir.mkdirs()
             val sanitized = PathSecurity.sanitizeFileName(originalFileName, "imported_model.gguf")
-            val ext = sanitized.substringAfterLast('.', "").lowercase()
-            val allowedExts = setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin")
-            require(ext in allowedExts || ext.isEmpty()) {
-                "Format non supporté (.$ext). Utilisez .gguf, .litertlm, .tflite, .task, .onnx ou .bin."
-            }
-            val targetFile = PathSecurity.uniqueNonOverwritingFile(targetDir, sanitized)
+            val rawExt = sanitized.substringAfterLast('.', "").lowercase()
+            val blockedNonModelExts = setOf(
+                "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
+                "pdf", "doc", "docx", "txt", "md", "json", "xml", "csv", "html",
+                "jpg", "jpeg", "png", "gif", "webp", "svg",
+                "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "mkv", "mov",
+                "apk", "aab", "dex", "so"
+            )
 
-            // Copy safely into private storage without touching original
+            // Copy safely into private storage while streaming SHA-256 hash in a single pass
             val tempFile = File.createTempFile("uao_import_", ".part", targetDir)
             try {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
                 tempFile.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     var read: Int
                     while (inputStream.read(buf).also { read = it } != -1) {
-                        out.write(buf, 0, read)
+                        if (read > 0) {
+                            digest.update(buf, 0, read)
+                            out.write(buf, 0, read)
+                        }
                     }
                     out.flush()
                 }
@@ -590,14 +703,35 @@ object LocalLlmRuntimeEngine {
                 val sizeBytes = tempFile.length()
                 require(sizeBytes > 32L) { "Le fichier modèle importé est vide ou corrompu." }
 
-                val sha256 = PathSecurity.sha256(tempFile)
+                val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 val ggufMeta = parseGgufHeader(tempFile)
-                val isTfLite = isTfLiteFile(tempFile) || ext in setOf("tflite", "litertlm", "task")
+                val isTfLiteHeader = isTfLiteFile(tempFile)
 
-                if (ext == "gguf") {
+                val knownModelExts = setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin", "model", "weights")
+                val hasValidMagic = ggufMeta.isValidGguf || isTfLiteHeader
+                if (!hasValidMagic && (rawExt in blockedNonModelExts || (rawExt.isNotEmpty() && rawExt !in knownModelExts))) {
+                    throw IllegalArgumentException(
+                        "Format non supporté (.$rawExt). Utilisez .gguf, .litertlm, .tflite, .task, .onnx ou .bin."
+                    )
+                }
+
+                if (rawExt == "gguf") {
                     require(ggufMeta.isValidGguf) { ggufMeta.error ?: "En-tête GGUF invalide." }
                 }
 
+                val normalizedFileName = when {
+                    ggufMeta.isValidGguf && !sanitized.endsWith(".gguf", ignoreCase = true) -> {
+                        PathSecurity.sanitizeFileName("${sanitized.substringBeforeLast('.', sanitized)}.gguf", "imported_model.gguf")
+                    }
+                    isTfLiteHeader && rawExt.isEmpty() -> {
+                        PathSecurity.sanitizeFileName("$sanitized.tflite", "imported_model.tflite")
+                    }
+                    else -> sanitized
+                }
+                val finalExt = normalizedFileName.substringAfterLast('.', "").lowercase()
+                val isTfLite = isTfLiteHeader || finalExt in setOf("tflite", "litertlm", "task")
+
+                val targetFile = PathSecurity.uniqueNonOverwritingFile(targetDir, normalizedFileName)
                 PathSecurity.atomicCreateNew(tempFile, targetFile, targetDir) { f ->
                     require(f.length() == sizeBytes) { "Échec d'atomicité lors de l'import du modèle." }
                 }
@@ -609,23 +743,23 @@ object LocalLlmRuntimeEngine {
                     else -> ModelCategory.LLM
                 }
                 val ramLoad = when {
-                    ggufMeta.isValidGguf -> maxOf(sizeMb + 120, 200)
-                    else -> maxOf(sizeMb + 64, 128)
+                    ggufMeta.isValidGguf -> maxOf(sizeMb + 80, 160)
+                    else -> maxOf(sizeMb + 48, 128)
                 }
                 val ramInf = when {
-                    ggufMeta.isValidGguf -> maxOf(sizeMb * 2, 450)
-                    else -> maxOf((sizeMb * 3) / 2, 220)
+                    ggufMeta.isValidGguf -> maxOf((sizeMb * 115) / 100 + 140, 280)
+                    else -> maxOf((sizeMb * 12) / 10 + 96, 200)
                 }
                 val runtimeLabel = when {
                     ggufMeta.isValidGguf -> "llama.cpp (GGUF · Compatible PrivateLM)"
                     isTfLite -> "LiteRT / TFLite"
-                    ext == "onnx" -> "ONNX (Fichier utilisateur)"
-                    else -> "Modèle binaire local ($ext)"
+                    finalExt == "onnx" -> "ONNX (Fichier utilisateur)"
+                    else -> "Modèle binaire local ($finalExt)"
                 }
                 val formatLabel = when {
                     ggufMeta.isValidGguf -> "GGUF v${ggufMeta.version}"
                     isTfLite -> "TFLite / LiteRT"
-                    else -> ext.uppercase().ifBlank { "BIN" }
+                    else -> finalExt.uppercase().ifBlank { "BIN" }
                 }
                 val displayModelName = if (ggufMeta.isValidGguf && ggufMeta.modelName.isNotBlank()) {
                     ggufMeta.modelName
@@ -649,7 +783,7 @@ object LocalLlmRuntimeEngine {
                     sourceUrl = "SAF Storage",
                     fileName = targetFile.name,
                     expectedSha256 = sha256,
-                    compatibility = if (ramInf > 1200) RamCompatibility.CAUTION else RamCompatibility.RECOMMENDED,
+                    compatibility = if (ramInf > 2800) RamCompatibility.CAUTION else RamCompatibility.RECOMMENDED,
                     tasks = if (ggufMeta.isValidGguf) {
                         "Modèle GGUF ($archLabel · ctx ${ggufMeta.contextLength}) compatible UAO & PrivateLM"
                     } else {
@@ -663,7 +797,7 @@ object LocalLlmRuntimeEngine {
                     isCustom = true,
                     sourceType = "SAF_IMPORT",
                     architecture = archLabel,
-                    recommendedRamMb = (ramInf * 14) / 10
+                    recommendedRamMb = ramInf + 256
                 )
 
                 ModelCatalog.registerCustomModel(context, spec)

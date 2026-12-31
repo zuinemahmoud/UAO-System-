@@ -149,7 +149,7 @@ fun AiCenterDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.testTag("ai_center_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Fermer")
                     }
                 }
 

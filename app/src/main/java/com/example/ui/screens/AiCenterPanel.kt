@@ -278,14 +278,42 @@ fun AiCenterPanel(
             }
         }
 
-        // 2. PrivateLM Android Compatibility Card
+        // 2. Official Integrated PrivateLM Auto-Bridge & Android Network Authority Card
         item {
+            val bridgeStatus by PrivateLmAutoBridge.status.collectAsState()
+            val bridgeTint = when {
+                bridgeStatus.isConnected -> NominalGreen
+                bridgeStatus.state == PrivateLmConnectionState.ERROR -> MaterialTheme.colorScheme.error
+                else -> PeakAmber
+            }
+            val hasInternet = remember(context) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.INTERNET
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            val hasNetState = remember(context) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.ACCESS_NETWORK_STATE
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            val authorityLine = remember(hasInternet, hasNetState) {
+                PrivateLmAutoBridge.explainNetworkAuthority(hasInternet, hasNetState)
+            }
+            LaunchedEffect(bridgeStatus.isConnected, bridgeStatus.port, bridgeStatus.activeModel) {
+                if (bridgeStatus.isConnected && bridgeStatus.port != null) {
+                    privateLmPortDraft = bridgeStatus.port.toString()
+                    if (bridgeStatus.activeModel.isNotBlank()) privateLmModelDraft = bridgeStatus.activeModel
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .border(1.2.dp, bridgeTint.copy(alpha = if (bridgeStatus.isConnected) 0.55f else 0.35f), RoundedCornerShape(14.dp))
                     .testTag("ai_center_privatelms_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -294,17 +322,112 @@ fun AiCenterPanel(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                "Compatibilité PrivateLM (Android Small LLMs)",
+                                "Passerelle Officielle PrivateLM",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Connectez UAO au serveur local PrivateLM / llama.cpp sur Android (127.0.0.1) ou partagez les mêmes fichiers .gguf dans le Centre LLM.",
+                                "Auto-connexion transparente dès le démarrage de PrivateLM sur cet appareil (127.0.0.1).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bridgeTint.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                AnimatedPulseDot(color = bridgeTint, size = 7.dp)
+                                Text(
+                                    text = if (bridgeStatus.isConnected) "Connecté :${bridgeStatus.port}" else bridgeStatus.state.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = bridgeTint
+                                )
+                            }
+                        }
+                    }
+
+                    // Live status & latency diagnostic
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = bridgeTint.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = bridgeStatus.diagnosticMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = bridgeTint,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (hasInternet && hasNetState) Icons.Default.VerifiedUser else Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = if (hasInternet && hasNetState) NominalGreen else PeakAmber,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = authorityLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    AiCenterSwitchRow(
+                        title = "Auto-connexion PrivateLM en arrière-plan",
+                        subtitle = "Détecte et active automatiquement la passerelle locale dès qu'un serveur démarre.",
+                        checked = bridgeStatus.autoConnectEnabled,
+                        tag = "privatelms_auto_connect_switch"
+                    ) { enabled ->
+                        PrivateLmAutoBridge.setAutoConnectEnabled(context, enabled)
+                        statusBanner = if (enabled) {
+                            "Auto-connexion PrivateLM activée : UAO surveille 127.0.0.1 automatiquement."
+                        } else {
+                            "Auto-connexion PrivateLM en pause."
+                        }
+                    }
+
+                    // Model chips discovered automatically
+                    val allModels = remember(bridgeStatus.discoveredModels, privateLmReport?.discoveredModels) {
+                        (bridgeStatus.discoveredModels + privateLmReport?.discoveredModels.orEmpty()).distinct()
+                    }
+                    if (allModels.isNotEmpty()) {
+                        Text(
+                            "Modèles PrivateLM détectés (${allModels.size}) :",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(allModels) { mName ->
+                                val selected = bridgeStatus.activeModel == mName || privateLmModelDraft == mName
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        privateLmModelDraft = mName
+                                        PrivateLmAutoBridge.selectActiveModel(context, mName)
+                                        refreshTick++
+                                        statusBanner = "Modèle PrivateLM actif : $mName"
+                                    },
+                                    label = { Text(mName, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
                         }
                     }
 
@@ -314,39 +437,41 @@ fun AiCenterPanel(
                             onValueChange = { privateLmPortDraft = it.filter { ch -> ch.isDigit() }.take(5) },
                             label = { Text("Port local") },
                             singleLine = true,
-                            modifier = Modifier.weight(0.36f).testTag("privatelms_port_input")
+                            modifier = Modifier.weight(0.34f).testTag("privatelms_port_input")
                         )
                         OutlinedTextField(
                             value = privateLmModelDraft,
                             onValueChange = { privateLmModelDraft = it },
                             label = { Text("Modèle PrivateLM") },
                             singleLine = true,
-                            modifier = Modifier.weight(0.64f).testTag("privatelms_model_input")
+                            modifier = Modifier.weight(0.66f).testTag("privatelms_model_input")
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 scanningPrivateLm = true
                                 scope.launch {
+                                    val live = PrivateLmAutoBridge.probeAndConnectNow(context, autoActivateProvider = true)
                                     val report = MultiAiHttpClient.probePrivateLmPorts()
                                     privateLmReport = report
                                     scanningPrivateLm = false
-                                    if (report.activePorts.isNotEmpty()) {
-                                        val firstPort = report.activePorts.first()
-                                        privateLmPortDraft = firstPort.port.toString()
-                                        firstPort.models.firstOrNull()?.let { privateLmModelDraft = it }
+                                    if (live.port != null) {
+                                        privateLmPortDraft = live.port.toString()
+                                        if (live.activeModel.isNotBlank()) privateLmModelDraft = live.activeModel
                                     }
-                                    statusBanner = report.summary
+                                    refreshTick++
+                                    statusBanner = live.diagnosticMessage
                                 }
                             },
                             enabled = !scanningPrivateLm,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("privatelms_scan_button")
                         ) {
-                            Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (scanningPrivateLm) "Scan…" else "Scanner ports")
+                            Text(if (scanningPrivateLm) "Scan…" else "Reconnecter", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                         }
                         Button(
                             onClick = {
@@ -362,29 +487,12 @@ fun AiCenterPanel(
                                 statusBanner = note
                                 onMessage(note)
                             },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("privatelms_activate_button")
                         ) {
                             Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Activer PrivateLM")
-                        }
-                    }
-
-                    privateLmReport?.let { rep ->
-                        Text(
-                            rep.summary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (rep.activePorts.isNotEmpty()) NominalGreen else PeakAmber
-                        )
-                        if (rep.discoveredModels.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(rep.discoveredModels) { mName ->
-                                    AssistChip(
-                                        onClick = { privateLmModelDraft = mName },
-                                        label = { Text(mName, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
+                            Text("Forcer ce port", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

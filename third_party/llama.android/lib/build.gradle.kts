@@ -7,12 +7,34 @@ android {
     compileSdk = 37
 
     val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
-    val hasNdkAndCmake = sdkRoot != null &&
-        file("$sdkRoot/ndk/29.0.13113456").isDirectory &&
-        file("$sdkRoot/cmake/3.31.6").isDirectory
+    val detectedNdkVersion = sdkRoot?.let { root ->
+        val ndkDir = file("$root/ndk")
+        when {
+            file("$root/ndk/29.0.13113456").isDirectory -> "29.0.13113456"
+            ndkDir.isDirectory -> ndkDir.listFiles()
+                ?.filter { it.isDirectory && file("${it.absolutePath}/toolchains").isDirectory }
+                ?.map { it.name }
+                ?.sortedDescending()
+                ?.firstOrNull()
+            else -> null
+        }
+    }
+    val detectedCmakeVersion = sdkRoot?.let { root ->
+        val cmakeDir = file("$root/cmake")
+        when {
+            file("$root/cmake/3.31.6").isDirectory -> "3.31.6"
+            cmakeDir.isDirectory -> cmakeDir.listFiles()
+                ?.filter { it.isDirectory && file("${it.absolutePath}/bin/cmake").exists() }
+                ?.map { it.name }
+                ?.sortedDescending()
+                ?.firstOrNull()
+            else -> null
+        }
+    }
+    val hasNdkAndCmake = detectedNdkVersion != null && detectedCmakeVersion != null
 
     if (hasNdkAndCmake) {
-        ndkVersion = "29.0.13113456"
+        ndkVersion = detectedNdkVersion!!
     }
 
     defaultConfig {
@@ -48,7 +70,7 @@ android {
         externalNativeBuild {
             cmake {
                 path("src/main/cpp/CMakeLists.txt")
-                version = "3.31.6"
+                version = detectedCmakeVersion!!
             }
         }
     }

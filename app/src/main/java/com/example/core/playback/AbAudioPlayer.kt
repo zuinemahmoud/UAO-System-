@@ -40,11 +40,33 @@ data class PlaybackState(
     val durationMs: Int = 0,
     val playbackSpeed: Float = 1.0f,
     val isLooping: Boolean = false,
+    val isRegionLooping: Boolean = false,
+    val loopStartMs: Int? = null,
+    val loopEndMs: Int? = null,
     val monoPreview: Boolean = false,
     val gainCompensationDb: Float = 0f,
     val volume: Float = 1.0f,
     val error: String? = null
 )
+
+/**
+ * Pure helper returning the loop start timestamp when playback crosses the end of
+ * an active A–B region loop, or null when no jump is needed.
+ */
+fun computeRegionLoopSeekMs(
+    positionMs: Int,
+    durationMs: Int,
+    loopStartMs: Int?,
+    loopEndMs: Int?,
+    enabled: Boolean
+): Int? {
+    if (!enabled || loopStartMs == null || loopEndMs == null) return null
+    val safeDur = durationMs.coerceAtLeast(0)
+    val start = if (safeDur > 0) loopStartMs.coerceIn(0, safeDur) else loopStartMs.coerceAtLeast(0)
+    val end = if (safeDur > 0) loopEndMs.coerceIn(0, safeDur) else loopEndMs.coerceAtLeast(0)
+    if (end - start < 100) return null
+    return if (positionMs >= end) start else null
+}
 
 /**
  * Unified non-destructive A/B/C comparative audio player (hardened audio comfort edition):
@@ -657,6 +679,26 @@ class AbAudioPlayer(private val context: Context? = null) {
 
     fun toggleLoop() = setLooping(!_state.value.isLooping)
 
+    fun setRegionLoop(startMs: Int?, endMs: Int?, enabled: Boolean) {
+        val dur = _state.value.durationMs.coerceAtLeast(0)
+        val safeStart = startMs?.let { if (dur > 0) it.coerceIn(0, dur) else it.coerceAtLeast(0) }
+        val safeEnd = endMs?.let { if (dur > 0) it.coerceIn(0, dur) else it.coerceAtLeast(0) }
+        val valid = enabled && safeStart != null && safeEnd != null && (safeEnd - safeStart) >= 100
+        _state.value = _state.value.copy(
+            isRegionLooping = valid,
+            loopStartMs = safeStart,
+            loopEndMs = safeEnd
+        )
+    }
+
+    fun clearRegionLoop() {
+        _state.value = _state.value.copy(
+            isRegionLooping = false,
+            loopStartMs = null,
+            loopEndMs = null
+        )
+    }
+
     fun toggleMonoPreview() {
         val next = !_state.value.monoPreview
         _state.value = _state.value.copy(monoPreview = next)
@@ -774,10 +816,24 @@ class AbAudioPlayer(private val context: Context? = null) {
         val mp = player ?: return
         runCatching {
             if (mp.isPlaying) {
-                _state.value = _state.value.copy(
-                    positionMs = mp.currentPosition.coerceAtLeast(0),
-                    durationMs = mp.duration.coerceAtLeast(0)
+                val curPos = mp.currentPosition.coerceAtLeast(0)
+                val curDur = mp.duration.coerceAtLeast(0)
+                val curState = _state.value
+                val wrapTarget = computeRegionLoopSeekMs(
+                    positionMs = curPos,
+                    durationMs = curDur,
+                    loopStartMs = curState.loopStartMs,
+                    loopEndMs = curState.loopEndMs,
+                    enabled = curState.isRegionLooping
                 )
+                if (wrapTarget != null) {
+                    seekTo(wrapTarget)
+                } else {
+                    _state.value = curState.copy(
+                        positionMs = curPos,
+                        durationMs = curDur
+                    )
+                }
             }
         }
     }

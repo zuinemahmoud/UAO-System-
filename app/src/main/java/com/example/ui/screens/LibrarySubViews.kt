@@ -30,6 +30,7 @@ import com.example.core.library.TrackEditionInfo
 import com.example.core.metadata.TrackArtworkImage
 import com.example.core.models.AudioTrackItem
 import com.example.data.db.PlaylistEntity
+import com.example.ui.components.TrackHealthStrip
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.NominalGreen
@@ -210,7 +211,8 @@ fun TrackDetailsStudioCard(
     onDelete: () -> Unit,
     editionInfo: TrackEditionInfo? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null
 ) {
     var queueMenuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -420,10 +422,17 @@ fun TrackDetailsStudioCard(
                 }
             }
 
-            // Studio Quick Actions Row
+            // Minimalist Track Health & 6-Platform Compatibility Strip
+            TrackHealthStrip(
+                track = track,
+                onAnalyze = onAnalyze,
+                onMaster = onMaster
+            )
+
+            // Studio Quick Actions Row (compact visual density, >=48dp touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onToggleMulti, modifier = Modifier.size(48.dp)) {
@@ -431,22 +440,43 @@ fun TrackDetailsStudioCard(
                         imageVector = if (isMultiSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
                         contentDescription = "Sélectionner",
                         tint = if (isMultiSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 OutlinedButton(
                     onClick = onAnalyze,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Analyser", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onMaster,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Master", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                if (onExport != null) {
+                    FilledTonalButton(
+                        onClick = onExport,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("track_export_btn_${track.id}"),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FileDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text("Exporter", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
                 }
                 IconButton(onClick = onQuickActions, modifier = Modifier.size(48.dp)) {
                     Icon(
@@ -768,7 +798,8 @@ fun TrackCompactListRow(
     onDelete: () -> Unit,
     editionInfo: TrackEditionInfo? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -897,6 +928,13 @@ fun TrackCompactListRow(
                         leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
                         onClick = { menuExpanded = false; onMaster() }
                     )
+                    if (onExport != null) {
+                        DropdownMenuItem(
+                            text = { Text("Exporter vers un dossier…") },
+                            leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { menuExpanded = false; onExport() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Quick Actions") },
                         leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) },
