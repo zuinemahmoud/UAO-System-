@@ -15,13 +15,13 @@ import kotlin.math.tanh
 import kotlin.math.PI
 
 enum class EditorOpType(val label: String) {
-    TRIM("Trim to Selection"),
-    SILENCE_SELECTION("Silence Selection"),
-    FADE_IN_OUT("Fade In / Out"),
-    REVERSE("Reverse Audio"),
-    NORMALIZE("Normalize (-1 dBFS)"),
-    GAIN("Gain Adjust"),
-    SPLIT_EXPORT("Split (Save Segment)")
+    TRIM("Couper la sélection"),
+    SILENCE_SELECTION("Rendre muet"),
+    FADE_IN_OUT("Fondu E/S"),
+    REVERSE("Inverser"),
+    NORMALIZE("Normaliser (-1 dBFS)"),
+    GAIN("Régler le gain"),
+    SPLIT_EXPORT("Scinder (segment)")
 }
 
 data class EditorStepRecord(
@@ -33,12 +33,19 @@ data class EditorStepRecord(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+data class LabeledWaveformMarker(
+    val fraction: Float,
+    val label: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class EditorProjectSnapshot(
     val trackName: String,
     val startFraction: Float = 0f,
     val endFraction: Float = 1f,
     val markers: List<Float> = emptyList(),
-    val history: List<EditorStepRecord> = emptyList()
+    val history: List<EditorStepRecord> = emptyList(),
+    val labeledMarkers: List<LabeledWaveformMarker> = emptyList()
 )
 
 /**
@@ -606,6 +613,22 @@ object AudioEditorEngine {
 
     fun exportProjectJson(snapshot: EditorProjectSnapshot): String {
         val markersArr = JSONArray().apply { snapshot.markers.forEach { put(it.toDouble()) } }
+        val labeledArr = JSONArray().apply {
+            val resolved = if (snapshot.labeledMarkers.isNotEmpty()) {
+                snapshot.labeledMarkers
+            } else {
+                snapshot.markers.mapIndexed { idx, frac ->
+                    LabeledWaveformMarker(frac, "Marqueur ${idx + 1}")
+                }
+            }
+            resolved.forEach { m ->
+                put(JSONObject().apply {
+                    put("fraction", m.fraction.coerceIn(0f, 1f).toDouble())
+                    put("label", m.label.trim().ifBlank { "Marqueur" })
+                    put("createdAtMs", m.createdAtMs)
+                })
+            }
+        }
         val histArr = JSONArray().apply {
             snapshot.history.forEach { s ->
                 put(JSONObject().apply {
@@ -624,7 +647,79 @@ object AudioEditorEngine {
             put("startFraction", snapshot.startFraction.toDouble())
             put("endFraction", snapshot.endFraction.toDouble())
             put("markers", markersArr)
+            put("labeledMarkers", labeledArr)
             put("history", histArr)
         }.toString(2)
     }
+
+    /**
+     * Parses a saved editor project JSON (supports both v1 legacy float markers
+     * and v2 named [LabeledWaveformMarker] records).
+     */
+    fun importProjectJson(rawJson: String): EditorProjectSnapshot? = runCatching {
+        val obj = JSONObject(rawJson)
+        val trackName = obj.optString("trackName", "sans_titre")
+        val startFrac = obj.optDouble("startFraction", 0.0).toFloat().coerceIn(0f, 0.99f)
+        val endFrac = obj.optDouble("endFraction", 1.0).toFloat().coerceIn((startFrac + 0.005f).coerceAtMost(1f), 1f)
+
+        val labeledList = mutableListOf<LabeledWaveformMarker>()
+        val labeledArr = obj.optJSONArray("labeledMarkers")
+        if (labeledArr != null) {
+            for (i in 0 until labeledArr.length()) {
+                val m = labeledArr.optJSONObject(i) ?: continue
+                val f = m.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f)
+                val lbl = m.optString("label", "Marqueur ${i + 1}").trim().ifBlank { "Marqueur ${i + 1}" }
+                val ts = m.optLong("createdAtMs", System.currentTimeMillis())
+                labeledList.add(LabeledWaveformMarker(f, lbl, ts))
+            }
+        }
+
+        val floatMarkers = mutableListOf<Float>()
+        val markersArr = obj.optJSONArray("markers")
+        if (markersArr != null) {
+            for (i in 0 until markersArr.length()) {
+                val f = markersArr.optDouble(i, -1.0).toFloat()
+                if (f in 0f..1f) floatMarkers.add(f)
+            }
+        }
+
+        if (labeledList.isEmpty() && floatMarkers.isNotEmpty()) {
+            floatMarkers.sorted().forEachIndexed { idx, f ->
+                labeledList.add(LabeledWaveformMarker(f, "Marqueur ${idx + 1}"))
+            }
+        }
+        val finalFloatMarkers = if (floatMarkers.isNotEmpty()) {
+            floatMarkers.distinct().sorted()
+        } else {
+            labeledList.map { it.fraction }.distinct().sorted()
+        }
+
+        val historyList = mutableListOf<EditorStepRecord>()
+        val histArr = obj.optJSONArray("history")
+        if (histArr != null) {
+            for (i in 0 until histArr.length()) {
+                val h = histArr.optJSONObject(i) ?: continue
+                val op = runCatching { EditorOpType.valueOf(h.optString("op")) }.getOrNull() ?: continue
+                historyList.add(
+                    EditorStepRecord(
+                        op = op,
+                        startFraction = h.optDouble("startFraction", 0.0).toFloat().coerceIn(0f, 1f),
+                        endFraction = h.optDouble("endFraction", 1.0).toFloat().coerceIn(0f, 1f),
+                        paramDb = h.optDouble("paramDb", 0.0).toFloat(),
+                        fadeMs = h.optInt("fadeMs", 500),
+                        timestamp = h.optLong("timestamp", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        EditorProjectSnapshot(
+            trackName = trackName,
+            startFraction = startFrac,
+            endFraction = endFrac,
+            markers = finalFloatMarkers,
+            history = historyList,
+            labeledMarkers = labeledList.sortedBy { it.fraction }
+        )
+    }.getOrNull()
 }

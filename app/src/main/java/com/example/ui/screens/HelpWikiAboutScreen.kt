@@ -234,6 +234,13 @@ internal val UAO_WIKI_ENTRIES = listOf(
         module = ModuleType.LIVE_CONSOLE
     ),
     WikiEntry(
+        topic = "Accueil · Visualiseur de Spectre Audio",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Observe le spectre 10 octaves animé directement sur l'écran d'accueil, bascule entre Barres et Courbe et touche ou glisse le doigt sur une bande pour lire son niveau exact en dB.",
+        technical = "DashboardAudioSpectrumVisualizer + SpectrumCanvas: LIVE FFT telemetry (LiveAudioPlayer) ou FFT-1024 mesuré, ressorts Spring, peak-hold caps, marqueur de lecture & retour haptique.",
+        module = ModuleType.VISUALIZER_STUDIO
+    ),
+    WikiEntry(
         topic = "24 · Visualizer Studio",
         category = WikiCategory.DSP_AUDIO,
         beginner = "Observe le spectre FFT, l'oscilloscope et la corrélation stéréo en temps réel avec diagnostic IA de phase.",
@@ -328,6 +335,120 @@ internal val UAO_WIKI_ENTRIES = listOf(
     )
 )
 
+internal data class UaoBeginnerTutorial(
+    val id: Int,
+    val titleEn: String,
+    val titleFr: String,
+    val titleAr: String,
+    val bodyEn: String,
+    val bodyFr: String,
+    val bodyAr: String,
+    val module: ModuleType?
+)
+
+internal val UAO_BEGINNER_TUTORIALS = listOf(
+    UaoBeginnerTutorial(
+        id = 1,
+        titleEn = "1. Importing Audio Safely",
+        titleFr = "1. Importer l'audio en toute sécurité",
+        titleAr = "1. استيراد الصوت بأمان",
+        bodyEn = "Use the Storage Access Framework (SAF) to import files or folders. Your original files remain 100% untouched in UAO-DATA/MUSIC/.",
+        bodyFr = "Utilisez le sélecteur SAF pour importer des fichiers ou dossiers. Vos fichiers originaux restent 100 % intacts dans UAO-DATA/MUSIC/.",
+        bodyAr = "استخدم إطار عمل الوصول إلى التخزين (SAF) لاستيراد الملفات أو المجلدات. تبقى ملفاتك الأصلية دون مساس بنسبة 100%.",
+        module = ModuleType.PROJECT_MANAGER
+    ),
+    UaoBeginnerTutorial(
+        id = 2,
+        titleEn = "2. Library & Quick Actions",
+        titleFr = "2. Bibliothèque et Actions rapides",
+        titleAr = "2. المكتبة والإجراءات السريعة",
+        bodyEn = "Access 29 quick actions and 1-tap workflows from the floating button or Quick Actions module to process tracks instantly.",
+        bodyFr = "Accédez aux 29 actions rapides et workflows en 1 appui depuis le bouton flottant ou le module Actions rapides pour traiter instantanément vos pistes.",
+        bodyAr = "الوصول إلى 29 إجراءً سريعاً وسير عمل بضغطة زر واحدة من الزر العائم أو وحدات الإجراءات لمعالجة المقاطع فوراً.",
+        module = ModuleType.QUICK_ACTIONS
+    ),
+    UaoBeginnerTutorial(
+        id = 3,
+        titleEn = "3. Cleaning Clicks & DC Offset",
+        titleFr = "3. Nettoyage des clics et décalage DC",
+        titleAr = "3. تنظيف النقرات و DC offset",
+        bodyEn = "Remove hum, clicks, DC offset and background noise safely without altering the spectral balance of your track.",
+        bodyFr = "Supprimez le bourdonnement, les clics, le DC offset et le bruit de fond sans altérer l'équilibre spectral de votre piste.",
+        bodyAr = "إزالة الطنين والنقرات وDC offset وضوضاء الخلفية بأمان دون تغيير التوازن الطيفي لمقطعك.",
+        module = ModuleType.CLEANING
+    ),
+    UaoBeginnerTutorial(
+        id = 4,
+        titleEn = "4. Mastering to Streaming Standards (-14 LUFS)",
+        titleFr = "4. Mastering pour les normes de streaming (-14 LUFS)",
+        titleAr = "4. الماسترينغ لمعايير البث (-14 LUFS)",
+        bodyEn = "Use Master V9 Pro with 8 free styles and 10-stage clean-room DSP chain to hit streaming loudness targets (-14 LUFS / -1 dBTP).",
+        bodyFr = "Utilisez Master V9 Pro avec 8 styles gratuits et la chaîne DSP 10 étapes pour atteindre les cibles de loudness (-14 LUFS / -1 dBTP).",
+        bodyAr = "استخدم Master V9 Pro مع 8 أنماط مجانية وسلسلة DSP للوصول إلى المستويات المستهدفة (-14 LUFS / -1 dBTP).",
+        module = ModuleType.MASTER
+    ),
+    UaoBeginnerTutorial(
+        id = 5,
+        titleEn = "5. Comparison A/B/C",
+        titleFr = "5. Comparaison A/B/C",
+        titleAr = "5. المقارنة A/B/C",
+        bodyEn = "Compare up to 3 versions at identical perceived loudness (BS.1770-4) with spectral similarity percentages to judge treatment quality honestly.",
+        bodyFr = "Comparez jusqu'à 3 versions à volume perçu identique (BS.1770-4) avec pourcentages de similarité spectrale pour juger honnêtement du traitement.",
+        bodyAr = "قارن حتى 3 إصدارات بنفس مستوى الصوت المدرك (BS.1770-4) مع نسب التشابه الطيفي للحكم بصدق على جودة المعالجة.",
+        module = ModuleType.COMPARE
+    ),
+    UaoBeginnerTutorial(
+        id = 6,
+        titleEn = "6. Batch Queue & Room Persistence",
+        titleFr = "6. File de lots & persistance Room",
+        titleAr = "6. قائمة الدفعات واستمرارية Room",
+        bodyEn = "Process multiple tracks in sequence or prepare whole albums with isolated error handling and Room v6 database persistence.",
+        bodyFr = "Traitez plusieurs pistes à la suite ou préparez un album entier avec gestion d'erreur isolée et persistance Room v6.",
+        bodyAr = "معالجة عدة مقاطع توالياً أو إعداد ألبومات كاملة مع معالجة أخطاء معزولة واستمرارية قاعدة بيانات Room v6.",
+        module = ModuleType.BATCH
+    ),
+    UaoBeginnerTutorial(
+        id = 7,
+        titleEn = "7. Non-Destructive vs Destructive Write Modes",
+        titleFr = "7. Modes d'écriture non destructif vs destructif",
+        titleAr = "7. أوضاع الكتابة غير المدمرة مقابل المدمرة",
+        bodyEn = "Choose between saving processed output as a new independent file or overwriting original tracks (with Trash backup support).",
+        bodyFr = "Choisissez entre enregistrer la sortie traitée comme un nouveau fichier indépendant ou écraser l'original (avec Corbeille de sécurité).",
+        bodyAr = "الاختيار بين حفظ الناتج المعالج كملف مستقل جديد أو الكتابة فوق الملف الأصلي (مع دعم سلة المهملات).",
+        module = ModuleType.EXPORT
+    ),
+    UaoBeginnerTutorial(
+        id = 8,
+        titleEn = "8. Watermarking & Keystore Protection",
+        titleFr = "8. Watermarking & Protection Keystore",
+        titleAr = "8. العلامة المائية وحماية Keystore",
+        bodyEn = "Embed multi-layer signatures (RIFF INFO, audible tail, BPSK spread-spectrum) secured by Android Keystore and AES-256-GCM.",
+        bodyFr = "Intégrez des signatures multi-couches (RIFF INFO, queue audible, BPSK spread-spectrum) sécurisées par Keystore et AES-256-GCM.",
+        bodyAr = "دمج تواقيع متعددة الطبقات مؤمنة بواسطة Android Keystore وAES-256-GCM.",
+        module = ModuleType.WATERMARK
+    ),
+    UaoBeginnerTutorial(
+        id = 9,
+        titleEn = "9. Smart AI Intelligence Recommendations",
+        titleFr = "9. Recommandations d'IA intelligente",
+        titleAr = "9. توصيات الذكاء الاصطناعي الذكي",
+        bodyEn = "Leverage contextual AI guidance, offline GGUF/LiteRT models and Léa workflows to receive actionable studio advice.",
+        bodyFr = "Profitez des conseils IA contextuels, des modèles locaux GGUF/LiteRT et des workflows Léa pour recevoir des suggestions studio actionnables.",
+        bodyAr = "الاستفادة من توجيهات الذكاء الاصطناعي السياقية، والنماذج المحلية GGUF/LiteRT وسير عمل Léa لتلقي إرشادات الاستوديو.",
+        module = ModuleType.AI_CREATIVE
+    ),
+    UaoBeginnerTutorial(
+        id = 10,
+        titleEn = "10. Exporting & Sharing Outputs",
+        titleFr = "10. Export & partage des sorties",
+        titleAr = "10. التصدير ومشاركة المخرجات",
+        bodyEn = "Export bit-perfect WAV 16/24-bit or AAC M4A files, generate DIN audit reports (JSON/TXT/PDF) and share via FileProvider.",
+        bodyFr = "Exportez en WAV 16/24-bit bit-perfect ou AAC M4A, générez des rapports d'audit DIN (JSON/TXT/PDF) et partagez via FileProvider.",
+        bodyAr = "تصدير ملفات WAV بدقة بت مثالية أو AAC M4A، وإنشاء تقارير تدقيق DIN والمشاركة عبر FileProvider.",
+        module = ModuleType.EXPORT
+    )
+)
+
 internal fun findMatchingWikiEntries(question: String, maxResults: Int = 4): List<WikiEntry> {
     val tokens = question.lowercase()
         .split(Regex("[^a-z0-9àâäéèêëïîôöùûüç-]+"))
@@ -376,7 +497,7 @@ fun HelpWikiAboutScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) } // 0 = Wiki, 1 = À propos de moi
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) } // 0 = Wiki, 1 = Tutoriels, 2 = À propos de moi
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(WikiCategory.ALL) }
     var technicalMode by remember { mutableStateOf(false) }
@@ -458,7 +579,7 @@ fun HelpWikiAboutScreen(
                     FilterChip(
                         selected = tab == 0,
                         onClick = { tab = 0 },
-                        label = { Text("Wiki UAO (${filtered.size})") },
+                        label = { Text("Wiki (${filtered.size})") },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -468,11 +589,21 @@ fun HelpWikiAboutScreen(
                     FilterChip(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        label = { Text("À propos de moi") },
+                        label = { Text("Tutoriels (10)") },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .semantics { stateDescription = if (tab == 1) "Sélectionné" else "Non sélectionné" }
+                            .testTag("tutorials_tab_button")
+                    )
+                    FilterChip(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        label = { Text("À propos") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (tab == 2) "Sélectionné" else "Non sélectionné" }
                             .testTag("about_tab_button")
                     )
                 }
@@ -777,6 +908,92 @@ fun HelpWikiAboutScreen(
                     }
                 }
             }
+        } else if (tab == 1) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tutorials_intro_card")
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "GUIDE DES 10 TUTORIELS DÉBUTANTS",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            Text(
+                                "Maîtrisez pas à pas UAO System (FR / EN / AR) : importation sécurisée, nettoyage audio, mastering -14 LUFS, comparaison A/B/C et IA locale.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+                items(UAO_BEGINNER_TUTORIALS, key = { it.id }) { tut ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            .testTag("tutorial_item_${tut.id}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = tut.titleFr,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            Text(
+                                text = "• EN : ${tut.titleEn}\n• AR : ${tut.titleAr}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            Text(
+                                text = tut.bodyFr,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (tut.module != null && onOpenModule != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { onOpenModule(tut.module) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("tutorial_open_${tut.module.id}")
+                                    ) {
+                                        Text("Ouvrir ${tut.module.shortTitle}")
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Ouvrir module",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             var repoError by remember { mutableStateOf<String?>(null) }
             LazyColumn(
@@ -974,6 +1191,9 @@ fun HelpWikiAboutScreen(
                             Text("• Accessibilité & Personnalisation : cibles tactiles >= 48 dp, sémantique TalkBack, taille de texte réglable (85–130 %), 22 thèmes (Cobalt Mix, Terracotta Clay, Monochrome Carbon) et 9 presets vocaux.", style = MaterialTheme.typography.bodySmall)
                             Text("• Profil portable multi-apps MFTH : export/import JSON validé de vos réglages, profils et presets sans jamais exposer vos clés API.", style = MaterialTheme.typography.bodySmall)
                             Text("• Identité & diagnostic : écran de bienvenue, assistant de démarrage 30 s, mode Éco Énergie, journal interne d'erreurs exportable, section « À propos de moi » et Wiki IA interactif.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 8 — Visualiseur de spectre principal & durcissement : spectre 10 octaves animé sur l'écran d'accueil et en mode Simple (barres/courbe, crêtes peak-hold, inspection tactile/glissée en dB avec retour haptique, curseur de lecture), zéro assertion non-nulle non sécurisée, FileProvider/Auto-Backup durcis et zéro avertissement de compilation.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 9 — Services système, Actions rapides, IA & Presets : progression m:ss/m:ss en direct sur le widget et la tuile Paramètres Rapides, chaîne rapide « Podcast & Voix Express », 2 prompts système IA spécialisés (Analyse Spectrale & EQ, Cohérence Album), 3 nouveaux presets curatés (Jazz, R&B/Soul, MP3 192k), correction du débit bitrateKbps/dither lors de l'application d'un preset Export et zéro avertissement de dépréciation dans les services de notification.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 10 — PrivateLM auto-connecté, Export SAF, Santé des pistes & Splash interactif : passerelle officielle PrivateLM avec auto-détection loopback (network_security_config + ACCESS_NETWORK_STATE), export direct vers n'importe quel dossier choisi (Bibliothèque, Export & Batch via SAF OpenDocumentTree), bandeaux minimalistes santé & compatibilité 6 plateformes sur chaque piste, splash MFTH Studio conservé jusqu'au tap utilisateur, boutons plus fins/animés et cartes IA structurées (Problème / Explication / Résultat).", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

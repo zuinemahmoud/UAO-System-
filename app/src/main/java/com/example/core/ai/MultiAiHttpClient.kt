@@ -3,6 +3,9 @@ package com.example.core.ai
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -717,21 +720,26 @@ object MultiAiHttpClient {
         ports: List<Int> = LanServerPreset.privateLmCandidatePorts,
         baseClient: OkHttpClient = sharedClient
     ): PrivateLmProbeReport = withContext(Dispatchers.IO) {
-        val probes = ports.distinct().map { port ->
-            val chatEndpoint = LanServerPreset.buildEndpoint("127.0.0.1", port, "/v1/chat/completions")
-            val res = discoverModels(
-                endpointUrl = chatEndpoint,
-                timeoutMs = 1_400L,
-                baseClient = baseClient
-            )
-            PrivateLmPortProbe(
-                port = port,
-                endpointUrl = chatEndpoint,
-                reachable = res.ok,
-                models = res.models,
-                latencyMs = res.latencyMs,
-                note = if (res.ok) "${res.models.size} modèle(s) prêt(s)" else res.diagnosticMessage
-            )
+        val uniquePorts = ports.distinct()
+        val probes = coroutineScope {
+            uniquePorts.map { port ->
+                async {
+                    val chatEndpoint = LanServerPreset.buildEndpoint("127.0.0.1", port, "/v1/chat/completions")
+                    val res = discoverModels(
+                        endpointUrl = chatEndpoint,
+                        timeoutMs = 950L,
+                        baseClient = baseClient
+                    )
+                    PrivateLmPortProbe(
+                        port = port,
+                        endpointUrl = chatEndpoint,
+                        reachable = res.ok,
+                        models = res.models,
+                        latencyMs = res.latencyMs,
+                        note = if (res.ok) "${res.models.size} modèle(s) prêt(s)" else res.diagnosticMessage
+                    )
+                }
+            }.awaitAll()
         }
         val active = probes.filter { it.reachable }
         val models = active.flatMap { it.models }.distinct()

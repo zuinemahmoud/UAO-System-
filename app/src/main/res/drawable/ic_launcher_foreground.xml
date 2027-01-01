@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_uao_foreground_1797825489865"
+        android:drawable="@drawable/ic_uao_pentagram_logo"
         android:gravity="center" />
 </layer-list>

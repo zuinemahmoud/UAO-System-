@@ -40,9 +40,11 @@ litert = "2.4.2"
 work = "2.10.1"
 concentus = "1.0.2"
 jump3r = "1.0.5"
+coreSplashscreen = "1.0.1"
 
 
 [libraries]
+androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

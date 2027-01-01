@@ -32,7 +32,8 @@ object AIRouter {
         context: Context,
         taskKind: String,
         capability: AiCapability = AiCapability.PLANNING,
-        includesPrivateAudioOrFingerprint: Boolean = false
+        includesPrivateAudioOrFingerprint: Boolean = false,
+        localOnly: Boolean = false
     ): AiRouteDecision {
         val normalizedTask = taskKind.trim().lowercase()
         val isDeterministicDsp = normalizedTask in setOf(
@@ -60,21 +61,21 @@ object AIRouter {
         val allProviders = AIProviderManager.listProviders(context)
         val chain = buildCandidateChain(context, allProviders, capability, includesPrivateAudioOrFingerprint, consent)
 
-        if (globalCfg.strictOfflineMode) {
+        if (globalCfg.strictOfflineMode || localOnly) {
             val offlineLocalOnly = chain.filter { it.type == AiProviderType.LOCAL_SERVER || isLocalEndpoint(it.endpointUrl) }
             if (offlineLocalOnly.isEmpty()) {
                 return AiRouteDecision(
                     kind = RoutingTargetKind.BLOCKED_MISSING_CONSENT,
                     capability = capability,
                     candidateProviders = emptyList(),
-                    reason = "Mode strict hors-ligne activé : appels cloud bloqués (serveur local / PrivateLM / GGUF uniquement)."
+                    reason = "Mode hors-ligne : appels cloud bloqués (serveur local / PrivateLM / GGUF uniquement)."
                 )
             }
             return AiRouteDecision(
                 kind = RoutingTargetKind.MULTI_AI_CLOUD_OR_LOCAL_TEXT,
                 capability = capability,
                 candidateProviders = offlineLocalOnly,
-                reason = "Mode strict hors-ligne : routage vers serveur local / PrivateLM (${offlineLocalOnly.first().displayName})."
+                reason = "Mode hors-ligne : routage vers serveur local / PrivateLM (${offlineLocalOnly.first().displayName})."
             )
         }
 

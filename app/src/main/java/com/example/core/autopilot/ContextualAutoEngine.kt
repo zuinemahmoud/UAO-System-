@@ -106,7 +106,10 @@ object ContextualAutoEngine {
             clickRepairEnabled = diag.hasClicksOrNoise,
             clickSensitivity = 0.60f,
             noiseGateEnabled = false,
-            trimEdges = false
+            trimEdges = false,
+            spectralProminenceEnabled = diag.hasSpectralProminence,
+            spectralProminenceStrength = if (diag.hasSpectralProminence) 0.68f else 0.65f,
+            spectralProminenceThresholdDb = 6.0f
         )
         return ContextualAutoSuggestion(
             module = ModuleType.CLEANING,
@@ -139,7 +142,7 @@ object ContextualAutoEngine {
             warmthDb = if (isBoomy) -1.2f else 0.4f,
             presenceDb = if (diag.signalProfile.contains("Voice")) 1.5f else 0.9f,
             clarityDb = 1.4f,
-            exciterAmount = 0.10f,
+            exciterAmount = if (diag.hasSpectralProminence) 0.0f else 0.10f,
             transientPunch = 0.10f,
             stereoWidth = if (diag.hasNegativePhase) 0.95f else 1.04f,
             targetRmsDbfs = -16.0f,

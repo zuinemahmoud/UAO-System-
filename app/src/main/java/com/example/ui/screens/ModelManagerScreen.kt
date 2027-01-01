@@ -68,13 +68,17 @@ fun ModelManagerScreen(
     var compactOnlyFilter by remember { mutableStateOf(false) }
     var installedOnlyFilter by remember { mutableStateOf(false) }
 
-    val memSnapshot = remember { ModelOrchestrator.readDeviceMemory(context) }
-    val diskFreeMb = remember { ModelOrchestrator.availableDiskMb(storage.modelsDir) }
+    val memSnapshot = remember(modelListTick) { ModelOrchestrator.readDeviceMemory(context) }
+    val diskFreeMb = remember(modelListTick) { ModelOrchestrator.availableDiskMb(storage.modelsDir) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             ModelOrchestrator.ensureBundledAssetsInstalled(context, storage.modelsDir, storage.tempDir)
+            ModelCatalog.discoverOrphanedModelFiles(context, storage.modelsDir)
+            val custom = ModelCatalog.loadCustomModels(context)
+            ModelOrchestrator.refreshInstalledStates(storage.modelsDir, custom)
         }
+        modelListTick++
     }
 
     // Real SAF Model Importer (.gguf, .litertlm, .tflite, .task, .onnx, .bin)
@@ -108,7 +112,11 @@ fun ModelManagerScreen(
                 }
                 importingLocalModel = false
                 res.onSuccess { spec ->
-                    ModelOrchestrator.refreshInstalledStates(storage.modelsDir)
+                    withContext(Dispatchers.IO) {
+                        ModelCatalog.discoverOrphanedModelFiles(context, storage.modelsDir)
+                        val custom = ModelCatalog.loadCustomModels(context)
+                        ModelOrchestrator.refreshInstalledStates(storage.modelsDir, custom)
+                    }
                     modelListTick++
                     onMessage("Modèle importé : ${spec.name} (${spec.sizeMb} MiB, SHA-256 vérifié)")
                 }.onFailure { err ->
@@ -154,7 +162,7 @@ fun ModelManagerScreen(
 
     val allCustomAndOfficial = remember(modelListTick, selectedCategory, compactOnlyFilter, installedOnlyFilter, modelStates) {
         val base = ModelCatalog.selectableEntries + ModelCatalog.loadCustomModels(context)
-        base.filter { spec ->
+        base.distinctBy { it.id }.filter { spec ->
             val catOk = selectedCategory == null || spec.category == selectedCategory
             val compactOk = !compactOnlyFilter || spec.sizeMb <= 300
             val st = modelStates[spec.id]?.state
@@ -560,7 +568,9 @@ fun ModelManagerScreen(
                 val isDownloading = runtime.state == ModelInstallState.DOWNLOADING
                 val isPaused = runtime.state == ModelInstallState.PAUSED
                 val isInstalled = runtime.state == ModelInstallState.INSTALLED || runtime.state == ModelInstallState.RUNNING
-                val isGgufModel = m.fileName.endsWith(".gguf", ignoreCase = true) || m.category == ModelCategory.LLM
+                val isGgufModel = m.fileName.endsWith(".gguf", ignoreCase = true) ||
+                    m.compatibleFormats.contains("GGUF", ignoreCase = true) ||
+                    m.category == ModelCategory.LLM
                 val isLoadedNow = activeLoadedModel?.spec?.id == m.id
                 val tint = when (m.compatibility) {
                     RamCompatibility.RECOMMENDED -> NominalGreen
@@ -659,9 +669,13 @@ fun ModelManagerScreen(
                                                 ModelOrchestrator.ensureBundledModelInstalled(
                                                     context, m, storage.modelsDir, storage.tempDir
                                                 ).also {
-                                                    ModelOrchestrator.refreshInstalledStates(storage.modelsDir)
+                                                    ModelOrchestrator.refreshInstalledStates(
+                                                        storage.modelsDir,
+                                                        ModelCatalog.loadCustomModels(context)
+                                                    )
                                                 }
                                             }
+                                            modelListTick++
                                             onMessage(
                                                 if (okFile != null) "${m.name} installé hors ligne & SHA-256 vérifié"
                                                 else "Échec d'extraction du modèle embarqué"
@@ -689,6 +703,15 @@ fun ModelManagerScreen(
                                                 cancelFlag = token,
                                                 pauseFlag = pToken
                                             )
+                                            if (outcome.success) {
+                                                withContext(Dispatchers.IO) {
+                                                    ModelOrchestrator.refreshInstalledStates(
+                                                        storage.modelsDir,
+                                                        ModelCatalog.loadCustomModels(context)
+                                                    )
+                                                }
+                                                modelListTick++
+                                            }
                                             onMessage(
                                                 if (outcome.success) {
                                                     if (m.expectedSha256.isNotBlank()) "${m.name} installé & SHA-256 officiel vérifié"
@@ -797,12 +820,17 @@ fun ModelManagerScreen(
                                 ) { Text(if (testingModelId == m.id) "Test…" else "Self-Test") }
                                 OutlinedButton(
                                     onClick = {
-                                        val deleted = ModelOrchestrator.deleteModel(m, storage.modelsDir)
-                                        if (m.isCustom) {
-                                            ModelCatalog.removeCustomModel(context, m.id)
+                                        scope.launch {
+                                            val deleted = LocalLlmRuntimeEngine.deleteModelFile(context, m, storage.modelsDir)
+                                            withContext(Dispatchers.IO) {
+                                                ModelOrchestrator.refreshInstalledStates(
+                                                    storage.modelsDir,
+                                                    ModelCatalog.loadCustomModels(context)
+                                                )
+                                            }
                                             modelListTick++
+                                            onMessage(if (deleted) "${m.name} supprimé" else "Impossible de supprimer ${m.name}")
                                         }
-                                        onMessage(if (deleted) "${m.name} supprimé" else "Impossible de supprimer ${m.name}")
                                     },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("delete_${m.id}_button")
                                 ) {
@@ -880,6 +908,10 @@ fun ModelManagerScreen(
                     )
                     val (ok, err) = ModelCatalog.registerCustomModel(context, spec)
                     if (ok) {
+                        ModelOrchestrator.refreshInstalledStates(
+                            storage.modelsDir,
+                            ModelCatalog.loadCustomModels(context)
+                        )
                         modelListTick++
                         showAddCustomModel = false
                         onMessage("Modèle enregistré : ${spec.name}")
@@ -1146,28 +1178,78 @@ private fun LlmCenterConfigTab(
             }
         }
 
-        // PrivateLM Interoperability Card
+        // PrivateLM Official Integrated Bridge Card
         item {
+            val bridgeStatus by com.example.core.ai.PrivateLmAutoBridge.status.collectAsState()
+            val bridgeTint = if (bridgeStatus.isConnected) NominalGreen else PeakAmber
+            val bridgeScope = rememberCoroutineScope()
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                modifier = Modifier.fillMaxWidth().border(1.dp, bridgeTint.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Interopérabilité PrivateLM (Android)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Passerelle Officielle PrivateLM",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bridgeTint.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                com.example.ui.components.AnimatedPulseDot(color = bridgeTint, size = 7.dp)
+                                Text(
+                                    text = if (bridgeStatus.isConnected) "Connecté :${bridgeStatus.port}" else bridgeStatus.state.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = bridgeTint
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        "• Fichiers GGUF partagés : importez directement vos modèles GGUF PrivateLM via SAF dans UAO.\n" +
-                            "• Passerelle HTTP PrivateLM : connectez UAO au serveur local PrivateLM (127.0.0.1:8080/v1) depuis le Centre IA.",
+                        bridgeStatus.diagnosticMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
-                        onClick = onOpenAiCenter,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("llm_center_open_privatelms_bridge")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ouvrir la passerelle PrivateLM (Centre IA)")
+                        FilledTonalButton(
+                            onClick = {
+                                bridgeScope.launch {
+                                    com.example.core.ai.PrivateLmAutoBridge.probeAndConnectNow(context)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("llm_center_reconnect_privatelms")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reconnecter", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAiCenter,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("llm_center_open_privatelms_bridge")
+                        ) {
+                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Centre IA", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }

@@ -54,7 +54,16 @@ object PathSecurity {
             .replace(UNSAFE_NAME_CHARS, "_")
             .trim()
             .trimStart('.')
-        return if (base.isEmpty()) fallback else base.take(120)
+        if (base.isEmpty()) return fallback
+        if (base.length <= 120) return base
+        val dot = base.lastIndexOf('.')
+        if (dot in 1 until base.length - 1) {
+            val ext = base.substring(dot).take(16)
+            val stemMax = (120 - ext.length).coerceAtLeast(8)
+            val stem = base.substring(0, dot).take(stemMax).trimEnd('_', '.', ' ')
+            if (stem.isNotEmpty()) return "$stem$ext"
+        }
+        return base.take(120)
     }
 
     fun sanitizeBaseName(raw: String, fallback: String = "audio"): String {

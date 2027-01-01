@@ -47,6 +47,7 @@ import com.example.core.models.LibraryDisplayStyle
 import com.example.core.models.MiniPlayerStyle
 import com.example.core.models.PlayerPresentationMode
 import com.example.core.playback.FloatingOverlayService
+import com.example.core.runtime.DspPerformanceProfile
 import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.core.runtime.PerformanceMode
 import com.example.core.storage.UaoStorageManager
@@ -139,6 +140,7 @@ fun OptionsScreen(
     onOpenHelpAbout: () -> Unit = {},
     onOpenAboutMe: () -> Unit = onOpenHelpAbout,
     onSelectThemeId: (UaoThemeId) -> Unit = {},
+    onSetDspPerformanceProfile: (DspPerformanceProfile) -> Unit = {},
     onMessage: (String) -> Unit = {},
     onNavigateBack: (() -> Unit)? = null
 ) {
@@ -192,6 +194,9 @@ fun OptionsScreen(
     var selectedPerf by remember(prefs.performanceMode) {
         mutableStateOf(PerformanceMode.entries.firstOrNull { it.name == prefs.performanceMode } ?: PerformanceMode.AUTO)
     }
+    var selectedDspProfile by remember(prefs.dspPerformanceProfile) {
+        mutableStateOf(DspPerformanceProfile.fromId(prefs.dspPerformanceProfile))
+    }
     var manualChunkFrames by remember(prefs.manualChunkFrames) { mutableIntStateOf(prefs.manualChunkFrames) }
     var manualParallelWorkers by remember(prefs.manualParallelWorkers) { mutableIntStateOf(prefs.manualParallelWorkers) }
     var manualMaxRamMb by remember(prefs.manualMaxRamMb) { mutableIntStateOf(prefs.manualMaxRamMb) }
@@ -235,7 +240,7 @@ fun OptionsScreen(
         return secMatch && textMatch
     }
     val hasPendingChanges = remember(
-        selectedTheme, selectedExp, selectedPerf, manualChunkFrames, manualParallelWorkers, manualMaxRamMb,
+        selectedTheme, selectedExp, selectedPerf, selectedDspProfile, manualChunkFrames, manualParallelWorkers, manualMaxRamMb,
         targetLufs, ceilingDbtp, monoMakerHz, loudnessMatchAb, autoCleanTemp, unloadIdleModels,
         playerMode, playerVolume, defaultPlaybackSpeed, playerAutoPlayNext, libraryDisplayStyle,
         floatingMenuEnabled, floatingPlayerDefaultVisible, compactUiDensity, showTelemetryBadges,
@@ -244,6 +249,7 @@ fun OptionsScreen(
         selectedTheme != UaoThemeId.fromId(prefs.themeId, prefs.darkTheme) ||
             selectedExp != UiExperienceMode.fromId(prefs.uiExperienceMode) ||
             selectedPerf != (PerformanceMode.entries.firstOrNull { it.name == prefs.performanceMode } ?: PerformanceMode.AUTO) ||
+            selectedDspProfile != DspPerformanceProfile.fromId(prefs.dspPerformanceProfile) ||
             manualChunkFrames != prefs.manualChunkFrames ||
             manualParallelWorkers != prefs.manualParallelWorkers ||
             manualMaxRamMb != prefs.manualMaxRamMb ||
@@ -1012,6 +1018,43 @@ fun OptionsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            val effectiveDsp = HardwareAdaptationEngine.resolveEffectiveConfig(
+                                profile = hwProfile,
+                                performanceMode = selectedPerf,
+                                dspProfile = selectedDspProfile,
+                                manualChunkFrames = manualChunkFrames,
+                                manualParallelWorkers = manualParallelWorkers,
+                                manualMaxRamMb = manualMaxRamMb,
+                                unloadIdleModels = unloadIdleModels,
+                                lowRamMode = prefs.lowRamMode
+                            )
+                            Text(
+                                stringResource(R.string.perf_profile_heading),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(DspPerformanceProfile.entries, key = { it.id }) { dspProf ->
+                                    val profLabel = when (dspProf) {
+                                        DspPerformanceProfile.FAST -> stringResource(R.string.perf_profile_fast)
+                                        DspPerformanceProfile.BALANCED -> stringResource(R.string.perf_profile_balanced)
+                                        DspPerformanceProfile.QUALITY -> stringResource(R.string.perf_profile_quality)
+                                        DspPerformanceProfile.CUSTOM -> stringResource(R.string.perf_profile_custom)
+                                    }
+                                    FilterChip(
+                                        selected = selectedDspProfile == dspProf,
+                                        onClick = { selectedDspProfile = dspProf },
+                                        label = { Text(profLabel, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_dsp_profile_${dspProf.id.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(
+                                "${effectiveDsp.chunkFrames} frames/bloc · ${effectiveDsp.parallelWorkers} worker(s) · RAM ${hwProfile.totalRamMb} Mo (${hwProfile.ramTier.label})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text("Mode de performance : ${selectedPerf.label}", style = MaterialTheme.typography.labelMedium)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(
@@ -1031,12 +1074,15 @@ fun OptionsScreen(
                                     )
                                 }
                             }
-                            Text("Taille de blocs DSP manuelle : ${if (manualChunkFrames == 0) "Auto" else "$manualChunkFrames frames"}", style = MaterialTheme.typography.bodySmall)
+                            Text("Taille de blocs DSP manuelle : ${if (manualChunkFrames == 0) "Auto (${effectiveDsp.chunkFrames})" else "$manualChunkFrames frames"}", style = MaterialTheme.typography.bodySmall)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(listOf(0, 512, 1024, 2048, 4096), key = { it }) { sz ->
                                     FilterChip(
                                         selected = manualChunkFrames == sz,
-                                        onClick = { manualChunkFrames = sz },
+                                        onClick = {
+                                            manualChunkFrames = sz
+                                            if (sz > 0) selectedDspProfile = DspPerformanceProfile.CUSTOM
+                                        },
                                         label = { Text(if (sz == 0) "Auto" else "$sz", style = MaterialTheme.typography.labelSmall) },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     )
@@ -1226,6 +1272,7 @@ fun OptionsScreen(
                                 playerMode,
                                 playerVolume
                             )
+                            onSetDspPerformanceProfile(selectedDspProfile)
                             onSaveExtendedOptions(
                                 libraryDisplayStyle,
                                 floatingMenuEnabled,

@@ -130,6 +130,7 @@ object AIFallbackManager {
         maxTransientRetries: Int = MAX_TRANSIENT_RETRIES,
         backoffBaseMs: Long = INITIAL_BACKOFF_MS,
         idempotencyKey: String? = null,
+        localOnly: Boolean = false,
         invoker: AiProviderInvoker = defaultInvoker
     ): AiFallbackExecutionResult {
         lookupCachedResult(idempotencyKey)?.let { cached ->
@@ -142,7 +143,8 @@ object AIFallbackManager {
             context = context,
             taskKind = taskKind,
             capability = capability,
-            includesPrivateAudioOrFingerprint = includesPrivateAudioOrFingerprint
+            includesPrivateAudioOrFingerprint = includesPrivateAudioOrFingerprint,
+            localOnly = localOnly
         )
 
         if (route.kind == RoutingTargetKind.BLOCKED_MISSING_CONSENT) {
@@ -224,7 +226,7 @@ object AIFallbackManager {
                     val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
                     val cleanMsg = AIProviderManager.sanitizeDiagnostic(context, provider.id, e.message ?: e.failureKind.name)
                     val hasFallbackAvailable = route.candidateProviders.size > 1 &&
-                        route.candidateProviders.any { it.id !in attemptedIds }
+                        route.candidateProviders.any { it.id !in attemptedIds && !getCircuitState(it.id).isOpen() }
                     val shouldRetry = !hasFallbackAvailable && e.isRetryable && retryIndex < maxTransientRetries &&
                         (e.failureKind == AiFailureKind.RATE_LIMITED ||
                             e.failureKind == AiFailureKind.SERVER_ERROR ||

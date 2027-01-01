@@ -129,15 +129,16 @@ object ModelOrchestrator {
         availableRamMb: Long,
         lowMemory: Boolean = false,
         totalRamMb: Long = maxOf(availableRamMb * 2L, 4096L),
-        allowTightOverride: Boolean = true
+        allowTightOverride: Boolean = true,
+        allowUserOverride: Boolean = false
     ): Pair<Boolean, String?> {
         if (!ModelCatalog.isSpecSelectable(spec)) {
             return false to "Le runtime requis (${spec.runtimeName}) n'est pas disponible pour ${spec.name}."
         }
-        if (lowMemory) {
+        if (lowMemory && !allowUserOverride) {
             return false to "Le système signale un manque critique de RAM ; libérez de la mémoire avant de charger ${spec.name}."
         }
-        if (availableRamMb <= 0L) {
+        if (availableRamMb <= 0L && !allowUserOverride) {
             return false to "RAM disponible insuffisante ($availableRamMb Mo) pour charger ${spec.name}."
         }
         val simProfile = HardwareAdaptationEngine.profileForSimulatedRam(
@@ -149,10 +150,13 @@ object ModelOrchestrator {
         return when (assessment.tier) {
             ModelCompatibilityTier.RECOMMENDED -> true to null
             ModelCompatibilityTier.TIGHT_WARNING -> {
-                if (allowTightOverride && assessment.canLoadSafely) true to assessment.warningMessage
+                if ((allowTightOverride && assessment.canLoadSafely) || allowUserOverride) true to assessment.warningMessage
                 else false to assessment.warningMessage
             }
-            ModelCompatibilityTier.INSUFFICIENT_RAM,
+            ModelCompatibilityTier.INSUFFICIENT_RAM -> {
+                if (allowUserOverride) true to assessment.warningMessage
+                else false to assessment.warningMessage
+            }
             ModelCompatibilityTier.ABI_INCOMPATIBLE,
             ModelCompatibilityTier.RUNTIME_MISSING -> false to assessment.warningMessage
         }

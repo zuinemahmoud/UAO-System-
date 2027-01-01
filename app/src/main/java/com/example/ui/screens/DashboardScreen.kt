@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.PrivateLmAutoBridge
 import com.example.core.autopilot.LeaWorkflowEngine
 import com.example.core.autopilot.LeaWorkflowPlan
 import com.example.core.library.QuickActionsCenter
@@ -41,6 +43,7 @@ import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.EngineAvailability
 import com.example.core.models.ModuleType
+import com.example.core.playback.PlaybackState
 import com.example.core.runtime.EngineAvailabilityStatus
 import com.example.core.runtime.EngineCapabilityRegistry
 import com.example.core.runtime.HardwareAdaptationEngine
@@ -48,8 +51,11 @@ import com.example.core.runtime.UaoRuntimeDiagnostics
 import com.example.data.db.OperationReportEntity
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.AnimatedAiSparkleIcon
 import com.example.ui.components.AnimatedDiagnosticIcon
+import com.example.ui.components.AnimatedPulseDot
 import com.example.ui.components.AnimatedSendJobIcon
+import com.example.ui.components.DashboardAudioSpectrumVisualizer
 import com.example.ui.components.LocalActiveThemeId
 import com.example.ui.components.LocalVariedIconColors
 import com.example.ui.components.MetricTile
@@ -121,7 +127,9 @@ fun DashboardScreen(
     onOpenOptions: () -> Unit = {},
     onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {},
     pendingActionCount: Int = 0,
-    onOpenSmartAction: () -> Unit = {}
+    onOpenSmartAction: () -> Unit = {},
+    playback: PlaybackState = PlaybackState(),
+    onAnalyzeActiveTrack: ((AudioTrackItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalUaoTokens.current
@@ -203,45 +211,121 @@ fun DashboardScreen(
                 ActiveTrackBanner(track = activeTrack, onChangeTrack = onOpenLibrary)
             }
 
-            // Prominent Send-Job / Calculations Action Banner (theme-aware distinct accent)
+            // Compact live PrivateLM auto-connect pill + sleek Workflow action banner
             item {
-                Button(
-                    onClick = onOpenSmartAction,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = sendBg,
-                        contentColor = sendFg
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .testTag("dashboard_send_job_button")
-                ) {
-                    AnimatedSendJobIcon(
-                        tint = sendFg,
-                        stripeColor = sendBg,
-                        size = 22.dp,
-                        active = pendingActionCount > 0
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = if (pendingActionCount > 0) {
-                            "Workflow · Voir calculs ($pendingActionCount en attente)"
-                        } else {
-                            "Workflow · Calculs, Diagnostic & Envoi"
-                        },
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                val bridgeStatus by PrivateLmAutoBridge.status.collectAsState()
+                val bridgeTint = when {
+                    bridgeStatus.isConnected -> tokens.success
+                    bridgeStatus.state == com.example.core.ai.PrivateLmConnectionState.ERROR -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onOpenSmartAction,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sendBg,
+                            contentColor = sendFg
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_send_job_button")
+                    ) {
+                        AnimatedSendJobIcon(
+                            tint = sendFg,
+                            stripeColor = sendBg,
+                            size = 19.dp,
+                            active = pendingActionCount > 0
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = if (pendingActionCount > 0) {
+                                "Workflow ($pendingActionCount)"
+                            } else {
+                                "Workflow & Calculs"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenAiCenter,
+                        shape = RoundedCornerShape(12.dp),
+                        color = bridgeTint.copy(alpha = 0.12f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            bridgeTint.copy(alpha = if (bridgeStatus.isConnected) 0.55f else 0.30f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_privatelm_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            AnimatedPulseDot(
+                                color = bridgeTint,
+                                size = 7.dp
+                            )
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    AnimatedAiSparkleIcon(
+                                        tint = bridgeTint,
+                                        size = 13.dp
+                                    )
+                                    Text(
+                                        text = if (bridgeStatus.isConnected) "PrivateLM" else "LLM Auto",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = bridgeTint,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        bridgeStatus.isConnected -> ":${bridgeStatus.port}"
+                                        bridgeStatus.state == com.example.core.ai.PrivateLmConnectionState.SCANNING -> "Scan…"
+                                        else -> "En veille"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = bridgeTint.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Interactive Animated Audio Spectrum Visualizer (LIVE PCM / FFT-1024)
+            item {
+                DashboardAudioSpectrumVisualizer(
+                    activeTrack = activeTrack,
+                    latestAnalysis = latestAnalysis,
+                    playback = playback,
+                    onAnalyzeTrack = onAnalyzeActiveTrack,
+                    onOpenLibrary = onOpenLibrary,
+                    onOpenModule = onOpenModule
+                )
             }
 
             // 2x2 Studio KPI Grid
@@ -325,41 +409,49 @@ fun DashboardScreen(
                             }
                         }
 
-                        // Primary 4 DSP actions (preserving testTags)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Primary 4 DSP actions (sleeker compact padding, accessible >=48dp touch targets)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = { onOpenModule(ModuleType.ANALYZE) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_analyze_button")
                             ) {
-                                Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Analyze", maxLines = 1)
+                                Text("Analyze", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                             FilledTonalButton(
                                 onClick = { onOpenModule(ModuleType.MASTER) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_master_button")
                             ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Master", maxLines = 1)
+                                Text("Master", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedButton(
                                 onClick = { onOpenModule(ModuleType.COMPARE) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_compare_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Compare", maxLines = 1)
+                                Text("Compare", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = { onOpenModule(ModuleType.BATCH) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_batch_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Batch", maxLines = 1)
+                                Text("Batch", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                         }
 

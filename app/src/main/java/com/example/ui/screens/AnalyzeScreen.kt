@@ -20,12 +20,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.ai.AiUiState
 import com.example.core.ai.SmartAutoEngine
 import com.example.core.ai.SmartAutoPriority
@@ -294,15 +296,32 @@ fun AnalyzeScreen(
                         }
                     }
 
-                    // Waveform preview with live playhead
+                    // Interactive high-resolution waveform with zoom, region selection & live playhead
                     item {
+                        val waveData = remember(a.waveformPeaks, track?.durationMs) {
+                            com.example.core.audio.HighResWaveformData.fromPeaksOnly(
+                                peaks = a.waveformPeaks,
+                                durationMs = track?.durationMs ?: 0L
+                            )
+                        }
+                        var inspectRegion by remember(track?.id) {
+                            mutableStateOf(com.example.core.audio.WaveformRegion.FULL)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                if (playheadFraction != null) "FORME D'ONDE · TÊTE DE LECTURE EN DIRECT" else "FORME D'ONDE (ENVELOPPE CRÊTES)",
+                                if (playheadFraction != null) "FORME D'ONDE INTERACTIVE · TÊTE DE LECTURE EN DIRECT" else "FORME D'ONDE INTERACTIVE (ZOOM & SÉLECTION)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            WaveformCanvas(peaks = a.waveformPeaks, playheadFraction = playheadFraction)
+                            com.example.ui.components.HighResWaveformView(
+                                waveform = waveData,
+                                region = inspectRegion,
+                                onRegionChange = { inspectRegion = it },
+                                playheadFraction = playheadFraction,
+                                canvasHeight = 136.dp,
+                                initialToolMode = com.example.ui.components.WaveformToolMode.PAN,
+                                emptyMessage = "Aucune enveloppe audio disponible."
+                            )
                         }
                     }
 
@@ -327,7 +346,12 @@ fun AnalyzeScreen(
                     // Primary KPI grid (2 columns)
                     item {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MetricTile("LUFS intégré", "%.1f".format(a.lufsIntegrated), Modifier.weight(1f), "Short-term max ${"%.1f".format(a.lufsShortTermMax)}")
+                            MetricTile(
+                                "LUFS intégré",
+                                "%.1f".format(a.lufsIntegrated),
+                                Modifier.weight(1f),
+                                stringResource(R.string.analyze_lufs_sub_fmt, a.lufsShortTermMax, a.lufsMomentaryMax)
+                            )
                             MetricTile(
                                 "True Peak 4×",
                                 "%.2f dBTP".format(a.truePeakDbtp),
@@ -359,6 +383,23 @@ fun AnalyzeScreen(
                                 if (a.stereoCorrelation >= 0) "Compatible mono" else "Risque phase",
                                 accentColor = if (a.stereoCorrelation < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                             )
+                        }
+                    }
+                    item {
+                        val balanceStatus = when {
+                            abs(a.stereoBalanceDb) < 0.3 -> stringResource(R.string.analyze_balance_centered)
+                            a.stereoBalanceDb < 0.0 -> stringResource(R.string.analyze_balance_left)
+                            else -> stringResource(R.string.analyze_balance_right)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MetricTile(
+                                stringResource(R.string.analyze_balance_lr),
+                                "%+.1f dB".format(a.stereoBalanceDb),
+                                Modifier.weight(1f).testTag("analyze_balance_tile"),
+                                balanceStatus,
+                                accentColor = if (abs(a.stereoBalanceDb) >= 1.5) PeakAmber else NominalGreen
+                            )
+                            Spacer(Modifier.weight(1f))
                         }
                     }
 

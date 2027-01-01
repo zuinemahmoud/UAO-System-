@@ -12,9 +12,9 @@ import kotlin.math.*
  * Module 1 — ANALYZE
  * Real streaming pure-Kotlin DSP analyzer implementing:
  * - ITU-R BS.1770-4 K-weighted Integrated LUFS (with -70 LUFS abs & -10 LU rel gating)
- * - Short-term max LUFS (3 s sliding) & Loudness Range (LRA, 10th-95th percentile)
- * - 4x oversampled True Peak (Catmull-Rom cubic interpolation) in dBTP
- * - Sample Peak dBFS, RMS dBFS, Crest Factor, DC offset, Stereo phase correlation
+ * - Momentary max (400 ms), Short-term max (3 s) & EBU Tech 3342 LRA (-20 LU rel gate, P10–P95)
+ * - 4x oversampled True Peak (64-tap / 16-tap-per-phase polyphase windowed-sinc FIR) in dBTP
+ * - Sample Peak dBFS, RMS dBFS, Crest Factor, DC offset, Stereo correlation & L/R balance dB
  * - Clipping sample/event detection, Silence region detection
  * - 10-band octave FFT spectrum (31.5 Hz – 16 kHz) & 96-bin waveform preview
  * - Streaming SHA-256 integrity hash
@@ -24,6 +24,33 @@ object AudioAnalyzer {
     private const val FFT_SIZE = 1024
     private const val WAVEFORM_BINS = 96
     private const val CLIP_THRESHOLD = 0.9990 // ~ -0.0087 dBFS
+    private const val TP_TAPS = 16
+    private const val TP_OVERSAMPLE = 4
+
+    // ITU-R BS.1770-4 style 4x polyphase Blackman-Harris windowed-sinc FIR (phases 1/4, 2/4, 3/4)
+    private val TP_POLYPHASE_COEFFS: Array<DoubleArray> = Array(TP_OVERSAMPLE - 1) { pIdx ->
+        val frac = (pIdx + 1).toDouble() / TP_OVERSAMPLE.toDouble()
+        val fc = 0.48 // flat passband well past fs/4 with minimal ripple
+        val coeffs = DoubleArray(TP_TAPS)
+        val center = TP_TAPS / 2 - 1
+        val halfSpan = TP_TAPS * 0.5
+        var sum = 0.0
+        for (t in 0 until TP_TAPS) {
+            val x = (t - center) - frac
+            val sinc = if (abs(x) < 1e-12) 2.0 * fc else sin(2.0 * PI * fc * x) / (PI * x)
+            val u = ((x + halfSpan) / TP_TAPS.toDouble()).coerceIn(0.0, 1.0)
+            val blackmanHarris = 0.35875 -
+                0.48829 * cos(2.0 * PI * u) +
+                0.14128 * cos(4.0 * PI * u) -
+                0.01168 * cos(6.0 * PI * u)
+            val c = sinc * blackmanHarris
+            coeffs[t] = c
+            sum += c
+        }
+        val invSum = if (abs(sum) > 1e-12) 1.0 / sum else 1.0
+        for (t in 0 until TP_TAPS) coeffs[t] *= invSum
+        coeffs
+    }
 
     fun analyzeWav(
         wavFile: File,
@@ -55,11 +82,9 @@ object AudioAnalyzer {
         var sumL2 = 0.0
         var sumR2 = 0.0
 
-        // Catmull-Rom 4x true-peak history per channel (up to 8 channels)
-        val h0 = DoubleArray(ch)
-        val h1 = DoubleArray(ch)
-        val h2 = DoubleArray(ch)
-        val h3 = DoubleArray(ch)
+        // 4x polyphase windowed-sinc FIR true-peak history ring buffer per channel
+        val tpHist = Array(ch) { DoubleArray(TP_TAPS) }
+        var tpWritePos = 0
 
         // K-weighting filters per channel
         val kw1 = Array(ch) { BiquadFilter.kWeightStage1(sr) }
@@ -124,22 +149,20 @@ object AudioAnalyzer {
                         inClip[c] = false
                     }
 
-                    // 4x oversampled Catmull-Rom True Peak
-                    h0[c] = h1[c]; h1[c] = h2[c]; h2[c] = h3[c]; h3[c] = s
-                    val p0 = h0[c]; val p1 = h1[c]; val p2 = h2[c]; val p3 = h3[c]
-                    if (abs(p1) > truePeak) truePeak = abs(p1)
-                    if (frameIndex >= 3) {
-                        for (sub in 1..3) {
-                            val t = sub * 0.25
-                            val t2 = t * t
-                            val t3 = t2 * t
-                            val interp = 0.5 * (
-                                (2.0 * p1) +
-                                    (-p0 + p2) * t +
-                                    (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
-                                    (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
-                                )
-                            val a = abs(interp)
+                    // 4x oversampled polyphase windowed-sinc FIR True Peak
+                    val hist = tpHist[c]
+                    hist[tpWritePos] = s
+                    if (frameIndex >= TP_TAPS - 1) {
+                        for (pIdx in 0 until TP_OVERSAMPLE - 1) {
+                            val coeffs = TP_POLYPHASE_COEFFS[pIdx]
+                            var acc = 0.0
+                            var idx = (tpWritePos + 1) % TP_TAPS
+                            for (t in 0 until TP_TAPS) {
+                                acc += hist[idx] * coeffs[t]
+                                idx++
+                                if (idx == TP_TAPS) idx = 0
+                            }
+                            val a = abs(acc)
                             if (a > truePeak) truePeak = a
                         }
                     }
@@ -148,6 +171,7 @@ object AudioAnalyzer {
                     val kw = kw2[c].process(kw1[c].process(s))
                     kWeightedFrameSq += kw * kw
                 }
+                tpWritePos = (tpWritePos + 1) % TP_TAPS
 
                 if (ch >= 2) {
                     val l = interleaved[f * ch]
@@ -229,6 +253,9 @@ object AudioAnalyzer {
         val stereoCorrelation = if (ch >= 2 && sumL2 > 1e-12 && sumR2 > 1e-12) {
             (sumLR / sqrt(sumL2 * sumR2)).coerceIn(-1.0, 1.0)
         } else 1.0
+        val stereoBalanceDb = if (ch >= 2 && (sumL2 > 1e-12 || sumR2 > 1e-12)) {
+            (10.0 * log10((sumR2.coerceAtLeast(1e-12)) / (sumL2.coerceAtLeast(1e-12)))).coerceIn(-60.0, 60.0)
+        } else 0.0
 
         // ITU-R BS.1770-4 gated loudness over 400 ms sliding windows (step 100 ms)
         val lufsStats = computeLufs(blockEnergies)
@@ -296,7 +323,9 @@ object AudioAnalyzer {
             waveformPeaks = normWave,
             sha256 = sha256,
             issues = issues,
-            isLossyDecoded = isLossyDecoded
+            isLossyDecoded = isLossyDecoded,
+            lufsMomentaryMax = lufsStats.momentaryMax,
+            stereoBalanceDb = stereoBalanceDb
         )
     }
 
@@ -314,14 +343,15 @@ object AudioAnalyzer {
 
     private data class LufsStats(
         val integrated: Double,
+        val momentaryMax: Double,
         val shortTermMax: Double,
         val lra: Double
     )
 
     private fun computeLufs(blocks100ms: List<Double>): LufsStats {
-        if (blocks100ms.isEmpty()) return LufsStats(-70.0, -70.0, 0.0)
+        if (blocks100ms.isEmpty()) return LufsStats(-70.0, -70.0, -70.0, 0.0)
 
-        // Momentary 400 ms blocks (4 x 100 ms)
+        // Momentary 400 ms blocks (4 x 100 ms, step 100 ms)
         val momentaryEnergies = if (blocks100ms.size >= 4) {
             val list = ArrayList<Double>(blocks100ms.size - 3)
             for (i in 0..blocks100ms.size - 4) {
@@ -333,45 +363,63 @@ object AudioAnalyzer {
         }
 
         val toLufs = { e: Double -> if (e > 1e-12) -0.691 + 10.0 * log10(e) else -70.0 }
+        val momentaryMax = momentaryEnergies.maxOrNull()?.let(toLufs) ?: -70.0
 
-        // Absolute gate: -70 LUFS
+        // Absolute gate: -70 LUFS (BS.1770-4 / EBU R128)
         val absGated = momentaryEnergies.filter { toLufs(it) >= -70.0 }
-        if (absGated.isEmpty()) return LufsStats(-70.0, -70.0, 0.0)
+        if (absGated.isEmpty()) return LufsStats(-70.0, -70.0, -70.0, 0.0)
 
         val absMeanLufs = toLufs(absGated.average())
         val relThreshold = absMeanLufs - 10.0
         val relGated = absGated.filter { toLufs(it) >= relThreshold }
         val integrated = if (relGated.isNotEmpty()) toLufs(relGated.average()) else absMeanLufs
 
-        // Short-term 3 s blocks (30 x 100 ms)
-        val shortTermLufs = if (blocks100ms.size >= 30) {
+        // Short-term 3 s blocks (30 x 100 ms, step 100 ms)
+        val shortTermEnergies = if (blocks100ms.size >= 30) {
             val list = ArrayList<Double>(blocks100ms.size - 29)
             for (i in 0..blocks100ms.size - 30) {
                 var sum = 0.0
                 for (j in 0 until 30) sum += blocks100ms[i + j]
-                list.add(toLufs(sum / 30.0))
+                list.add(sum / 30.0)
             }
             list
         } else {
-            momentaryEnergies.map { toLufs(it) }
+            momentaryEnergies
         }
-        val shortTermMax = shortTermLufs.maxOrNull() ?: integrated
+        val shortTermMax = shortTermEnergies.maxOrNull()?.let(toLufs) ?: integrated
 
-        // Loudness Range (10th to 95th percentile of gated short-term blocks)
-        val lraCandidates = shortTermLufs.filter { it >= -70.0 }.sorted()
-        val lra = if (lraCandidates.size >= 4) {
-            val p10 = lraCandidates[(lraCandidates.size * 0.10).toInt().coerceIn(0, lraCandidates.lastIndex)]
-            val p95 = lraCandidates[(lraCandidates.size * 0.95).toInt().coerceIn(0, lraCandidates.lastIndex)]
-            (p95 - p10).coerceAtLeast(0.0)
-        } else {
-            0.0
-        }
+        // EBU Tech 3342 Loudness Range (LRA):
+        // 1) Absolute gate -70 LUFS on 3 s short-term energies
+        // 2) Relative gate -20 LU below ungated (abs-gated) average power
+        // 3) Difference between interpolated 95th and 10th percentiles
+        val stAbsGated = shortTermEnergies.filter { toLufs(it) >= -70.0 }
+        val lra = if (stAbsGated.size >= 2) {
+            val stMeanPowerLufs = toLufs(stAbsGated.average())
+            val lraRelThreshold = stMeanPowerLufs - 20.0
+            val lraRelGated = stAbsGated.map(toLufs).filter { it >= lraRelThreshold }.sorted()
+            if (lraRelGated.size >= 2) {
+                val p10 = percentileLinear(lraRelGated, 0.10)
+                val p95 = percentileLinear(lraRelGated, 0.95)
+                (p95 - p10).coerceAtLeast(0.0)
+            } else 0.0
+        } else 0.0
 
         return LufsStats(
             integrated = integrated.coerceIn(-70.0, 0.0),
+            momentaryMax = momentaryMax.coerceIn(-70.0, 0.0),
             shortTermMax = shortTermMax.coerceIn(-70.0, 0.0),
             lra = lra.coerceIn(0.0, 40.0)
         )
+    }
+
+    private fun percentileLinear(sorted: List<Double>, fraction: Double): Double {
+        if (sorted.isEmpty()) return 0.0
+        if (sorted.size == 1) return sorted[0]
+        val pos = fraction.coerceIn(0.0, 1.0) * (sorted.size - 1)
+        val lo = pos.toInt()
+        val hi = (lo + 1).coerceAtMost(sorted.lastIndex)
+        val w = pos - lo
+        return sorted[lo] * (1.0 - w) + sorted[hi] * w
     }
 
     private fun formatDb(db: Double): String = "%.1f".format(db)

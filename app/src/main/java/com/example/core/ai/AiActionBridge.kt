@@ -38,9 +38,109 @@ object AiActionBridge {
         if (parsed.isNotEmpty()) return parsed
 
         val actions = mutableListOf<AiRecommendedAction>()
-        if (analysis == null) return actions
-
         val q = goalPrompt.lowercase()
+        val wantsVoice = "voix" in q || "voice" in q || "podcast" in q
+        val wantsVinyl = "vinyle" in q || "vinyl" in q || "clic" in q || "click" in q || "pop" in q
+        val wantsHum = "hum" in q || "50hz" in q || "50 hz" in q || "60hz" in q || "60 hz" in q || "ronflement" in q || "buzz" in q
+        val wantsNoise = "bruit" in q || "noise" in q || "souffle" in q || "hiss" in q || wantsVoice
+        val wantsProminence = "prominence" in q || "résonan" in q || "resonan" in q || "pic" in q || "agressif" in q || "siffl" in q || "spectral" in q
+        val wantsCleanPrompt = "clean" in q || "nettoy" in q || "doux" in q || "gentle" in q ||
+            "dc" in q || "clip" in q || "rumble" in q || "hpf" in q ||
+            wantsVoice || wantsVinyl || wantsHum || wantsNoise || wantsProminence
+
+        if (analysis == null) {
+            if (!wantsCleanPrompt) return actions
+            val hpfTarget = if (wantsVoice) 80f else 32f
+            actions += AiRecommendedAction(
+                id = "act_dc_hpf",
+                problemIdentified = "Préparation non destructive (DC & passe-haut)",
+                explanation = "Sans analyse complète préalable, une suppression DC et un passe-haut propre libèrent du headroom sans altérer le timbre.",
+                recommendedCorrection = "Activer la suppression DC et le filtre passe-haut à ${hpfTarget.toInt()} Hz.",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter("dcRemove", "Suppression DC", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                    AiActionParameter("cleanHighPassHz", "Passe-haut", "Hz", hpfTarget, 20f, 120f)
+                ),
+                expectedResult = "Signal centré et infra-graves propres.",
+                confidence = 0.84f,
+                sourceLabel = providerLabel
+            )
+            if (wantsHum) {
+                val humFreq = if ("60" in q) 60f else 50f
+                actions += AiRecommendedAction(
+                    id = "act_dehum",
+                    problemIdentified = "Ronflement secteur demandé (${humFreq.toInt()} Hz)",
+                    explanation = "Un notch ciblé sur ${humFreq.toInt()} Hz et sa 2e harmonique élimine le bourdonnement secteur.",
+                    recommendedCorrection = "Activer De-Hum à ${humFreq.toInt()} Hz.",
+                    targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                    category = AiActionCategory.CLEANING,
+                    parameters = listOf(
+                        AiActionParameter("deHumEnabled", "Activer De-Hum", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                        AiActionParameter("deHumHz", "Fréquence secteur", "Hz", humFreq, 50f, 60f)
+                    ),
+                    expectedResult = "Atténuation propre du buzz secteur.",
+                    confidence = 0.88f,
+                    sourceLabel = providerLabel
+                )
+            }
+            if (wantsVinyl || "clip" in q) {
+                actions += AiRecommendedAction(
+                    id = "act_click_repair",
+                    problemIdentified = "Réparation clics & écrêtage demandée",
+                    explanation = "Supprime les micro-impulsions et reconstruit les crêtes saturées en préservant les transitoires.",
+                    recommendedCorrection = "Activer Click Repair (78 %) et De-Clip doux.",
+                    targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                    category = AiActionCategory.CLEANING,
+                    parameters = listOf(
+                        AiActionParameter("clickRepairEnabled", "Activer Click Repair", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                        AiActionParameter("clickSensitivity", "Sensibilité", "", 0.78f, 0.2f, 0.95f),
+                        AiActionParameter("declipEnabled", "Activer De-Clip", "", 1f, 0f, 1f, isBoolean = true, boolValue = true)
+                    ),
+                    expectedResult = "Disparition des clics secs sans perte d'attaque.",
+                    confidence = 0.85f,
+                    sourceLabel = providerLabel
+                )
+            }
+            if (wantsNoise) {
+                val gateDb = if (wantsVoice) -46f else -54f
+                actions += AiRecommendedAction(
+                    id = "act_noise_gate",
+                    problemIdentified = "Réduction bruit de fond / souffle",
+                    explanation = "Un gate doux atténue le souffle entre les phrases sans couper les queues naturelles.",
+                    recommendedCorrection = "Activer Soft Noise Gate (seuil ${gateDb.toInt()} dB).",
+                    targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                    category = AiActionCategory.CLEANING,
+                    parameters = listOf(
+                        AiActionParameter("noiseGateEnabled", "Activer Noise Gate", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                        AiActionParameter("noiseGateThresholdDb", "Seuil Gate", "dB", gateDb, -70f, -28f)
+                    ),
+                    expectedResult = "Pauses silencieuses et meilleure intelligibilité.",
+                    confidence = 0.82f,
+                    sourceLabel = providerLabel
+                )
+            }
+            if (wantsProminence) {
+                actions += AiRecommendedAction(
+                    id = "act_spectral_prominence",
+                    problemIdentified = "Prominence spectrale / résonances agressives demandée",
+                    explanation = "L'atténuateur STFT (Hann 1024 pts) lisse les pics de résonance dépassant la moyenne spectrale sans ternir le reste du spectre.",
+                    recommendedCorrection = "Activer Anti-Prominence Spectrale (65 %, seuil 6.0 dB).",
+                    targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                    category = AiActionCategory.CLEANING,
+                    parameters = listOf(
+                        AiActionParameter("spectralProminenceEnabled", "Activer Anti-Prominence", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                        AiActionParameter("spectralProminenceStrength", "Intensité", "", 0.65f, 0.15f, 1.0f),
+                        AiActionParameter("spectralProminenceThresholdDb", "Seuil excès", "dB", 6.0f, 2.5f, 14.0f)
+                    ),
+                    expectedResult = "Réduction nette des résonances étroites tout en conservant le corps naturel.",
+                    confidence = 0.87f,
+                    sourceLabel = providerLabel
+                )
+            }
+            return actions
+        }
+
         val targetLufs = when {
             "club" in q || "cd" in q || "loud" in q -> -10.5f
             "apple" in q || "podcast" in q || "voix" in q -> -16.0f
@@ -119,10 +219,6 @@ object AiActionBridge {
         val subBand = analysis.spectrumBandsDb.getOrNull(0) ?: -40.0
         val lowBand = analysis.spectrumBandsDb.getOrNull(1) ?: -35.0
         val hissBand = analysis.spectrumBandsDb.getOrNull(9) ?: -45.0
-        val wantsVoice = "voix" in q || "voice" in q || "podcast" in q
-        val wantsVinyl = "vinyle" in q || "vinyl" in q || "clic" in q || "click" in q || "pop" in q
-        val wantsHum = "hum" in q || "50hz" in q || "50 hz" in q || "60hz" in q || "60 hz" in q || "ronflement" in q || "buzz" in q
-        val wantsNoise = "bruit" in q || "noise" in q || "souffle" in q || "hiss" in q || wantsVoice
 
         if (subBand > -22.0 || wantsVoice || "rumble" in q || "boum" in q) {
             val hpfTarget = if (wantsVoice) 80f else 42f
@@ -264,6 +360,35 @@ object AiActionBridge {
             )
         }
 
+        val specBands = analysis.spectrumBandsDb
+        val activeSpecBands = specBands.filter { it > -65.0 }
+        val bandNames = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+        val maxBandIdx = if (specBands.size == 10) specBands.indices.maxByOrNull { specBands[it] } ?: 5 else -1
+        val promExcess = if (specBands.size == 10 && activeSpecBands.size >= 4 && maxBandIdx in 0..9) {
+            (specBands[maxBandIdx] - activeSpecBands.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val hasPromIssue = promExcess > 8.5 || analysis.issues.any { "prominence" in it.lowercase() }
+        if (hasPromIssue || wantsProminence) {
+            val strength = if (promExcess > 8.5) (0.55f + ((promExcess - 8.5).toFloat() * 0.04f)).coerceIn(0.55f, 0.90f) else 0.65f
+            val bandDesc = if (maxBandIdx in 0..9) "${bandNames[maxBandIdx]} (+${"%.1f".format(promExcess)} dB vs moyenne)" else "bande détectée"
+            actions += AiRecommendedAction(
+                id = "act_spectral_prominence",
+                problemIdentified = if (hasPromIssue) "Prominence spectrale autour de $bandDesc" else "Lissage résonances & prominence spectrale",
+                explanation = "Une bande étroite domine excessivement le spectre et crée une dureté/résonance artificielle.",
+                recommendedCorrection = "Activer Anti-Prominence Spectrale STFT (${(strength * 100).toInt()}%, seuil 6.0 dB).",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter("spectralProminenceEnabled", "Activer Anti-Prominence", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                    AiActionParameter("spectralProminenceStrength", "Intensité", "", strength, 0.15f, 1.0f),
+                    AiActionParameter("spectralProminenceThresholdDb", "Seuil excès", "dB", 6.0f, 2.5f, 14.0f)
+                ),
+                expectedResult = "Spectre équilibré sans pic agressif avant sublimer ou masteriser.",
+                confidence = if (promExcess > 12.0) 0.93f else if (hasPromIssue) 0.87f else 0.80f,
+                sourceLabel = providerLabel
+            )
+        }
+
         if (analysis.silenceRegions.isNotEmpty()) {
             val totalSilenceMs = analysis.silenceRegions.sumOf { it.durationMs }
             actions += AiRecommendedAction(
@@ -295,6 +420,24 @@ object AiActionBridge {
                 ),
                 expectedResult = "Démarrage et fin nets sans supprimer les respirations internes.",
                 confidence = 0.88f,
+                sourceLabel = providerLabel
+            )
+        }
+
+        if (wantsCleanPrompt && actions.none { it.targetEngine == UaoTargetEngine.CLEANING_ENGINE }) {
+            actions += AiRecommendedAction(
+                id = "act_gentle_clean",
+                problemIdentified = "Piste globalement saine — nettoyage transparent",
+                explanation = "Aucun défaut critique détecté ; une suppression DC + passe-haut doux à 26 Hz protège le headroom.",
+                recommendedCorrection = "Activer DC-Remove et HPF doux à 26 Hz.",
+                targetEngine = UaoTargetEngine.CLEANING_ENGINE,
+                category = AiActionCategory.CLEANING,
+                parameters = listOf(
+                    AiActionParameter("dcRemove", "Suppression DC", "", 1f, 0f, 1f, isBoolean = true, boolValue = true),
+                    AiActionParameter("cleanHighPassHz", "Passe-haut doux", "Hz", 26f, 20f, 60f)
+                ),
+                expectedResult = "Assainissement transparent sans toucher aux transitoires.",
+                confidence = 0.86f,
                 sourceLabel = providerLabel
             )
         }
@@ -553,6 +696,21 @@ object AiActionBridge {
                     val clamped = v.coerceIn(-66f, -30f)
                     c = c.copy(silenceDetectThresholdDb = clamped)
                     appliedParts += "SilenceThresh=${"%.0f".format(clamped)}dB"
+                }
+                "spectralProminenceEnabled" -> {
+                    val b = p.boolValue || v >= 0.5f
+                    c = c.copy(spectralProminenceEnabled = b)
+                    appliedParts += "AntiProminence=${if (b) "ON" else "OFF"}"
+                }
+                "spectralProminenceStrength" -> {
+                    val clamped = v.coerceIn(0.15f, 1.0f)
+                    c = c.copy(spectralProminenceEnabled = true, spectralProminenceStrength = clamped)
+                    appliedParts += "PromStrength=${(clamped * 100).toInt()}%"
+                }
+                "spectralProminenceThresholdDb" -> {
+                    val clamped = v.coerceIn(2.5f, 16.0f)
+                    c = c.copy(spectralProminenceEnabled = true, spectralProminenceThresholdDb = clamped)
+                    appliedParts += "PromThresh=${"%.1f".format(clamped)}dB"
                 }
                 "lowShelfDb" -> {
                     m = m.copy(lowShelfDb = v)

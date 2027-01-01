@@ -52,7 +52,13 @@ enum class UaoThemeId(
     HIGH_CONTRAST_CYAN("Ultra Cyan OLED", true, "Noir pur & cyan laser AAA", isHighContrast = true),
     HIGH_CONTRAST_WHITE("Ultra Clair AAA", false, "Blanc net & bleu-noir maximal", isHighContrast = true),
     DEEP_NAVY_GOLD("Navy Gold", true, "Bleu marine profond & or vif", isHighContrast = true),
-    GRAPHITE_LIME("Graphite Lime", true, "Graphite mat & citron électrique", isHighContrast = true);
+    GRAPHITE_LIME("Graphite Lime", true, "Graphite mat & citron électrique", isHighContrast = true),
+    ORANGE_BAO("UAO Orange", true, "Obsidienne, orange néon & or chaleureux"),
+    CYBER_SYNTH("Cyberpunk 2099", true, "Noir profond, cyan néon & magenta électrique", isHighContrast = true),
+    ROYAL_AMETHYST("Royal Amethyst", true, "Velours pourpre impérial & or royal"),
+    VINTAGE_TUBE("Vintage Tube 1974", true, "Acajou fumé, cuivre chaud & cathode ambre"),
+    MATCHA_ZEN("Matcha Zen", false, "Thé vert matcha, bambou & ivoire"),
+    SAKURA_BLOSSOM("Sakura Blossom", false, "Pétales de cerisier, nacre & ardoise douce");
 
     companion object {
         fun fromId(raw: String?, fallbackDark: Boolean = true): UaoThemeId =
@@ -60,6 +66,18 @@ enum class UaoThemeId(
                 ?: if (fallbackDark) DARK_STUDIO else LIGHT_STUDIO
     }
 }
+
+@Immutable
+data class UaoTopBarButtonAccents(
+    val output: Color,
+    val workflow: Color,
+    val floatingPlayer: Color,
+    val voiceMic: Color,
+    val smartPopup: Color,
+    val quickAccess: Color,
+    val aiLauncher: Color,
+    val settings: Color
+)
 
 @Immutable
 data class UaoDesignTokens(
@@ -73,7 +91,17 @@ data class UaoDesignTokens(
     val border: Color,
     val success: Color,
     val warning: Color,
-    val error: Color
+    val error: Color,
+    val topBarAccents: UaoTopBarButtonAccents = UaoTopBarButtonAccents(
+        output = TopAccentOutputDark,
+        workflow = TopAccentWorkflowDark,
+        floatingPlayer = TopAccentPlayerDark,
+        voiceMic = TopAccentVoiceDark,
+        smartPopup = TopAccentPopupDark,
+        quickAccess = TopAccentQuickDark,
+        aiLauncher = TopAccentAiDark,
+        settings = TopAccentSettingsDark
+    )
 )
 
 val LocalUaoTokens = staticCompositionLocalOf {
@@ -1006,6 +1034,198 @@ private val GraphiteLimeColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFE4E6)
 )
 
+private val OrangeBaoColorScheme = darkColorScheme(
+    primary = Color(0xFFFF7A00),
+    onPrimary = Color(0xFF261000),
+    primaryContainer = Color(0xFF451E00),
+    onPrimaryContainer = Color(0xFFFFDBC2),
+    secondary = Color(0xFFFFB74D),
+    onSecondary = Color(0xFF2B1700),
+    secondaryContainer = Color(0xFF422800),
+    onSecondaryContainer = Color(0xFFFFE0B2),
+    tertiary = Color(0xFF38BDF8),
+    onTertiary = Color(0xFF001F30),
+    tertiaryContainer = Color(0xFF0C354D),
+    onTertiaryContainer = Color(0xFFBAE6FD),
+    background = Color(0xFF0B1013),
+    onBackground = Color(0xFFFBF4EE),
+    surface = Color(0xFF14191E),
+    onSurface = Color(0xFFFBF4EE),
+    surfaceVariant = Color(0xFF1E252C),
+    onSurfaceVariant = Color(0xFFD6C8BC),
+    surfaceContainerLowest = Color(0xFF070B0E),
+    surfaceContainerLow = Color(0xFF10151A),
+    surfaceContainer = Color(0xFF171E24),
+    surfaceContainerHigh = Color(0xFF202830),
+    surfaceContainerHighest = Color(0xFF2A343E),
+    outline = Color(0xFFFF8A1E),
+    outlineVariant = Color(0xFF423226),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF4C1111),
+    onErrorContainer = Color(0xFFFFD1D1)
+)
+
+private val CyberSynthColorScheme = darkColorScheme(
+    primary = Color(0xFF00F0FF),
+    onPrimary = Color(0xFF002024),
+    primaryContainer = Color(0xFF00444D),
+    onPrimaryContainer = Color(0xFFA6FAFF),
+    secondary = Color(0xFFFF007F),
+    onSecondary = Color(0xFF2C0014),
+    secondaryContainer = Color(0xFF4D0025),
+    onSecondaryContainer = Color(0xFFFFB3D9),
+    tertiary = Color(0xFFFFD700),
+    onTertiary = Color(0xFF2B2200),
+    tertiaryContainer = Color(0xFF4D3D00),
+    onTertiaryContainer = Color(0xFFFFF099),
+    background = Color(0xFF050508),
+    onBackground = Color(0xFFF2F4FA),
+    surface = Color(0xFF0C0C14),
+    onSurface = Color(0xFFF2F4FA),
+    surfaceVariant = Color(0xFF161622),
+    onSurfaceVariant = Color(0xFFC0C4D8),
+    surfaceContainerLowest = Color(0xFF020204),
+    surfaceContainerLow = Color(0xFF08080E),
+    surfaceContainer = Color(0xFF10101A),
+    surfaceContainerHigh = Color(0xFF181826),
+    surfaceContainerHighest = Color(0xFF222234),
+    outline = Color(0xFF00F0FF),
+    outlineVariant = Color(0xFF32324D),
+    error = Color(0xFFFF3366),
+    onError = Color(0xFF2E000A),
+    errorContainer = Color(0xFF520014),
+    onErrorContainer = Color(0xFFFFB3C2)
+)
+
+private val RoyalAmethystColorScheme = darkColorScheme(
+    primary = Color(0xFFC084FC),
+    onPrimary = Color(0xFF240645),
+    primaryContainer = Color(0xFF3F1668),
+    onPrimaryContainer = Color(0xFFF3E8FF),
+    secondary = Color(0xFFFBBF24),
+    onSecondary = Color(0xFF261900),
+    secondaryContainer = Color(0xFF3E2805),
+    onSecondaryContainer = Color(0xFFFEF3C7),
+    tertiary = Color(0xFFF472B6),
+    onTertiary = Color(0xFF330520),
+    tertiaryContainer = Color(0xFF4D1236),
+    onTertiaryContainer = Color(0xFFFCE7F3),
+    background = Color(0xFF0C0714),
+    onBackground = Color(0xFFF5EDFA),
+    surface = Color(0xFF140D20),
+    onSurface = Color(0xFFF5EDFA),
+    surfaceVariant = Color(0xFF1E1430),
+    onSurfaceVariant = Color(0xFFC8B8D8),
+    surfaceContainerLowest = Color(0xFF07040C),
+    surfaceContainerLow = Color(0xFF100A1A),
+    surfaceContainer = Color(0xFF1A1228),
+    surfaceContainerHigh = Color(0xFF251A38),
+    surfaceContainerHighest = Color(0xFF312448),
+    outline = Color(0xFFA855F7),
+    outlineVariant = Color(0xFF3D2A54),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF3E0613),
+    errorContainer = Color(0xFF4A1220),
+    onErrorContainer = Color(0xFFFFE4E6)
+)
+
+private val VintageTubeColorScheme = darkColorScheme(
+    primary = Color(0xFFF59E0B),
+    onPrimary = Color(0xFF281600),
+    primaryContainer = Color(0xFF422705),
+    onPrimaryContainer = Color(0xFFFDE68A),
+    secondary = Color(0xFFD97706),
+    onSecondary = Color(0xFF2B1200),
+    secondaryContainer = Color(0xFF452003),
+    onSecondaryContainer = Color(0xFFFFDDBA),
+    tertiary = Color(0xFF65A30D),
+    onTertiary = Color(0xFF142400),
+    tertiaryContainer = Color(0xFF264003),
+    onTertiaryContainer = Color(0xFFD9F99D),
+    background = Color(0xFF110D0A),
+    onBackground = Color(0xFFF7EFE8),
+    surface = Color(0xFF1A1410),
+    onSurface = Color(0xFFF7EFE8),
+    surfaceVariant = Color(0xFF261D17),
+    onSurfaceVariant = Color(0xFFC7B7AB),
+    surfaceContainerLowest = Color(0xFF0B0806),
+    surfaceContainerLow = Color(0xFF15100D),
+    surfaceContainer = Color(0xFF201813),
+    surfaceContainerHigh = Color(0xFF2C221B),
+    surfaceContainerHighest = Color(0xFF392C23),
+    outline = Color(0xFFB45309),
+    outlineVariant = Color(0xFF47362B),
+    error = Color(0xFFEF4444),
+    onError = Color.White,
+    errorContainer = Color(0xFF451314),
+    onErrorContainer = Color(0xFFFFD1D1)
+)
+
+private val MatchaZenColorScheme = lightColorScheme(
+    primary = Color(0xFF2E6F40),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD8F3DC),
+    onPrimaryContainer = Color(0xFF082E12),
+    secondary = Color(0xFF52796F),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD1E5E1),
+    onSecondaryContainer = Color(0xFF143029),
+    tertiary = Color(0xFF9A6B2F),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFDE8CC),
+    onTertiaryContainer = Color(0xFF3B2404),
+    background = Color(0xFFF8F9F5),
+    onBackground = Color(0xFF19201A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF19201A),
+    surfaceVariant = Color(0xFFE8ECE4),
+    onSurfaceVariant = Color(0xFF48564B),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF4F6F1),
+    surfaceContainer = Color(0xFFECF0E9),
+    surfaceContainerHigh = Color(0xFFE2E7DE),
+    surfaceContainerHighest = Color(0xFFD6DCD1),
+    outline = Color(0xFF7A8E7E),
+    outlineVariant = Color(0xFFCAD4CB),
+    error = Color(0xFFBA1A1A),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002)
+)
+
+private val SakuraBlossomColorScheme = lightColorScheme(
+    primary = Color(0xFFB03A6E),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFD8E6),
+    onPrimaryContainer = Color(0xFF3E0020),
+    secondary = Color(0xFF735678),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF1DDF6),
+    onSecondaryContainer = Color(0xFF2C1431),
+    tertiary = Color(0xFF3E697C),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFCCE8F8),
+    onTertiaryContainer = Color(0xFF001F2B),
+    background = Color(0xFFFCF7F9),
+    onBackground = Color(0xFF23181D),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF23181D),
+    surfaceVariant = Color(0xFFF4E4EB),
+    onSurfaceVariant = Color(0xFF59454E),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFBF2F6),
+    surfaceContainer = Color(0xFFF5E9EF),
+    surfaceContainerHigh = Color(0xFFECDEE5),
+    surfaceContainerHighest = Color(0xFFDFCFD7),
+    outline = Color(0xFF9E7C8B),
+    outlineVariant = Color(0xFFE0C8D3),
+    error = Color(0xFFBA1A1A),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002)
+)
+
 fun colorSchemeForTheme(themeId: UaoThemeId): ColorScheme = when (themeId) {
     UaoThemeId.DARK_STUDIO -> DarkStudioColorScheme
     UaoThemeId.LIGHT_STUDIO -> LightStudioColorScheme
@@ -1035,11 +1255,59 @@ fun colorSchemeForTheme(themeId: UaoThemeId): ColorScheme = when (themeId) {
     UaoThemeId.HIGH_CONTRAST_WHITE -> HighContrastWhiteColorScheme
     UaoThemeId.DEEP_NAVY_GOLD -> DeepNavyGoldColorScheme
     UaoThemeId.GRAPHITE_LIME -> GraphiteLimeColorScheme
+    UaoThemeId.ORANGE_BAO -> OrangeBaoColorScheme
+    UaoThemeId.CYBER_SYNTH -> CyberSynthColorScheme
+    UaoThemeId.ROYAL_AMETHYST -> RoyalAmethystColorScheme
+    UaoThemeId.VINTAGE_TUBE -> VintageTubeColorScheme
+    UaoThemeId.MATCHA_ZEN -> MatchaZenColorScheme
+    UaoThemeId.SAKURA_BLOSSOM -> SakuraBlossomColorScheme
 }
 
 fun tokensForTheme(themeId: UaoThemeId): UaoDesignTokens {
     val cs = colorSchemeForTheme(themeId)
     val mono = themeId.isMonochrome
+    val topAccents = when {
+        mono && themeId.isDark -> UaoTopBarButtonAccents(
+            output = Color(0xFFF5F5F5),
+            workflow = Color(0xFFD6D6D6),
+            floatingPlayer = Color(0xFFE5E5E5),
+            voiceMic = Color(0xFFFAFAFA),
+            smartPopup = Color(0xFFA3A3A3),
+            quickAccess = Color(0xFFDBDBDB),
+            aiLauncher = Color(0xFFEDEDED),
+            settings = Color(0xFFB8B8B8)
+        )
+        mono -> UaoTopBarButtonAccents(
+            output = Color(0xFF171717),
+            workflow = Color(0xFF404040),
+            floatingPlayer = Color(0xFF262626),
+            voiceMic = Color(0xFF0A0A0A),
+            smartPopup = Color(0xFF525252),
+            quickAccess = Color(0xFF2E2E2E),
+            aiLauncher = Color(0xFF1F1F1F),
+            settings = Color(0xFF383838)
+        )
+        themeId.isDark -> UaoTopBarButtonAccents(
+            output = TopAccentOutputDark,
+            workflow = TopAccentWorkflowDark,
+            floatingPlayer = TopAccentPlayerDark,
+            voiceMic = TopAccentVoiceDark,
+            smartPopup = TopAccentPopupDark,
+            quickAccess = TopAccentQuickDark,
+            aiLauncher = TopAccentAiDark,
+            settings = TopAccentSettingsDark
+        )
+        else -> UaoTopBarButtonAccents(
+            output = TopAccentOutputLight,
+            workflow = TopAccentWorkflowLight,
+            floatingPlayer = TopAccentPlayerLight,
+            voiceMic = TopAccentVoiceLight,
+            smartPopup = TopAccentPopupLight,
+            quickAccess = TopAccentQuickLight,
+            aiLauncher = TopAccentAiLight,
+            settings = TopAccentSettingsLight
+        )
+    }
     return UaoDesignTokens(
         background = cs.background,
         surface = cs.surface,
@@ -1061,7 +1329,8 @@ fun tokensForTheme(themeId: UaoThemeId): UaoDesignTokens {
             themeId.isDark -> PeakAmber
             else -> PeakAmberLight
         },
-        error = cs.error
+        error = cs.error,
+        topBarAccents = topAccents
     )
 }
 

@@ -67,6 +67,7 @@ fun LibraryScreen(
     onFolderFilterChange: (String) -> Unit = {},
     onSortChange: (LibrarySort) -> Unit,
     onToggleMulti: (Long) -> Unit,
+    onSelectAllMulti: () -> Unit = {},
     onClearMulti: () -> Unit,
     onSendToBatch: () -> Unit,
     onPlayTrack: (AudioTrackItem) -> Unit,
@@ -109,6 +110,8 @@ fun LibraryScreen(
     onPreviewPlaylistAsAlbum: suspend (Long, String) -> UaoRepository.PlaylistAlbumExportPreview? = { _, _ -> null },
     onExportPlaylistAsAlbum: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
     onOpenOptions: () -> Unit = {},
+    onConvertAndExportToSaf: ((AudioTrackItem, com.example.core.models.ExportParams, android.net.Uri, String) -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     integratedPlayerSlot: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -120,6 +123,7 @@ fun LibraryScreen(
     var showProfilesDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var safExportTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
 
@@ -293,31 +297,45 @@ fun LibraryScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                "${uiState.selectedMultiIds.size} selected",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onClearMulti,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) { Text("Clear") }
-                            FilledTonalButton(
-                                onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
-                                modifier = Modifier.padding(end = 6.dp).heightIn(min = 48.dp).testTag("quick_tag_banner_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Tag")
+                                Text(
+                                    stringResource(R.string.library_multi_selected_fmt, uiState.selectedMultiIds.size),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onSelectAllMulti,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_select_all_button")
+                                ) { Text(stringResource(R.string.library_select_all)) }
+                                TextButton(
+                                    onClick = onClearMulti,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_clear_multi_button")
+                                ) { Text(stringResource(R.string.library_clear_selection)) }
                             }
-                            Button(
-                                onClick = onSendToBatch,
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("send_to_batch_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                             ) {
-                                Text("Batch")
+                                FilledTonalButton(
+                                    onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("quick_tag_banner_button")
+                                ) {
+                                    Text("Tag")
+                                }
+                                Button(
+                                    onClick = onSendToBatch,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("send_to_batch_button")
+                                ) {
+                                    Text("Batch")
+                                }
                             }
                         }
                     }
@@ -329,7 +347,7 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Rechercher titre, artiste, album ou format…") },
+                    placeholder = { Text(stringResource(R.string.library_search_placeholder)) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
@@ -520,7 +538,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "ACTIONS RAPIDES BIBLIOTHÈQUE",
+                                stringResource(R.string.library_quick_actions_heading),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold
@@ -530,7 +548,7 @@ fun LibraryScreen(
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Text("Personnaliser", style = MaterialTheme.typography.labelSmall)
+                                Text(stringResource(R.string.library_customize_action), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -782,7 +800,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -848,7 +867,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -866,7 +886,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -932,7 +953,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -950,7 +972,8 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track }
                                         )
                                     }
                                 }
@@ -1032,7 +1055,8 @@ fun LibraryScreen(
                                         onDelete = { onDeleteTrack(track) },
                                         editionInfo = editionByTrackId[track.id],
                                         onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onExport = { safExportTrack = track }
                                     )
                                 }
                             }
@@ -1078,7 +1102,7 @@ fun LibraryScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Fermer") } }
         )
     }
 
@@ -1224,6 +1248,26 @@ fun LibraryScreen(
                             Text("Actions", maxLines = 1)
                         }
                     }
+                    TrackHealthStrip(
+                        track = t,
+                        onAnalyze = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) },
+                        onMaster = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }
+                    )
+                    Button(
+                        onClick = {
+                            detailTrack = null
+                            safExportTrack = t
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_export_saf_button")
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exporter vers un dossier choisi…", maxLines = 1)
+                    }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text("Ajouter à une playlist :", style = MaterialTheme.typography.titleSmall)
@@ -1330,6 +1374,19 @@ fun LibraryScreen(
                 onOpenModule(module, t)
             },
             onDismiss = { v9QuickActionsTarget = false to null }
+        )
+    }
+
+    safExportTrack?.let { exportTarget ->
+        SafExportDialog(
+            track = exportTarget,
+            initialExportParams = uiState.exportParams,
+            onDismiss = { safExportTrack = null },
+            onExportCompleted = { res ->
+                onShowMessage(res.message)
+                android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_SHORT).show()
+            },
+            onConvertAndExport = onConvertAndExportToSaf
         )
     }
 }

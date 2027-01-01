@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.autopilot.*
 import com.example.core.models.*
 import com.example.data.prefs.SimpleAiQuickOption
+import com.example.ui.components.SpectrumCanvas
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
@@ -524,6 +525,13 @@ fun SimpleModeScreen(
                                     color = PeakAmber
                                 )
                             }
+                            if (activeAnalysis.spectrumBandsDb.isNotEmpty()) {
+                                SpectrumCanvas(
+                                    bandsDbA = activeAnalysis.spectrumBandsDb,
+                                    labelA = "Spectre FFT-1024",
+                                    modifier = Modifier.testTag("simple_mode_spectrum_canvas")
+                                )
+                            }
                         }
                     }
                 }
@@ -617,6 +625,14 @@ fun SimpleModeScreen(
                                 icon = Icons.Default.FileDownload,
                                 modifier = Modifier.weight(1f).testTag("simple_toggle_export")
                             ) { selections = selections.copy(wantExport = !selections.wantExport); proposal = null }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SimpleActionToggleButton(
+                                label = "Anti-Prominence Spectrale",
+                                checked = selections.wantSpectralProminence,
+                                icon = Icons.Default.Equalizer,
+                                modifier = Modifier.weight(1f).testTag("simple_toggle_spectral_prominence")
+                            ) { selections = selections.copy(wantSpectralProminence = !selections.wantSpectralProminence); proposal = null }
                         }
 
                         if (selections.wantExport) {

@@ -189,7 +189,9 @@ data class AnalysisResult(
     val sha256: String,
     val issues: List<String>,
     val analyzedAt: Long = System.currentTimeMillis(),
-    val isLossyDecoded: Boolean = false
+    val isLossyDecoded: Boolean = false,
+    val lufsMomentaryMax: Double = lufsIntegrated,
+    val stereoBalanceDb: Double = 0.0
 )
 
 data class CleanParams(
@@ -205,8 +207,22 @@ data class CleanParams(
     val noiseGateThresholdDb: Float = -52f,
     val silenceDetectThresholdDb: Float = -48f,
     val silenceMinDurationMs: Int = 350,
-    val trimEdges: Boolean = false
+    val trimEdges: Boolean = false,
+    val spectralProminenceEnabled: Boolean = false,
+    val spectralProminenceStrength: Float = 0.65f,
+    val spectralProminenceThresholdDb: Float = 6.0f
 )
+
+/**
+ * Distinct Cleaning intensity profiles (LOT 1).
+ * Preserves legacy quick-profile IDs ("gentle", "voice", "repair", "prominence", "studio") alongside these.
+ */
+enum class CleanProfile(val id: String, val label: String) {
+    LIGHT("light", "Clean Light"),
+    BALANCED("balanced", "Clean Balanced"),
+    DEEP("deep", "Clean Deep"),
+    CUSTOM("custom", "Clean Custom")
+}
 
 enum class MasteringPlatformTarget(val label: String, val targetLufs: Float, val ceilingDbtp: Float) {
     SPOTIFY("Spotify", -14.0f, -1.0f),
@@ -215,6 +231,70 @@ enum class MasteringPlatformTarget(val label: String, val targetLufs: Float, val
     PODCAST("Podcast", -16.0f, -1.5f),
     CLUB_CD("Club / CD", -10.5f, -0.8f),
     EBU_BROADCAST("Broadcast", -23.0f, -1.0f)
+}
+
+/**
+ * 10 documented, editable quick mastering references (LOT 2),
+ * strictly separate from the 8 protected [UaoMasterStyle] profiles and MfthReferenceChain.
+ * Each reference adapts subtly to source track measurements when [analysis] is provided.
+ */
+enum class MasteringQuickReference(
+    val id: String,
+    val label: String,
+    val targetLufs: Float,
+    val ceilingDbtp: Float,
+    val targetLraLu: Float,
+    val baseHpfHz: Float,
+    val baseLowShelfDb: Float,
+    val baseLowMidDipDb: Float,
+    val basePresenceDb: Float,
+    val baseAirShelfDb: Float,
+    val baseCompRatio: Float,
+    val baseStereoWidth: Float
+) {
+    STREAMING_BALANCED("streaming_balanced", "Streaming Balanced", -14.0f, -1.0f, 9.0f, 28f, 0.5f, -0.5f, 0.6f, 0.9f, 2.2f, 1.06f),
+    DYNAMIC_MASTER("dynamic_master", "Dynamic Master", -16.0f, -1.0f, 12.0f, 24f, 0.2f, -0.2f, 0.4f, 0.6f, 1.6f, 1.04f),
+    HIGH_ENERGY("high_energy", "High Energy", -9.5f, -0.8f, 6.0f, 32f, 1.4f, -1.0f, 1.2f, 1.3f, 3.2f, 1.12f),
+    DEEP_HOUSE("deep_house", "Deep House", -10.5f, -0.8f, 7.0f, 30f, 1.6f, -0.8f, 0.7f, 1.0f, 2.6f, 1.14f),
+    ELECTRONIC("electronic", "Electronic", -10.0f, -0.8f, 6.5f, 30f, 1.2f, -0.9f, 1.0f, 1.4f, 2.8f, 1.16f),
+    LOUNGE("lounge", "Lounge", -14.5f, -1.0f, 10.5f, 26f, 0.6f, -0.4f, 0.5f, 0.8f, 1.9f, 1.12f),
+    CHILLOUT("chillout", "Chillout", -15.5f, -1.0f, 11.5f, 24f, 0.7f, -0.3f, 0.3f, 1.0f, 1.7f, 1.15f),
+    UK_GARAGE("uk_garage", "UK Garage", -10.5f, -0.9f, 7.5f, 32f, 1.5f, -1.1f, 1.1f, 1.2f, 2.9f, 1.10f),
+    CLUB_MASTER("club_master", "Club Master", -8.5f, -0.6f, 5.5f, 34f, 1.7f, -1.2f, 1.2f, 1.4f, 3.4f, 1.10f),
+    CUSTOM_REFERENCE("custom_reference", "Custom Reference", -14.0f, -1.0f, 9.0f, 28f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 1.00f);
+
+    fun toAdaptiveMasterParams(
+        analysis: AnalysisResult?,
+        current: MasterParams,
+        outputBitDepth: Int = current.outputBitDepth
+    ): MasterParams {
+        if (this == CUSTOM_REFERENCE) {
+            return current.copy(
+                presetName = "Ref · $label",
+                useMfthReferenceChain = false
+            )
+        }
+        val bands = analysis?.spectrumBandsDb.orEmpty()
+        val subExcess = if (bands.size == 10 && bands[0] > -22.0) 6f else 0f
+        val mudExcess = if (bands.size == 10 && bands[3] > bands[5] + 4.0) -0.8f else 0f
+        val dullDeficit = if (bands.size == 10 && bands[9] < bands[5] - 12.0) 0.7f else 0f
+        val dynamicTrack = (analysis?.crestFactorDb ?: 12.0) > 15.0
+        val compAdj = if (dynamicTrack) 0.3f else 0f
+        return current.copy(
+            presetName = "Ref · $label",
+            targetLufs = targetLufs,
+            ceilingDbtp = ceilingDbtp,
+            highPassHz = (baseHpfHz + subExcess).coerceIn(20f, 80f),
+            lowShelfDb = baseLowShelfDb.coerceIn(-4f, 4f),
+            lowMidDipDb = (baseLowMidDipDb + mudExcess).coerceIn(-4f, 4f),
+            presenceDb = basePresenceDb.coerceIn(-4f, 4f),
+            airShelfDb = (baseAirShelfDb + dullDeficit).coerceIn(-4f, 4f),
+            compRatio = (baseCompRatio + compAdj).coerceIn(1.2f, 4.5f),
+            stereoWidth = baseStereoWidth.coerceIn(0.8f, 1.4f),
+            outputBitDepth = outputBitDepth,
+            useMfthReferenceChain = false
+        )
+    }
 }
 
 data class MasterParams(

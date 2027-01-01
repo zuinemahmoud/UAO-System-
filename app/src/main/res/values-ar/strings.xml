@@ -2,6 +2,7 @@
     <string name="app_name">UAO System</string>
     <string name="nav_dashboard">الرئيسية</string>
     <string name="nav_library">المكتبة</string>
+    <string name="nav_output">المخرجات</string>
     <string name="nav_modules">الوحدات</string>
     <string name="nav_tools">الأدوات</string>
     <string name="nav_workflow">سير العمل</string>
@@ -145,4 +146,84 @@
     <string name="floating_overlay_denied">لم يُمنح الإذن. سيستمر الزر العائم داخل التطبيق في العمل بشكل طبيعي.</string>
     <string name="floating_overlay_channel">مشغل الصوت العائم</string>
     <string name="floating_overlay_notif_text">المشغل العائم نشط · اضغط على إغلاق للإخفاء</string>
+
+    <!-- الدفعة 1: أوضاع التنظيف -->
+    <string name="clean_profiles_heading">أوضاع التنظيف السريعة</string>
+    <string name="clean_stages_active_fmt">%1$d/8 مراحل نشطة</string>
+    <string name="clean_profile_light">تنظيف خفيف</string>
+    <string name="clean_profile_balanced">تنظيف متوازن</string>
+    <string name="clean_profile_deep">تنظيف عميق</string>
+    <string name="clean_profile_custom">تنظيف مخصص</string>
+    <string name="clean_profile_gentle">لطيف</string>
+    <string name="clean_profile_voice">صوت / بودكاست</string>
+    <string name="clean_profile_repair">قص / فينيل</string>
+    <string name="clean_profile_prominence">إزالة البروز الطيفي</string>
+    <string name="clean_profile_studio">ستوديو</string>
+
+    <!-- الدفعة 2: التحليل ومراجع الماسترينغ السريعة -->
+    <string name="analyze_lufs_sub_fmt">ST %1$.1f · M max %2$.1f</string>
+    <string name="analyze_balance_lr">التوازن يمين/يسار</string>
+    <string name="analyze_balance_centered">متوازن</string>
+    <string name="analyze_balance_left">مائل لليسار</string>
+    <string name="analyze_balance_right">مائل لليمين</string>
+    <string name="master_quick_refs_heading">مراجع الماسترينغ السريعة</string>
+    <string name="master_quick_refs_hint">تتكيف مع قياسات المصدر · قابلة للتعديل · الأنماط الثمانية المحمية ثابتة</string>
+
+    <!-- الدفعة 3: الوضع غير المتلف والوضع المتلف -->
+    <string name="write_mode_heading">وضع كتابة الملف</string>
+    <string name="write_mode_batch_heading">وضع كتابة الدفعة</string>
+    <string name="write_mode_non_destructive">غير متلف (آمن)</string>
+    <string name="write_mode_destructive">استبدال الأصل</string>
+    <string name="write_mode_non_destructive_hint">يُحفظ الأصل كما هو ويُنشأ إصدار جديد داخل OUTPUT/ للمقارنة والسجل.</string>
+    <string name="write_mode_destructive_hint">يُستبدل الأصل فقط بعد الإخراج المؤقت والتحقق من السلامة والصيغة والقراءة والنسخة الاحتياطية. يُستعاد الأصل تلقائياً عند أي خطأ.</string>
+    <string name="write_mode_keep_backup_label">الاحتفاظ بنسخة احتياطية دائمة في BACKUPS/</string>
+    <string name="write_mode_lossy_warning">إعادة الترميز بصيغة مضغوطة (%1$s) تُضعف جودة الصوت. يُفضّل WAV أو FLAC أثناء التعديل.</string>
+    <string name="write_mode_confirm_title">تفعيل وضع الاستبدال المتلف؟</string>
+    <string name="write_mode_confirm_body">سيُستبدل الملف الأصلي بعد التحقق الكامل. تُنشأ نسخة احتياطية موثّقة قبل الاستبدال وتُستعاد تلقائياً عند حدوث خطأ. يبقى الحذف إجراءً منفصلاً وقابلاً للاسترجاع.</string>
+    <string name="write_mode_confirm_action">تفعيل الاستبدال</string>
+    <string name="write_mode_cancel_action">إبقاء الوضع الآمن</string>
+    <string name="trash_deleted_msg">تم نقل %1$s إلى سلة المحذوفات</string>
+    <string name="trash_restore_action">استعادة</string>
+    <string name="trash_restored_msg">تمت استعادة %1$s</string>
+
+    <!-- الدفعة 4: المعالجة الدفعية والتحديد المتعدد -->
+    <string name="batch_pause_action">إيقاف مؤقت</string>
+    <string name="batch_resume_action">استئناف</string>
+    <string name="batch_retry_failed_action">إعادة الفاشلة (%1$d)</string>
+    <string name="batch_paused_status">تم إيقاف الدفعة مؤقتاً — المسارات المكتملة محفوظة في Room.</string>
+    <string name="export_native_only_note">تُعرض الصيغ القابلة للترميز محلياً فقط</string>
+
+    <!-- الدفعة 5: إكمال مفاتيح الاختصارات والودجت والمكتبة -->
+    <string name="qs_tile_label">مشغّل UAO</string>
+    <string name="qs_tile_open_studio">فتح الستوديو</string>
+    <string name="shortcut_player_short">المشغّل</string>
+    <string name="shortcut_player_long">فتح مشغّل UAO</string>
+    <string name="shortcut_autopilot_short">المساعد</string>
+    <string name="shortcut_autopilot_long">Autopilot DIN Master</string>
+    <string name="shortcut_live_short">LIVE DSP</string>
+    <string name="shortcut_live_long">فتح وحدة التحكم LIVE</string>
+    <string name="shortcut_quick_short">إجراءات</string>
+    <string name="shortcut_quick_long">مركز الإجراءات السريعة</string>
+    <string name="widget_idle_title">UAO Studio جاهز</string>
+    <string name="widget_idle_subtitle">اضغط لفتح المكتبة أو الإجراءات السريعة</string>
+    <string name="widget_studio_description">تحكم في مشغّل UAO System والمقطع النشط ومشغّل الإجراءات السريعة</string>
+    <string name="library_multi_selected_fmt">تم تحديد %1$d</string>
+    <string name="library_select_all">الكل</string>
+    <string name="library_clear_selection">مسح</string>
+    <string name="library_quick_actions_heading">إجراءات سريعة للمكتبة</string>
+    <string name="library_customize_action">تخصيص</string>
+    <string name="library_search_placeholder">ابحث بالعنوان أو الفنان أو الألبوم أو الصيغة…</string>
+
+    <!-- الدفعة 6: مصدر القياسات والبيانات المؤكدة مقابل غير المؤكدة -->
+    <string name="metrics_provenance_measured">مقاس فعلياً · BS.1770-4 / FIR 4× · %1$s</string>
+    <string name="metrics_provenance_cached">ملخص مخزّن مؤقتاً · أعد التحليل للتأكيد</string>
+    <string name="metrics_provenance_unconfirmed">يحتاج تأكيد · شغّل التحليل للحصول على قياسات فعلية</string>
+    <string name="metrics_provenance_lossy_note">تم فك الضغط مع فقدان عبر MediaCodec</string>
+
+    <!-- الدفعة 8: الأداء والاستقرار -->
+    <string name="perf_profile_heading">ملف المعالجة الصوتي (بحد أقصى للذاكرة)</string>
+    <string name="perf_profile_fast">سريع</string>
+    <string name="perf_profile_balanced">متوازن</string>
+    <string name="perf_profile_quality">جودة</string>
+    <string name="perf_profile_custom">مخصّص</string>
 </resources>

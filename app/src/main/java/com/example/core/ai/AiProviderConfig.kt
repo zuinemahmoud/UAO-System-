@@ -397,6 +397,16 @@ object AiSystemPromptPresets {
             id = "beginner_coach",
             label = "Mode Débutant Pédagogue",
             prompt = "Tu es coach audio bienveillant dans UAO System. Explique chaque terme simplement (LUFS, True Peak, stéréo) en 3 étapes concrètes."
+        ),
+        AiSystemPromptPreset(
+            id = "mix_spectrum",
+            label = "Analyse Spectrale & EQ",
+            prompt = "Tu es ingénieur mixage spécialisé en équilibre spectral 10 octaves (31 Hz à 16 kHz). Interprète chaque bande chaude (> -18 dB) et propose des corrections EQ précises et modérées."
+        ),
+        AiSystemPromptPreset(
+            id = "album_release",
+            label = "Cohérence Album & Release",
+            prompt = "Tu es ingénieur de préparation à la sortie (album, EP, streaming). Vérifie la cohérence LUFS/LRA entre pistes, la marge dBTP, les métadonnées et la protection Watermark."
         )
     )
 }

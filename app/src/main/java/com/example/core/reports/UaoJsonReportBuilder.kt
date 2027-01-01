@@ -34,16 +34,21 @@ object UaoJsonReportBuilder {
         put("rms_dbfs", round2(a.rmsDbfs))
         put("lufs_integrated", round2(a.lufsIntegrated))
         put("lufs_short_term_max", round2(a.lufsShortTermMax))
+        put("lufs_momentary_max", round2(a.lufsMomentaryMax))
         put("loudness_range_lu", round2(a.loudnessRangeLu))
         put("crest_factor_db", round2(a.crestFactorDb))
         put("dc_offset_db", round2(a.dcOffsetDb))
         put("stereo_correlation", round3(a.stereoCorrelation))
+        put("stereo_balance_db", round2(a.stereoBalanceDb))
         put("clipping_samples", a.clippingSamples)
         put("clipping_events", a.clippingEvents)
         put("silence_region_count", a.silenceRegions.size)
         put("total_silence_ms", a.totalSilenceMs)
         put("sha256", a.sha256)
         put("lossy_decoded_via_mediacodec", a.isLossyDecoded)
+        put("data_status", if (a.durationMs > 0L) "MEASURED" else "UNCONFIRMED")
+        put("measurement_source", if (a.isLossyDecoded) "BS.1770-4 / EBU R128 / FIR-64x4 (MediaCodec decoded)" else "BS.1770-4 / EBU R128 / FIR-64x4 (Direct PCM)")
+        put("measured_at_utc", isoNow(a.analyzedAt))
         put("spectrum_bands_db", JSONArray().apply { a.spectrumBandsDb.forEach { put(round2(it)) } })
         put("issues", JSONArray().apply { a.issues.forEach { put(it) } })
     }
@@ -58,11 +63,12 @@ object UaoJsonReportBuilder {
         before: AnalysisResult? = null,
         after: AnalysisResult? = null,
         errorMessage: String = "",
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        originalPreserved: Boolean = true
     ): String {
         val root = JSONObject().apply {
             put("app", "UAO System")
-            put("engine_version", "1.0.0-android-offline")
+            put("engine_version", "13.1.0-android-offline")
             put("module_id", module.id)
             put("module_number", module.number)
             put("module_title", module.title)
@@ -71,7 +77,8 @@ object UaoJsonReportBuilder {
             put("summary", summary)
             put("input_file", inputName)
             put("output_file", outputName)
-            put("original_preserved", true)
+            put("original_preserved", originalPreserved)
+            put("metrics_data_status", if (before != null || after != null) "MEASURED" else "UNCONFIRMED")
             put("parameters", parameters)
             if (before != null) put("before_analysis", analysisToJson(before))
             if (after != null) put("after_analysis", analysisToJson(after))

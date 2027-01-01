@@ -265,6 +265,21 @@ class UaoRepository(
             updatedAt = now
         ),
         PresetEntity(
+            name = "Anti-Prominence Spectrale",
+            moduleId = ModuleType.CLEANING.id,
+            description = "Atténuation STFT 1024-pt des résonances étroites, pics agressifs et sifflements.",
+            parametersJson = JSONObject().apply {
+                put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 30.0)
+                put("deClipEnabled", false); put("clickRepairEnabled", true); put("clickSensitivity", 0.55)
+                put("noiseGateEnabled", false)
+                put("spectralProminenceEnabled", true)
+                put("spectralProminenceStrength", 0.68)
+                put("spectralProminenceThresholdDb", 6.0)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
             name = "FLAC 24-bit Archive",
             moduleId = ModuleType.EXPORT.id,
             description = "Lossless RFC 9639 FLAC compression keeping studio resolution.",
@@ -289,7 +304,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Export M4A AAC-LC 48 kHz optimisé pour lecture mobile et partage social.",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2)
+                put("format", ExportFormat.AAC_M4A.name); put("sampleRate", 48000); put("channels", 2); put("bitrateKbps", 256)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -299,7 +314,7 @@ class UaoRepository(
             moduleId = ModuleType.EXPORT.id,
             description = "Wide compatibility high-bitrate MP3 export (Jump3r offline).",
             parametersJson = JSONObject().apply {
-                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2)
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 320)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -338,6 +353,43 @@ class UaoRepository(
                 put("removeDcOffset", true); put("highPassEnabled", true); put("highPassHz", 42.0)
                 put("deHumEnabled", true); put("deHumHz", 60); put("clickRepairEnabled", true)
                 put("clickSensitivity", 0.55); put("noiseGateEnabled", false)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Acoustic / Jazz Natural (-15.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Dynamique naturelle préservée, léger creux bas-médiums et air doux pour jazz/acoustique.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -15.5); put("ceilingDbtp", -1.2); put("highPassHz", 24.0)
+                put("lowShelfDb", 0.3); put("lowMidDipDb", -0.5); put("presenceDb", 0.6)
+                put("airShelfDb", 1.0); put("compThresholdDb", -18.5); put("compRatio", 1.7)
+                put("stereoWidth", 1.05); put("saturationDrive", 0.08)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "R&B / Soul Silky (-12.5 LUFS)",
+            moduleId = ModuleType.MASTER.id,
+            description = "Grave chaud et centré, de-esser soyeux et largeur stéréo subtile pour voix soul/R&B.",
+            parametersJson = JSONObject().apply {
+                put("targetLufs", -12.5); put("ceilingDbtp", -1.0); put("highPassHz", 28.0)
+                put("lowShelfDb", 1.2); put("lowMidDipDb", -0.8); put("presenceDb", 0.9)
+                put("airShelfDb", 1.2); put("compThresholdDb", -16.0); put("compRatio", 2.4)
+                put("stereoWidth", 1.12); put("monoMakerHz", 110.0); put("deEsserAmount", 0.38)
+                put("saturationDrive", 0.16)
+            }.toString(),
+            isBuiltIn = true,
+            updatedAt = now
+        ),
+        PresetEntity(
+            name = "Radio / Podcast MP3 192 kbps",
+            moduleId = ModuleType.EXPORT.id,
+            description = "Compromis clarté / légèreté idéal pour diffusion radio, podcast et envoi rapide.",
+            parametersJson = JSONObject().apply {
+                put("format", ExportFormat.MP3.name); put("sampleRate", 44100); put("channels", 2); put("bitrateKbps", 192)
             }.toString(),
             isBuiltIn = true,
             updatedAt = now
@@ -443,7 +495,8 @@ class UaoRepository(
         lowRamMode: Boolean = true,
         isCancelled: () -> Boolean = { false },
         onProgress: (Float) -> Unit = {},
-        saveReport: Boolean = true
+        saveReport: Boolean = true,
+        chunkFramesOverride: Int? = null
     ): AnalysisResult = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
         val hashBefore = PathSecurity.sha256(src)
@@ -453,7 +506,7 @@ class UaoRepository(
         if (track.sha256.isNotBlank() && hashBefore != track.sha256) {
             throw SecurityException("Source integrity mismatch before analysis: file modified since import")
         }
-        val chunk = if (lowRamMode) 1024 else 4096
+        val chunk = (chunkFramesOverride ?: if (lowRamMode) 1024 else 4096).coerceIn(256, 4096)
         val result = withDecodedWav(src, isCancelled) { wav, info, decoded ->
             AudioAnalyzer.analyzeWav(
                 wavFile = wav,
@@ -504,13 +557,15 @@ class UaoRepository(
         params: CleanParams,
         lowRamMode: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        chunkFramesOverride: Int? = null
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
         val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val targetFile = storage.createUniqueOutputFile("${base}_cleaned.wav")
         val tempOut = storage.createTempFile("clean_out", "wav")
+        val chunk = (chunkFramesOverride ?: if (lowRamMode) 1024 else 4096).coerceIn(256, 4096)
 
         try {
             val (before, after, stats, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
@@ -520,12 +575,18 @@ class UaoRepository(
                     params.silenceDetectThresholdDb.toDouble(),
                     params.silenceMinDurationMs,
                     decoded,
-                    if (lowRamMode) 1024 else 4096,
+                    chunk,
                     isCancelled
                 )
                 onProgress(0.32f, "Cleaning audio stream…")
-                val cleanStats = AudioCleaner.cleanWav(
-                    wav, tempOut, params, beforeRes.dcOffsetLinear, isCancelled
+                val cleanStats = AudioCleaner.cleanWavWithOptions(
+                    inputWav = wav,
+                    outputWav = tempOut,
+                    params = params,
+                    preMeasuredDc = beforeRes.dcOffsetLinear,
+                    outputBitDepth = null,
+                    chunkFrames = chunk,
+                    isCancelled = isCancelled
                 ) { p -> onProgress(0.32f + p * 0.48f, "Cleaning audio stream…") }
 
                 onProgress(0.84f, "Verifying cleaned output…")
@@ -539,7 +600,7 @@ class UaoRepository(
                     params.silenceDetectThresholdDb.toDouble(),
                     params.silenceMinDurationMs,
                     false,
-                    if (lowRamMode) 1024 else 4096,
+                    chunk,
                     isCancelled
                 )
                 QuadCleanResult(beforeRes, afterRes, cleanStats, qaReport)
@@ -563,9 +624,15 @@ class UaoRepository(
                 put("clickSensitivity", params.clickSensitivity)
                 put("noiseGateEnabled", params.noiseGateEnabled)
                 put("trimEdges", params.trimEdges)
+                put("spectralProminenceEnabled", params.spectralProminenceEnabled)
+                put("spectralProminenceStrength", params.spectralProminenceStrength)
+                put("spectralProminenceThresholdDb", params.spectralProminenceThresholdDb)
                 put("clicksRepaired", stats.clicksRepaired)
                 put("deClippedSamples", stats.deClippedSamples)
                 put("deHumApplied", stats.deHumApplied)
+                put("spectralProminenceApplied", stats.spectralProminenceApplied)
+                put("spectralProminenceReductionDb", stats.spectralProminenceReductionDb)
+                put("spectralProminencePeakHz", stats.spectralProminencePeakHz)
                 put("dcRemovedLinear", stats.dcRemovedLinear)
                 put("qaPassed", qa.passed)
                 put("sourceIntegrityOk", qa.sourceIntegrityOk)
@@ -573,7 +640,8 @@ class UaoRepository(
             }
             val deHumStr = if (stats.deHumApplied) " · De-Hum ${params.deHumHz}Hz" else ""
             val deClipStr = if (stats.deClippedSamples > 0) " · De-Clip ${stats.deClippedSamples}" else ""
-            val summary = "Cleaned: ${stats.clicksRepaired} clicks$deHumStr$deClipStr · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
+            val promStr = if (stats.spectralProminenceApplied) " · Anti-Prominence -${"%.1f".format(stats.spectralProminenceReductionDb)}dB@${stats.spectralProminencePeakHz}Hz" else ""
+            val summary = "Cleaned: ${stats.clicksRepaired} clicks$deHumStr$deClipStr$promStr · Clipping ${before.clippingSamples}→${after.clippingSamples} · True Peak ${"%.1f".format(after.truePeakDbtp)} dBTP"
             val (reportId, json) = persistReport(
                 ModuleType.CLEANING, track.displayName, track.filePath, targetFile.name, targetFile.absolutePath,
                 "SUCCESS", summary, paramsJson, before, after
@@ -590,7 +658,8 @@ class UaoRepository(
         params: MasterParams,
         lowRamMode: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        chunkFramesOverride: Int? = null
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
         val hashBefore = PathSecurity.sha256(src)
@@ -603,7 +672,7 @@ class UaoRepository(
         val tempOut = storage.createTempFile("master_out", "wav")
         try {
             val (before, after, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
-                val chunk = if (lowRamMode) 1024 else 4096
+                val chunk = (chunkFramesOverride ?: if (lowRamMode) 1024 else 4096).coerceIn(256, 4096)
                 onProgress(0.08f, "Pre-analyzing source…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
                     wav, src, info, -48.0, 350, decoded, chunk, isCancelled
@@ -710,18 +779,20 @@ class UaoRepository(
         params: EnhanceParams,
         lowRamMode: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        chunkFramesOverride: Int? = null
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
         val hashBefore = PathSecurity.sha256(src)
         val base = PathSecurity.sanitizeBaseName(track.displayName)
         val targetFile = storage.createUniqueOutputFile("${base}_enhanced.wav")
         val tempOut = storage.createTempFile("enh_out", "wav")
+        val chunk = (chunkFramesOverride ?: if (lowRamMode) 1024 else 4096).coerceIn(256, 4096)
         try {
             val (before, after, qa) = withDecodedWav(src, isCancelled) { wav, info, decoded ->
                 onProgress(0.10f, "Analyzing tonal baseline…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
-                    wav, src, info, -48.0, 350, decoded, if (lowRamMode) 1024 else 4096, isCancelled
+                    wav, src, info, -48.0, 350, decoded, chunk, isCancelled
                 )
                 onProgress(0.32f, "Applying restrained enhancement…")
                 AudioEnhancer.enhanceWav(wav, tempOut, params, beforeRes.rmsDbfs, isCancelled) { p ->
@@ -735,7 +806,7 @@ class UaoRepository(
                 onProgress(0.86f, "Verifying enhanced output…")
                 val afterRes = AudioAnalyzer.analyzeWav(
                     targetFile, targetFile, MediaDecoder.probe(targetFile),
-                    -48.0, 350, false, if (lowRamMode) 1024 else 4096, isCancelled
+                    -48.0, 350, false, chunk, isCancelled
                 )
                 Triple(beforeRes, afterRes, qaReport)
             }
@@ -969,7 +1040,8 @@ class UaoRepository(
         exportParams: ExportParams,
         lowRamMode: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        chunkFramesOverride: Int? = null
     ): ProcessOutcome = withContext(Dispatchers.IO) {
         val src = File(track.filePath)
         if (!src.exists() || !src.isFile) {
@@ -984,7 +1056,7 @@ class UaoRepository(
 
         try {
             val (before, after, stageLog, qaPassed) = withDecodedWav(src, isCancelled) { initialWav, info, decoded ->
-                val chunk = if (lowRamMode) 1024 else 4096
+                val chunk = (chunkFramesOverride ?: if (lowRamMode) 1024 else 4096).coerceIn(256, 4096)
                 onProgress(0.05f, "Pipeline: pre-analyzing source…")
                 val beforeRes = AudioAnalyzer.analyzeWav(
                     initialWav, src, info,
@@ -1001,10 +1073,20 @@ class UaoRepository(
                 if (config.enableCleaning) {
                     onProgress(0.18f, "Pipeline [1/5]: Cleaning…")
                     val out = newTemp("pipe_clean")
-                    val stats = AudioCleaner.cleanWav(currentWav, out, cleanParams, curDc, isCancelled)
+                    val stats = AudioCleaner.cleanWavWithOptions(
+                        inputWav = currentWav,
+                        outputWav = out,
+                        params = cleanParams,
+                        preMeasuredDc = curDc,
+                        outputBitDepth = null,
+                        chunkFrames = chunk,
+                        isCancelled = isCancelled
+                    )
                     currentWav = out
                     curDc = 0.0
-                    executedStages.add("Clean (${stats.clicksRepaired} clicks${if (stats.deHumApplied) ", de-hum" else ""})")
+                    executedStages.add(
+                        "Clean (${stats.clicksRepaired} clicks${if (stats.deHumApplied) ", de-hum" else ""}${if (stats.spectralProminenceApplied) ", anti-prominence -${"%.1f".format(stats.spectralProminenceReductionDb)}dB" else ""})"
+                    )
                 }
                 if (config.enableEnhance) {
                     onProgress(0.36f, "Pipeline [2/5]: Enhance…")
@@ -1182,19 +1264,168 @@ class UaoRepository(
     }
 
     suspend fun deleteTrack(track: AudioTrackItem) = withContext(Dispatchers.IO) {
+        moveTrackToTrash(track)
+    }
+
+    suspend fun moveTrackToTrash(track: AudioTrackItem): com.example.core.storage.TrashedTrackRecord? = withContext(Dispatchers.IO) {
         val f = File(track.filePath)
-        if (f.exists()) {
+        val trashed = if (f.exists()) {
             try {
-                PathSecurity.requireInsideRoot(storage.dataRoot, f)
-                f.delete()
+                com.example.core.storage.SafeWriteModeEngine.moveToTrash(
+                    trackId = track.id,
+                    displayName = track.displayName,
+                    trackFile = f,
+                    trashDir = storage.trashDir,
+                    rootGuard = storage.dataRoot
+                )
             } catch (_: Exception) {
+                null
             }
-        }
+        } else null
         db.audioTrackDao().deleteById(track.id)
+        trashed
+    }
+
+    suspend fun restoreTrashedTrack(
+        track: AudioTrackItem,
+        record: com.example.core.storage.TrashedTrackRecord
+    ): Boolean = withContext(Dispatchers.IO) {
+        val restored = com.example.core.storage.SafeWriteModeEngine.restoreFromTrash(
+            record = record,
+            rootGuard = storage.dataRoot
+        ) ?: return@withContext false
+        db.audioTrackDao().insert(
+            AudioTrackEntity(
+                displayName = track.displayName,
+                filePath = restored.absolutePath,
+                sourceUri = track.sourceUri,
+                format = track.format,
+                codec = track.codec,
+                sampleRate = track.sampleRate,
+                bitDepth = track.bitDepth,
+                channels = track.channels,
+                durationMs = track.durationMs,
+                sizeBytes = restored.length(),
+                sha256 = record.sha256.ifBlank { track.sha256 },
+                folderCategory = track.folderCategory,
+                isProcessed = track.isProcessed,
+                parentTrackId = track.parentTrackId,
+                importedAt = track.importedAt,
+                lastLufs = track.lastLufs,
+                lastTruePeakDb = track.lastTruePeakDb,
+                lastClippingCount = track.lastClippingCount,
+                artist = track.artist,
+                album = track.album,
+                genre = track.genre,
+                isFavorite = track.isFavorite,
+                lastPlayedAt = track.lastPlayedAt,
+                playCount = track.playCount
+            )
+        )
+        true
+    }
+
+    /**
+     * LOT 3 — Replaces [track]'s file ONLY after [outputFile] passes validation & backup.
+     * On any error, the original file is guaranteed intact and rolled back.
+     */
+    suspend fun applySafeDestructiveReplace(
+        track: AudioTrackItem,
+        outputFile: File,
+        keepBackup: Boolean,
+        operationLabel: String
+    ): com.example.core.storage.SafeReplaceResult = withContext(Dispatchers.IO) {
+        val original = File(track.filePath)
+        val result = com.example.core.storage.SafeWriteModeEngine.replaceWithRollback(
+            originalFile = original,
+            candidateFile = outputFile,
+            backupDir = storage.backupsDir,
+            rootGuard = storage.dataRoot,
+            journalFile = storage.writeModeJournalFile,
+            keepBackup = keepBackup,
+            operationLabel = operationLabel
+        )
+        if (result.ok && result.validation != null) {
+            db.audioTrackDao().insert(
+                AudioTrackEntity(
+                    id = track.id,
+                    displayName = track.displayName,
+                    filePath = original.absolutePath,
+                    sourceUri = track.sourceUri,
+                    format = track.format,
+                    codec = track.codec,
+                    sampleRate = track.sampleRate,
+                    bitDepth = track.bitDepth,
+                    channels = track.channels,
+                    durationMs = result.validation.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                    sizeBytes = result.validation.sizeBytes,
+                    sha256 = result.validation.sha256,
+                    folderCategory = track.folderCategory,
+                    isProcessed = true,
+                    parentTrackId = track.parentTrackId,
+                    importedAt = track.importedAt,
+                    lastLufs = track.lastLufs,
+                    lastTruePeakDb = track.lastTruePeakDb,
+                    lastClippingCount = track.lastClippingCount,
+                    artist = track.artist,
+                    album = track.album,
+                    genre = track.genre,
+                    isFavorite = track.isFavorite,
+                    lastPlayedAt = track.lastPlayedAt,
+                    playCount = track.playCount
+                )
+            )
+        }
+        result
     }
 
     suspend fun deleteReport(id: Long) = withContext(Dispatchers.IO) {
         db.reportDao().deleteById(id)
+    }
+
+    // --- LOT 4: Room-backed Batch Queue persistence ---
+    suspend fun persistBatchQueue(module: ModuleType, items: List<BatchQueueItem>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val entities = items.mapIndexed { idx, item ->
+            com.example.data.db.BatchQueueItemEntity(
+                trackId = item.trackId,
+                displayName = item.displayName,
+                moduleName = module.name,
+                status = item.status.name,
+                progress = item.progress,
+                outputPath = item.outputPath.orEmpty(),
+                message = item.message,
+                position = idx,
+                updatedAt = now
+            )
+        }
+        db.batchQueueDao().clearAll()
+        if (entities.isNotEmpty()) {
+            db.batchQueueDao().insertAll(entities)
+        }
+    }
+
+    suspend fun loadPersistedBatchQueue(): Pair<ModuleType, List<BatchQueueItem>>? = withContext(Dispatchers.IO) {
+        val rows = db.batchQueueDao().getAll()
+        if (rows.isEmpty()) return@withContext null
+        val modName = rows.first().moduleName
+        val module = ModuleType.entries.firstOrNull { it.name == modName } ?: ModuleType.MASTER
+        val items = rows.map { row ->
+            val status = BatchItemStatus.entries.firstOrNull { it.name == row.status } ?: BatchItemStatus.PENDING
+            BatchQueueItem(
+                trackId = row.trackId,
+                displayName = row.displayName,
+                status = status,
+                progress = row.progress,
+                outputPath = row.outputPath.takeIf { it.isNotBlank() },
+                message = row.message
+            )
+        }
+        module to items
+    }
+
+    suspend fun clearPersistedBatchQueue() = withContext(Dispatchers.IO) {
+        db.batchQueueDao().clearAll()
     }
 
     suspend fun toggleTrackFavorite(trackId: Long, isFavorite: Boolean) = withContext(Dispatchers.IO) {
@@ -1495,6 +1726,7 @@ class UaoRepository(
         after: AnalysisResult?,
         errorMessage: String = ""
     ): Pair<Long, String> {
+        val originalPreserved = paramsJson.optString("write_mode") != "destructive_replace"
         val json = UaoJsonReportBuilder.buildOperationReportJson(
             module = module,
             inputName = inputName,
@@ -1504,7 +1736,8 @@ class UaoRepository(
             parameters = paramsJson,
             before = before,
             after = after,
-            errorMessage = errorMessage
+            errorMessage = errorMessage,
+            originalPreserved = originalPreserved
         )
         val reportFile = storage.writeJsonReportFile("uao_${module.id}", json)
         val entity = OperationReportEntity(

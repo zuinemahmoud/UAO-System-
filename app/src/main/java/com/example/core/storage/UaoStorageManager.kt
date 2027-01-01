@@ -30,14 +30,17 @@ class UaoStorageManager(private val context: Context) {
     val reportsDir: File = File(dataRoot, "REPORTS")
     val projectsDir: File = File(dataRoot, "PROJECTS")
     val modelsDir: File = File(dataRoot, "MODELS")
+    val backupsDir: File = File(dataRoot, "BACKUPS")
+    val trashDir: File = File(dataRoot, "TRASH")
     val tempDir: File = File(dataRoot, "TEMP")
+    val writeModeJournalFile: File get() = File(reportsDir, "destructive_replace_journal.log")
 
     init {
         ensureDirectories()
     }
 
     fun ensureDirectories() {
-        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, projectsDir, modelsDir, tempDir).forEach { dir ->
+        listOf(dataRoot, musicDir, outputDir, referencesDir, reportsDir, projectsDir, modelsDir, backupsDir, trashDir, tempDir).forEach { dir ->
             if (!dir.exists()) dir.mkdirs()
             applyOwnerOnlyPermissions(dir, isDir = true)
         }
@@ -198,6 +201,28 @@ class UaoStorageManager(private val context: Context) {
         return reclaimed
     }
 
+    /**
+     * Removes orphaned temp files older than [maxAgeMs] inside TEMP/ only.
+     * Never touches MUSIC/, OUTPUT/, BACKUPS/, TRASH/, or active temp files.
+     */
+    fun purgeStaleTempFiles(
+        maxAgeMs: Long = 30L * 60L * 1000L,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        var reclaimed = 0L
+        val safeAge = maxAgeMs.coerceAtLeast(0L)
+        tempDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                val age = nowMs - file.lastModified()
+                if (age >= safeAge) {
+                    val len = file.length()
+                    if (file.delete()) reclaimed += len
+                }
+            }
+        }
+        return reclaimed
+    }
+
     fun storageUsageBytes(): Map<String, Long> = mapOf(
         "MUSIC" to dirSize(musicDir),
         "OUTPUT" to dirSize(outputDir),
@@ -205,6 +230,8 @@ class UaoStorageManager(private val context: Context) {
         "REPORTS" to dirSize(reportsDir),
         "PROJECTS" to dirSize(projectsDir),
         "MODELS" to dirSize(modelsDir),
+        "BACKUPS" to dirSize(backupsDir),
+        "TRASH" to dirSize(trashDir),
         "TEMP" to dirSize(tempDir)
     )
 
