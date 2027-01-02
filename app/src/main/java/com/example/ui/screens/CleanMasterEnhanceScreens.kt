@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -16,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -64,13 +67,28 @@ fun CleanScreen(
     onSuggestCleanSetup: (String) -> Unit = {},
     onApplyCleanSuggestion: () -> Unit = {},
     onApplyCleanProfile: (String) -> Unit = {},
-    onOpenNextModule: (ModuleType) -> Unit = {}
+    onOpenNextModule: (ModuleType) -> Unit = {},
+    writeMode: com.example.core.storage.ProcessingWriteMode = com.example.core.storage.ProcessingWriteMode.NON_DESTRUCTIVE,
+    keepBackup: Boolean = true,
+    onWriteModeChange: (com.example.core.storage.ProcessingWriteMode) -> Unit = {},
+    onKeepBackupChange: (Boolean) -> Unit = {},
+    onSeekToMs: (Int) -> Unit = {},
+    onPlaySlotWithGain: (String, String, String, Float) -> Unit = { path, label, _, _ -> onPlayOutput(path, label) }
 ) {
     val isExpert = isExpertExperience()
     val tokens = LocalUaoTokens.current
     val sendBg = tokens.success
     val sendFg = if (sendBg.luminance() > 0.5f) MaterialTheme.colorScheme.onPrimary else Color.White
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Réglages, 1=Diagnostic, 2=IA & Actions, 3=Problèmes, 4=Spectre, 5=Calculs & Envoi
+    val listState = rememberLazyListState()
+    var hasInitializedTab by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab) {
+        if (hasInitializedTab) {
+            listState.scrollToItem(0)
+        } else {
+            hasInitializedTab = true
+        }
+    }
 
     val activeStages = remember(params) {
         buildList {
@@ -81,76 +99,98 @@ fun CleanScreen(
             if (params.clickRepairEnabled) add("Click ${(params.clickSensitivity * 100).toInt()}%")
             if (params.noiseGateEnabled) add("Gate ${params.noiseGateThresholdDb.toInt()} dB")
             if (params.trimEdges) add("Trim Silences")
+            if (params.spectralProminenceEnabled) add("Prominence ${(params.spectralProminenceStrength * 100).toInt()}%")
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(title = "02 · Cleaning", subtitle = "RESTAURATION NON DESTRUCTIVE & IA DSP", onBack = onBack)
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyRow(
+                modifier = Modifier
+                    .widthIn(max = 860.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("clean_tabs_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val tabs = listOf(
+                    Triple(0, "Réglages", Icons.Default.Tune),
+                    Triple(3, "Problèmes", Icons.Default.ReportProblem),
+                    Triple(1, "Diagnostic", Icons.Default.Analytics),
+                    Triple(4, "Spectre", Icons.Default.Equalizer),
+                    Triple(2, "IA & Actions", Icons.Default.AutoAwesome),
+                    Triple(5, "Calculs & Envoi", Icons.AutoMirrored.Filled.Send)
+                )
+                items(tabs, key = { it.first }) { (tabId, label, icon) ->
+                    FilterChip(
+                        selected = selectedTab == tabId,
+                        onClick = { selectedTab = tabId },
+                        label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = {
+                            if (tabId == 5) {
+                                AnimatedSendJobIcon(
+                                    tint = if (selectedTab == tabId) MaterialTheme.colorScheme.onSecondaryContainer else sendBg,
+                                    stripeColor = MaterialTheme.colorScheme.surface,
+                                    size = 16.dp,
+                                    active = activeStages.isNotEmpty()
+                                )
+                            } else {
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (selectedTab == tabId) "Sélectionné" else "Non sélectionné" }
+                            .testTag(
+                                when (tabId) {
+                                    0 -> "clean_tab_controls"
+                                    1 -> "clean_tab_diagnostic"
+                                    2 -> "clean_tab_ai"
+                                    3 -> "clean_tab_issues"
+                                    4 -> "clean_tab_spectrum"
+                                    else -> "clean_tab_send"
+                                }
+                            )
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.TopCenter
         ) {
         LazyColumn(
-            modifier = Modifier.fillMaxHeight().widthIn(max = 860.dp).fillMaxWidth().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+            state = listState,
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 860.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag("clean_screen_list"),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                com.example.ui.components.WriteModeSelectorCard(
+                    mode = writeMode,
+                    keepBackup = keepBackup,
+                    trackFormat = track?.format.orEmpty(),
+                    onModeChange = onWriteModeChange,
+                    onKeepBackupChange = onKeepBackupChange,
+                    isBatch = false
+                )
+            }
             item {
                 ContextualAutoModuleCard(
                     moduleTitle = "Cleaning",
                     suggestion = contextualAutoSuggestion?.takeIf { it.module == ModuleType.CLEANING },
                     onRunAuto = onContextualAuto
                 )
-            }
-
-            // Multi-View Segmented Selector (keeps existing 3 views + adds Problèmes, Spectre, Calculs & Envoi)
-            item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val tabs = listOf(
-                        Triple(0, "Réglages", Icons.Default.Tune),
-                        Triple(3, "Problèmes", Icons.Default.ReportProblem),
-                        Triple(1, "Diagnostic", Icons.Default.Analytics),
-                        Triple(4, "Spectre", Icons.Default.Equalizer),
-                        Triple(2, "IA & Actions", Icons.Default.AutoAwesome),
-                        Triple(5, "Calculs & Envoi", Icons.AutoMirrored.Filled.Send)
-                    )
-                    items(tabs, key = { it.first }) { (tabId, label, icon) ->
-                        FilterChip(
-                            selected = selectedTab == tabId,
-                            onClick = { selectedTab = tabId },
-                            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            leadingIcon = {
-                                if (tabId == 5) {
-                                    AnimatedSendJobIcon(
-                                        tint = if (selectedTab == tabId) MaterialTheme.colorScheme.onSecondaryContainer else sendBg,
-                                        stripeColor = MaterialTheme.colorScheme.surface,
-                                        size = 16.dp,
-                                        active = activeStages.isNotEmpty()
-                                    )
-                                } else {
-                                    Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .semantics { stateDescription = if (selectedTab == tabId) "Sélectionné" else "Non sélectionné" }
-                                .testTag(
-                                    when (tabId) {
-                                        0 -> "clean_tab_controls"
-                                        1 -> "clean_tab_diagnostic"
-                                        2 -> "clean_tab_ai"
-                                        3 -> "clean_tab_issues"
-                                        4 -> "clean_tab_spectrum"
-                                        else -> "clean_tab_send"
-                                    }
-                                )
-                        )
-                    }
-                }
             }
 
             when (selectedTab) {
@@ -168,22 +208,71 @@ fun CleanScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("PROFILS CLEANING RAPIDES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
-                                    Text("${activeStages.size}/7 étapes actives", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
-                                }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val profiles = listOf(
-                                        "gentle" to "Doux",
-                                        "voice" to "Voix / Podcast",
-                                        "repair" to "Clips / Vinyle",
-                                        "studio" to "Studio"
+                                    Text(
+                                        stringResource(R.string.clean_profiles_heading),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.semantics { heading() }
                                     )
+                                    Text(
+                                        stringResource(R.string.clean_stages_active_fmt, activeStages.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NominalGreen
+                                    )
+                                }
+                                val profiles = listOf(
+                                    "light" to stringResource(R.string.clean_profile_light),
+                                    "balanced" to stringResource(R.string.clean_profile_balanced),
+                                    "deep" to stringResource(R.string.clean_profile_deep),
+                                    "custom" to stringResource(R.string.clean_profile_custom),
+                                    "gentle" to stringResource(R.string.clean_profile_gentle),
+                                    "voice" to stringResource(R.string.clean_profile_voice),
+                                    "repair" to stringResource(R.string.clean_profile_repair),
+                                    "prominence" to stringResource(R.string.clean_profile_prominence),
+                                    "studio" to stringResource(R.string.clean_profile_studio)
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(profiles) { (id, label) ->
                                         AssistChip(
                                             onClick = { onApplyCleanProfile(id) },
                                             label = { Text(label, maxLines = 1) },
                                             leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                             modifier = Modifier.heightIn(min = 48.dp).testTag("clean_profile_$id")
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "Présets de restauration",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val repairPresets = listOf(
+                                    com.example.core.dsp.RepairPreset.VINYL to "Vinyle",
+                                    com.example.core.dsp.RepairPreset.CASSETTE to "Cassette",
+                                    com.example.core.dsp.RepairPreset.VOICE to "Voix",
+                                    com.example.core.dsp.RepairPreset.LIVE to "Live",
+                                    com.example.core.dsp.RepairPreset.DIGITAL_MIX to "Mix numérique"
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(repairPresets) { (preset, label) ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                val cfg = com.example.core.dsp.AudioRepairSuite.presetConfig(preset)
+                                                onParamsChange(
+                                                    params.copy(
+                                                        deClipEnabled = cfg.deClip,
+                                                        clickRepairEnabled = cfg.deClick,
+                                                        clickSensitivity = cfg.clickSensitivity,
+                                                        deHumEnabled = cfg.deHum,
+                                                        deHumHz = cfg.deHumHz,
+                                                        spectralProminenceEnabled = cfg.spectralProminence,
+                                                        spectralProminenceStrength = cfg.prominenceStrength
+                                                    )
+                                                )
+                                            },
+                                            label = { Text(label, maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("clean_repair_preset_${preset.name.lowercase()}")
                                         )
                                     }
                                 }
@@ -264,6 +353,34 @@ fun CleanScreen(
                                 ToggleRow("Trim Leading/Trailing Silence", "Uses silence threshold", params.trimEdges) {
                                     onParamsChange(params.copy(trimEdges = it))
                                 }
+                                ToggleRow(
+                                    title = "Anti-Prominence Spectrale",
+                                    subtitle = "Atténuateur STFT des pics/résonances étroits",
+                                    checked = params.spectralProminenceEnabled,
+                                    modifier = Modifier.testTag("clean_toggle_spectral_prominence")
+                                ) {
+                                    onParamsChange(params.copy(spectralProminenceEnabled = it))
+                                }
+                                if (params.spectralProminenceEnabled) {
+                                    LabeledSlider(
+                                        label = "Force Anti-Prominence",
+                                        valueText = "${(params.spectralProminenceStrength * 100).toInt()}%",
+                                        value = params.spectralProminenceStrength,
+                                        valueRange = 0.15f..1.0f,
+                                        modifier = Modifier.testTag("clean_slider_prominence_strength")
+                                    ) {
+                                        onParamsChange(params.copy(spectralProminenceStrength = it))
+                                    }
+                                    LabeledSlider(
+                                        label = "Seuil de prominence",
+                                        valueText = "+${"%.1f".format(params.spectralProminenceThresholdDb)} dB",
+                                        value = params.spectralProminenceThresholdDb,
+                                        valueRange = 2.5f..14.0f,
+                                        modifier = Modifier.testTag("clean_slider_prominence_threshold")
+                                    ) {
+                                        onParamsChange(params.copy(spectralProminenceThresholdDb = it))
+                                    }
+                                }
                                 if (isExpert) {
                                     LabeledSlider("Silence Detection Threshold", "${params.silenceDetectThresholdDb.toInt()} dB", params.silenceDetectThresholdDb, -66f..-30f) {
                                         onParamsChange(params.copy(silenceDetectThresholdDb = it))
@@ -286,21 +403,23 @@ fun CleanScreen(
                         ) {
                             OutlinedButton(
                                 onClick = { selectedTab = 5 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.heightIn(min = 50.dp).testTag("clean_view_calcs_button")
                             ) {
-                                Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Calculs", maxLines = 1)
+                                Text("Calculs", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = { track?.let(onPreviewAndRun) },
                                 enabled = track != null,
                                 colors = ButtonDefaults.buttonColors(containerColor = sendBg, contentColor = sendFg),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("clean_preview_button")
                             ) {
                                 AnimatedSendJobIcon(tint = sendFg, stripeColor = sendBg, size = 18.dp, active = activeStages.isNotEmpty())
                                 Spacer(Modifier.width(6.dp))
-                                Text("Envoyer le job Cleaning", fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("Envoyer Cleaning", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -341,6 +460,13 @@ fun CleanScreen(
                             val subBand = analysis.spectrumBandsDb.getOrNull(0) ?: -40.0
                             val hissBand = analysis.spectrumBandsDb.getOrNull(9) ?: -48.0
                             val totalSilenceMs = analysis.silenceRegions.sumOf { it.durationMs }
+                            val bandCenters = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 14000)
+                            val activeBands = analysis.spectrumBandsDb.filter { it > -65.0 }
+                            val promExcess = if (analysis.spectrumBandsDb.size == 10 && activeBands.size >= 4) {
+                                ((analysis.spectrumBandsDb.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+                            } else 0.0
+                            val peakBandIdx = analysis.spectrumBandsDb.indices.maxByOrNull { analysis.spectrumBandsDb[it] } ?: 5
+                            val peakBandHz = bandCenters.getOrElse(peakBandIdx) { 1000 }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -380,6 +506,12 @@ fun CleanScreen(
                                         label = "Aigus / Souffle (Bande 9)",
                                         value = "${"%.1f".format(hissBand)} dB",
                                         needsFix = hissBand > -26.0
+                                    )
+                                    DefectStatusRow(
+                                        label = "Prominence spectrale",
+                                        value = if (promExcess > 2.0) "+${"%.1f".format(promExcess)} dB @ ${peakBandHz} Hz" else "Équilibré",
+                                        needsFix = promExcess > 8.5,
+                                        critical = promExcess > 12.0
                                     )
                                     DefectStatusRow(
                                         label = "Corrélation stéréo",
@@ -494,6 +626,50 @@ fun CleanScreen(
                                         Text("Hum 50 Hz", maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(
+                                        onClick = { onSuggestCleanSetup("Supprimer prominence spectrale et résonances agressives") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clean_ai_prominence_button")
+                                    ) {
+                                        Text("Anti-Prominence Spectrale", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "CHAÎNE ACTIVE : ${activeStages.size}/8 ÉTAPES",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        activeStages.joinToString(" · ").ifBlank { "Aucune étape activée (copie neutre)" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { selectedTab = 5 },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Calculs", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -505,6 +681,7 @@ fun CleanScreen(
                             quickPrompts = listOf(
                                 "Auto-Clean adapté",
                                 "Nettoyage doux recommandé",
+                                "Supprimer prominence spectrale",
                                 "Réglage anti-bruit voix",
                                 "Supprimer clics & écrêtage",
                                 "Éliminer hum 50/60 Hz"
@@ -523,14 +700,24 @@ fun CleanScreen(
                     }
 
                     item {
-                        Button(
-                            onClick = { selectedTab = 5 },
-                            colors = ButtonDefaults.buttonColors(containerColor = sendBg, contentColor = sendFg),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("clean_ai_to_send_button")
-                        ) {
-                            AnimatedSendJobIcon(tint = sendFg, stripeColor = sendBg, size = 18.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Workflow · Voir calculs & Envoyer", fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { selectedTab = 0 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 50.dp)
+                            ) {
+                                Text("Réglages", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = { selectedTab = 5 },
+                                colors = ButtonDefaults.buttonColors(containerColor = sendBg, contentColor = sendFg),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("clean_ai_to_send_button")
+                            ) {
+                                AnimatedSendJobIcon(tint = sendFg, stripeColor = sendBg, size = 18.dp, active = activeStages.isNotEmpty())
+                                Spacer(Modifier.width(8.dp))
+                                Text("Voir calculs & Envoyer", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -549,13 +736,21 @@ fun CleanScreen(
                         } else {
                             val subBand = analysis.spectrumBandsDb.getOrNull(0) ?: -40.0
                             val hissBand = analysis.spectrumBandsDb.getOrNull(9) ?: -48.0
+                            val activeBands = analysis.spectrumBandsDb.filter { it > -65.0 }
+                            val promExcess = if (analysis.spectrumBandsDb.size == 10 && activeBands.size >= 4) {
+                                ((analysis.spectrumBandsDb.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+                            } else 0.0
+                            val bandCenters = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 14000)
+                            val peakBandIdx = analysis.spectrumBandsDb.indices.maxByOrNull { analysis.spectrumBandsDb[it] } ?: 5
+                            val peakBandHz = bandCenters.getOrElse(peakBandIdx) { 1000 }
                             val hasDc = kotlin.math.abs(analysis.dcOffsetLinear) > 0.004
                             val hasClip = analysis.clippingSamples > 0L
                             val hasRumble = subBand > -22.0
                             val hasHiss = hissBand > -26.0
+                            val hasProminence = promExcess > 8.5
                             val hasSilence = analysis.silenceRegions.isNotEmpty()
                             val hasPhase = analysis.channels >= 2 && analysis.stereoCorrelation < 0.25
-                            val issueCount = listOf(hasDc, hasClip, hasRumble, hasHiss, hasSilence, hasPhase).count { it }
+                            val issueCount = listOf(hasDc, hasClip, hasRumble, hasHiss, hasProminence, hasSilence, hasPhase).count { it }
 
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -569,7 +764,7 @@ fun CleanScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "PROBLÈMES DÉTECTÉS ($issueCount/6)",
+                                            "PROBLÈMES DÉTECTÉS ($issueCount/7)",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = if (issueCount == 0) sendBg else PeakAmber
@@ -583,7 +778,9 @@ fun CleanScreen(
                                                         highPassEnabled = hasRumble || params.highPassEnabled,
                                                         highPassHz = if (hasRumble) 36f else params.highPassHz,
                                                         noiseGateEnabled = hasHiss || params.noiseGateEnabled,
-                                                        trimEdges = hasSilence || params.trimEdges
+                                                        trimEdges = hasSilence || params.trimEdges,
+                                                        spectralProminenceEnabled = hasProminence || params.spectralProminenceEnabled,
+                                                        spectralProminenceStrength = if (promExcess > 12.0) 0.78f else params.spectralProminenceStrength
                                                     )
                                                 )
                                                 selectedTab = 5
@@ -616,8 +813,12 @@ fun CleanScreen(
                                         detail = "Bande basse : ${"%.1f".format(subBand)} dB",
                                         hasIssue = hasRumble,
                                         fixActive = params.highPassEnabled,
-                                        fixLabel = if (params.highPassEnabled) "HPF ${params.highPassHz.toInt()} Hz" else "Activer HPF 36 Hz",
-                                        onFix = { onParamsChange(params.copy(highPassEnabled = !params.highPassEnabled, highPassHz = 36f)) }
+                                        fixLabel = if (params.highPassEnabled) "HPF ${params.highPassHz.toInt()} Hz" else "Activer HPF",
+                                        onFix = {
+                                            val nextOn = !params.highPassEnabled
+                                            val nextHz = if (nextOn && params.highPassHz < 28f) 36f else params.highPassHz
+                                            onParamsChange(params.copy(highPassEnabled = nextOn, highPassHz = nextHz))
+                                        }
                                     )
                                     CleanIssueCard(
                                         title = "Souffle & Bruit de fond",
@@ -634,6 +835,16 @@ fun CleanScreen(
                                         fixActive = params.trimEdges,
                                         fixLabel = if (params.trimEdges) "Trim actif" else "Activer Trim",
                                         onFix = { onParamsChange(params.copy(trimEdges = !params.trimEdges)) }
+                                    )
+                                    CleanIssueCard(
+                                        title = "Prominence & Résonances spectrales",
+                                        detail = if (hasProminence) "Pic +${"%.1f".format(promExcess)} dB @ ${peakBandHz} Hz" else "Équilibre spectral nominal (+${"%.1f".format(promExcess)} dB)",
+                                        hasIssue = hasProminence,
+                                        critical = promExcess > 12.0,
+                                        fixActive = params.spectralProminenceEnabled,
+                                        fixLabel = if (params.spectralProminenceEnabled) "Anti-Prom. actif" else "Activer Anti-Prom.",
+                                        buttonTestTag = "clean_fix_prominence_button",
+                                        onFix = { onParamsChange(params.copy(spectralProminenceEnabled = !params.spectralProminenceEnabled)) }
                                     )
                                     CleanIssueCard(
                                         title = "Phase & Corrélation stéréo",
@@ -739,11 +950,25 @@ fun CleanScreen(
                             }
                         }
                     }
+                    item {
+                        com.example.ui.components.CleanSpectrogramDiagnosticSection(
+                            track = track,
+                            analysis = analysis,
+                            outcome = outcome,
+                            params = params,
+                            onParamsChange = onParamsChange,
+                            onSeekToMs = onSeekToMs,
+                            onPlaySlotWithGain = onPlaySlotWithGain
+                        )
+                    }
                 }
 
                 5 -> {
-                    // Tab 5: Calculs & Envoi (review exact calculations before launching the job)
+                    // Tab 5: Calculs & Envoi (real measured + target DSP math before launching the job)
                     item {
+                        val subBandDb = analysis?.spectrumBandsDb?.getOrNull(0)
+                        val silenceMs = analysis?.silenceRegions?.sumOf { it.durationMs } ?: 0L
+                        val estPasses = 1 + (if (params.deClipEnabled) 1 else 0) + (if (params.clickRepairEnabled) 1 else 0) + (if (params.spectralProminenceEnabled) 1 else 0)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -758,7 +983,7 @@ fun CleanScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     AnimatedCleaningIcon(tint = sendBg, size = 24.dp)
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             "RÉCAPITULATIF DES CALCULS CLEANING",
                                             style = MaterialTheme.typography.titleSmall,
@@ -768,32 +993,112 @@ fun CleanScreen(
                                         Text(
                                             track?.displayName ?: "Aucun titre sélectionné",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = sendBg.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            "$estPasses passe(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = sendBg,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
                                 HorizontalDivider()
-                                Text("• Suppression Offset DC : ${if (params.removeDcOffset) "OUI" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• Passe-haut (HPF) : ${if (params.highPassEnabled) "OUI (${params.highPassHz.toInt()} Hz)" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• De-Hum Notch : ${if (params.deHumEnabled) "OUI (${params.deHumHz} Hz)" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• Soft De-Clip : ${if (params.deClipEnabled) "OUI" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• Click Repair : ${if (params.clickRepairEnabled) "OUI (${(params.clickSensitivity * 100).toInt()}%)" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• Noise Gate : ${if (params.noiseGateEnabled) "OUI (${params.noiseGateThresholdDb.toInt()} dB)" else "NON"}", style = MaterialTheme.typography.bodySmall)
-                                Text("• Trim Silences : ${if (params.trimEdges) "OUI (${params.silenceDetectThresholdDb.toInt()} dB)" else "NON"}", style = MaterialTheme.typography.bodySmall)
+                                CleanCalcDetailRow(
+                                    label = "1. Offset DC",
+                                    active = params.removeDcOffset,
+                                    value = if (params.removeDcOffset) {
+                                        analysis?.let { "Bloqueur DC 6 Hz (pré-De-Clip) · ${"%.4f".format(it.dcOffsetLinear)} (${formatDb(it.dcOffsetDb, "dBFS")})" }
+                                            ?: "Bloqueur DC 6 Hz avant De-Clip (silence 0.0 préservé)"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "2. Passe-haut Butterworth",
+                                    active = params.highPassEnabled,
+                                    value = if (params.highPassEnabled) {
+                                        val measured = subBandDb?.let { " · infra mesuré ${"%.1f".format(it)} dB" }.orEmpty()
+                                        "Coupure ${params.highPassHz.toInt()} Hz (12 dB/oct)$measured"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "3. De-Hum Notch (×5)",
+                                    active = params.deHumEnabled,
+                                    value = if (params.deHumEnabled) {
+                                        "Notch ${params.deHumHz} Hz + harmoniques 2 à 5 (Q=14)"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "4. True De-Clip",
+                                    active = params.deClipEnabled,
+                                    value = if (params.deClipEnabled) {
+                                        val clips = analysis?.let { " · ${it.clippingSamples} éch. mesurés" }.orEmpty()
+                                        "Hermite (seuil 0.985, headroom adaptatif si >0.999)$clips"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "5. Impulse Click Repair (1–8 éch.)",
+                                    active = params.clickRepairEnabled,
+                                    value = if (params.clickRepairEnabled) {
+                                        "Sensibilité ${(params.clickSensitivity * 100).toInt()} % · transitoires stéréo liés protégés"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "6. Soft Noise Gate (stéréo lié)",
+                                    active = params.noiseGateEnabled,
+                                    value = if (params.noiseGateEnabled) {
+                                        "Seuil ${params.noiseGateThresholdDb.toInt()} dB · hold 40 ms · hystérésis 3 dB"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "7. Trim Silences (RMS 10 ms)",
+                                    active = params.trimEdges,
+                                    value = if (params.trimEdges) {
+                                        val sil = if (analysis != null) " · ${silenceMs} ms détectés" else ""
+                                        "Seuil ${params.silenceDetectThresholdDb.toInt()} dB sur signal nettoyé$sil"
+                                    } else "Inactif"
+                                )
+                                CleanCalcDetailRow(
+                                    label = "8. Anti-Prominence Spectrale",
+                                    active = params.spectralProminenceEnabled,
+                                    value = if (params.spectralProminenceEnabled) {
+                                        "STFT 2048-pt sqrt-Hann 75% WOLA · Force ${(params.spectralProminenceStrength * 100).toInt()} % · Seuil +${"%.1f".format(params.spectralProminenceThresholdDb)} dB"
+                                    } else "Inactif"
+                                )
                                 Text(
-                                    "Étapes actives : ${activeStages.size}/7 · Traitement 100 % non destructif dans UAO-DATA/OUTPUT/.",
+                                    "Étapes actives : ${activeStages.size}/8 · Traitement 100 % non destructif dans UAO-DATA/OUTPUT/.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = sendBg
                                 )
-                                Button(
-                                    onClick = { track?.let(onPreviewAndRun) },
-                                    enabled = track != null,
-                                    colors = ButtonDefaults.buttonColors(containerColor = sendBg, contentColor = sendFg),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("clean_send_job_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    AnimatedSendJobIcon(tint = sendFg, stripeColor = sendBg, size = 20.dp, active = activeStages.isNotEmpty())
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Envoyer le job Cleaning maintenant", fontWeight = FontWeight.Bold)
+                                    OutlinedButton(
+                                        onClick = { selectedTab = 0 },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.heightIn(min = 52.dp).testTag("clean_back_to_controls_button")
+                                    ) {
+                                        Text("Réglages", maxLines = 1, softWrap = false)
+                                    }
+                                    Button(
+                                        onClick = { track?.let(onPreviewAndRun) },
+                                        enabled = track != null,
+                                        colors = ButtonDefaults.buttonColors(containerColor = sendBg, contentColor = sendFg),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("clean_send_job_button")
+                                    ) {
+                                        AnimatedSendJobIcon(tint = sendFg, stripeColor = sendBg, size = 20.dp, active = activeStages.isNotEmpty())
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Envoyer le job Cleaning", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
@@ -821,6 +1126,46 @@ fun CleanScreen(
 }
 
 @Composable
+private fun CleanCalcDetailRow(
+    label: String,
+    active: Boolean,
+    value: String
+) {
+    val color = if (active) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = color.copy(alpha = 0.14f)
+        ) {
+            Text(
+                text = if (active) "ACTIF" else "OFF",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun CleanIssueCard(
     title: String,
     detail: String,
@@ -828,6 +1173,7 @@ private fun CleanIssueCard(
     critical: Boolean = false,
     fixActive: Boolean,
     fixLabel: String,
+    buttonTestTag: String? = null,
     onFix: () -> Unit
 ) {
     val tokens = LocalUaoTokens.current
@@ -862,7 +1208,7 @@ private fun CleanIssueCard(
             }
             FilledTonalButton(
                 onClick = onFix,
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.heightIn(min = 48.dp).let { m -> if (buttonTestTag != null) m.testTag(buttonTestTag) else m }
             ) {
                 Text(if (fixActive) "✓ $fixLabel" else fixLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
@@ -952,7 +1298,12 @@ fun MasterScreen(
     onApplyAllActions: (List<com.example.core.ai.AiRecommendedAction>) -> Unit = {},
     canUndoAiAction: Boolean = false,
     onUndoAiAction: () -> Unit = {},
-    onOpenNextModule: (ModuleType) -> Unit = {}
+    onOpenNextModule: (ModuleType) -> Unit = {},
+    sourceAnalysis: AnalysisResult? = outcome?.beforeAnalysis,
+    writeMode: com.example.core.storage.ProcessingWriteMode = com.example.core.storage.ProcessingWriteMode.NON_DESTRUCTIVE,
+    keepBackup: Boolean = true,
+    onWriteModeChange: (com.example.core.storage.ProcessingWriteMode) -> Unit = {},
+    onKeepBackupChange: (Boolean) -> Unit = {}
 ) {
     var refExpanded by remember { mutableStateOf(false) }
     val isExpert = isExpertExperience()
@@ -969,6 +1320,16 @@ fun MasterScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item { ActiveTrackBanner(track, onChangeTrack) }
+            item {
+                com.example.ui.components.WriteModeSelectorCard(
+                    mode = writeMode,
+                    keepBackup = keepBackup,
+                    trackFormat = track?.format.orEmpty(),
+                    onModeChange = onWriteModeChange,
+                    onKeepBackupChange = onKeepBackupChange,
+                    isBatch = false
+                )
+            }
             item {
                 ContextualAutoModuleCard(
                     moduleTitle = "Master V9",
@@ -1066,6 +1427,65 @@ fun MasterScreen(
                     }
                 }
             }
+            // Quick Mastering References (10 adaptive, editable references alongside the 8 protected styles)
+            item {
+                val quickRefsHeading = stringResource(R.string.master_quick_refs_heading)
+                val quickRefsHint = stringResource(R.string.master_quick_refs_hint)
+                val quickRefs = remember { com.example.core.models.MasteringQuickReference.entries }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            quickRefsHeading,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(quickRefs) { ref ->
+                                val isSelected = params.presetName == "Ref · ${ref.label}"
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        onParamsChange(
+                                            ref.toAdaptiveMasterParams(
+                                                analysis = sourceAnalysis,
+                                                current = params,
+                                                outputBitDepth = params.outputBitDepth
+                                            )
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            if (ref == com.example.core.models.MasteringQuickReference.CUSTOM_REFERENCE) {
+                                                ref.label
+                                            } else {
+                                                "${ref.label} (${ref.targetLufs})"
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("master_quick_ref_${ref.id}")
+                                )
+                            }
+                        }
+                        Text(
+                            quickRefsHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             // 8 Original UAO Mastering Styles + Intensity (All Free)
             item {
                 val resolvedStyle = remember(params.presetName) {
@@ -1087,7 +1507,7 @@ fun MasterScreen(
                                 selectedStyle = com.example.core.models.UaoMasterStyle.UNIVERSAL
                                 selectedIntensity = com.example.core.models.MasterIntensity.NORMAL
                                 onParamsChange(selectedStyle.toMasterParams(selectedIntensity.factor, params.outputBitDepth))
-                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Reset") }
+                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Réinitialiser") }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(com.example.core.models.UaoMasterStyle.entries) { style ->
@@ -1272,8 +1692,10 @@ fun MasterScreen(
                     AnimatedSendJobIcon(tint = mSendFg, stripeColor = mSendBg, size = 18.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (params.useMfthReferenceChain) "Calculs & Envoyer Master (MFTH Ref)" else "Calculs & Envoyer Master V9 Pro",
-                        fontWeight = FontWeight.Bold
+                        text = if (params.useMfthReferenceChain) "Calculs & Envoyer Master (MFTH Ref)" else "Calculs & Envoyer Master V9 Pro",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1411,7 +1833,7 @@ fun EnhanceScreen(
                 ) {
                     AnimatedSendJobIcon(tint = eSendFg, stripeColor = eSendBg, size = 18.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Calculs & Envoyer Enhance", fontWeight = FontWeight.Bold)
+                    Text("Calculs & Envoyer Enhance", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (outcome != null) {
@@ -1513,9 +1935,15 @@ fun OutcomeVerificationCard(
 }
 
 @Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable { onCheckedChange(!checked) }

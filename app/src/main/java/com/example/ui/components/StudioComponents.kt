@@ -1,8 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -11,11 +19,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,8 +38,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,8 +89,15 @@ fun StudioTopHeader(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    showPerfMonitor: Boolean = true,
+    moduleActions: List<StudioModuleAction> = emptyList(),
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val headerRegistry = LocalStudioHeaderActionsRegistry.current
+    if (headerRegistry != null && moduleActions.isNotEmpty()) {
+        RegisterStudioModuleActions(moduleTitle = title, actions = moduleActions)
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
@@ -83,7 +107,7 @@ fun StudioTopHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (onBack != null) {
@@ -93,7 +117,7 @@ fun StudioTopHeader(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Navigate back"
+                            contentDescription = "Retour"
                         )
                     }
                 } else {
@@ -117,7 +141,29 @@ fun StudioTopHeader(
                         )
                     }
                 }
+                if (headerRegistry == null && moduleActions.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        moduleActions.forEach { act ->
+                            IconButton(
+                                onClick = act.onClick,
+                                enabled = act.enabled,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .let { m -> if (act.testTag != null) m.testTag(act.testTag) else m }
+                            ) {
+                                Icon(
+                                    imageVector = act.icon,
+                                    contentDescription = act.contentDescription
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+            if (showPerfMonitor) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), thickness = 0.75.dp)
+                PerformanceHeaderMonitor()
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
         }
@@ -310,10 +356,83 @@ fun SpectrumCanvas(
     labelC: String? = null
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val tertiary = MaterialTheme.colorScheme.tertiary
     val amber = PeakAmber
     val green = NominalGreen
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val bgColor = MaterialTheme.colorScheme.surfaceVariant
+    val haptic = LocalHapticFeedback.current
+    val animateUi = animationsAllowed()
+
+    val bandCount = bandsDbA.size.coerceAtLeast(10)
+    var selectedBandIndex by remember { mutableIntStateOf(-1) }
+    val peakHold = remember { mutableStateListOf<Float>().apply { repeat(10) { add(0.03f) } } }
+
+    LaunchedEffect(bandsDbA) {
+        if (bandsDbA.isEmpty()) {
+            for (i in 0 until 10) peakHold[i] = 0.03f
+        } else {
+            for (i in 0 until 10) {
+                val target = normalizeSpectrumDb(bandsDbA.getOrElse(i) { -80.0 })
+                val prev = peakHold.getOrElse(i) { 0.03f }
+                peakHold[i] = if (target >= prev) target else (prev * 0.88f + target * 0.12f).coerceAtLeast(target)
+            }
+        }
+    }
+
+    val animatedA = List(10) { i ->
+        val raw = normalizeSpectrumDb(bandsDbA.getOrElse(i) { -80.0 })
+        if (animateUi) {
+            animateFloatAsState(
+                targetValue = raw,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "spec_canvas_a_$i"
+            ).value
+        } else raw
+    }
+
+    val animatedPeaks = List(10) { i ->
+        val raw = peakHold.getOrElse(i) { 0.03f }
+        if (animateUi) {
+            animateFloatAsState(
+                targetValue = raw,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                label = "spec_canvas_peak_$i"
+            ).value
+        } else raw
+    }
+
+    val animatedB = List(10) { i ->
+        val raw = normalizeSpectrumDb(bandsDbB?.getOrElse(i) { -80.0 } ?: -80.0)
+        if (animateUi && bandsDbB != null) {
+            animateFloatAsState(
+                targetValue = raw,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                label = "spec_canvas_b_$i"
+            ).value
+        } else raw
+    }
+
+    val animatedC = List(10) { i ->
+        val raw = normalizeSpectrumDb(bandsDbC?.getOrElse(i) { -80.0 } ?: -80.0)
+        if (animateUi && bandsDbC != null) {
+            animateFloatAsState(
+                targetValue = raw,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                label = "spec_canvas_c_$i"
+            ).value
+        } else raw
+    }
+
+    val inspectedBand = remember(selectedBandIndex, bandsDbA) {
+        if (selectedBandIndex in bandsDbA.indices) {
+            inspectSpectrumBand(selectedBandIndex, bandsDbA[selectedBandIndex])
+        } else null
+    }
 
     Column(
         modifier = modifier
@@ -348,6 +467,37 @@ fun SpectrumCanvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(132.dp)
+                .semantics {
+                    contentDescription = if (inspectedBand != null) {
+                        "Spectre 10 octaves, bande ${inspectedBand.frequencyLabel} à ${formatDb(inspectedBand.levelDb)}"
+                    } else {
+                        "Spectre 10 octaves FFT-1024, touchez une bande pour inspecter"
+                    }
+                }
+                .pointerInput(bandsDbA.size) {
+                    val count = bandsDbA.size.coerceAtLeast(1).coerceAtMost(10)
+                    detectTapGestures { offset ->
+                        val stepW = size.width / count.toFloat()
+                        val idx = (offset.x / stepW).toInt().coerceIn(0, count - 1)
+                        val nextIdx = if (selectedBandIndex == idx) -1 else idx
+                        if (nextIdx != selectedBandIndex) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        selectedBandIndex = nextIdx
+                    }
+                }
+                .pointerInput(bandsDbA.size) {
+                    val count = bandsDbA.size.coerceAtLeast(1).coerceAtMost(10)
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val stepW = size.width / count.toFloat()
+                        val idx = (change.position.x / stepW).toInt().coerceIn(0, count - 1)
+                        if (idx != selectedBandIndex) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedBandIndex = idx
+                        }
+                    }
+                }
         ) {
             // Horizontal dB grid lines (-12, -30, -48, -66 dB)
             for (step in 0..4) {
@@ -355,62 +505,110 @@ fun SpectrumCanvas(
                 drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
             }
 
-            fun norm(db: Double): Float = ((db + 84.0) / 84.0).toFloat().coerceIn(0.02f, 1f)
-
             if (bandsDbA.isNotEmpty()) {
-                val stepW = size.width / bandsDbA.size.toFloat()
+                val count = bandsDbA.size.coerceAtMost(10)
+                val stepW = size.width / count.toFloat()
+
+                if (selectedBandIndex in 0 until count) {
+                    drawRoundRect(
+                        color = primary.copy(alpha = 0.14f),
+                        topLeft = Offset(selectedBandIndex * stepW + 2f, 0f),
+                        size = Size((stepW - 4f).coerceAtLeast(4f), size.height),
+                        cornerRadius = CornerRadius(5f, 5f)
+                    )
+                }
+
                 if (bandsDbB == null) {
-                    bandsDbA.forEachIndexed { i, db ->
-                        val frac = norm(db)
-                        val barH = frac * size.height
-                        val barW = stepW * 0.58f
+                    val barW = (stepW * 0.58f).coerceAtLeast(5f)
+                    for (i in 0 until count) {
+                        val frac = animatedA[i].coerceIn(0.03f, 1f)
+                        val peak = animatedPeaks[i].coerceIn(frac, 1f)
+                        val db = bandsDbA[i]
+                        val isHot = db > -18.0
+                        val isSelected = selectedBandIndex == i
+                        val barH = frac * (size.height * 0.92f)
                         val x = i * stepW + (stepW - barW) / 2f
+                        val barTop = size.height - barH
+
+                        drawRoundRect(
+                            color = gridColor.copy(alpha = 0.22f),
+                            topLeft = Offset(x, size.height * 0.08f),
+                            size = Size(barW, size.height * 0.92f),
+                            cornerRadius = CornerRadius(4f, 4f)
+                        )
+
+                        val topCol = when {
+                            isSelected -> secondary
+                            isHot -> amber
+                            else -> primary
+                        }
                         drawRoundRect(
                             brush = Brush.verticalGradient(
-                                colors = listOf(primary, primary.copy(alpha = 0.25f)),
-                                startY = size.height - barH,
+                                colors = listOf(topCol, primary.copy(alpha = 0.25f)),
+                                startY = barTop,
                                 endY = size.height
                             ),
-                            topLeft = Offset(x, size.height - barH),
+                            topLeft = Offset(x, barTop),
                             size = Size(barW, barH),
                             cornerRadius = CornerRadius(4f, 4f)
+                        )
+                        val peakY = (size.height - peak * (size.height * 0.92f)).coerceIn(3f, size.height - 3f)
+                        drawLine(
+                            color = if (isHot) amber else tertiary,
+                            start = Offset(x, peakY),
+                            end = Offset(x + barW, peakY),
+                            strokeWidth = 2.5f,
+                            cap = StrokeCap.Round
                         )
                     }
                 } else {
                     val pathA = Path()
                     val pathB = Path()
-                    bandsDbA.forEachIndexed { i, db ->
+                    for (i in 0 until count) {
                         val x = i * stepW + stepW / 2f
-                        val y = size.height * (1f - norm(db))
+                        val y = size.height * (1f - animatedA[i])
                         if (i == 0) pathA.moveTo(x, y) else pathA.lineTo(x, y)
                     }
-                    bandsDbB.forEachIndexed { i, db ->
+                    val countB = bandsDbB.size.coerceAtMost(10)
+                    for (i in 0 until countB) {
                         val x = i * stepW + stepW / 2f
-                        val y = size.height * (1f - norm(db))
+                        val y = size.height * (1f - animatedB[i])
                         if (i == 0) pathB.moveTo(x, y) else pathB.lineTo(x, y)
                     }
-                    drawPath(pathA, color = primary, style = Stroke(width = 4f))
-                    drawPath(pathB, color = amber, style = Stroke(width = 4f))
+                    drawPath(pathA, color = primary, style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(pathB, color = amber, style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     if (bandsDbC != null && bandsDbC.isNotEmpty()) {
                         val pathC = Path()
-                        bandsDbC.forEachIndexed { i, db ->
+                        val countC = bandsDbC.size.coerceAtMost(10)
+                        for (i in 0 until countC) {
                             val x = i * stepW + stepW / 2f
-                            val y = size.height * (1f - norm(db))
+                            val y = size.height * (1f - animatedC[i])
                             if (i == 0) pathC.moveTo(x, y) else pathC.lineTo(x, y)
                         }
-                        drawPath(pathC, color = green, style = Stroke(width = 3.5f))
+                        drawPath(pathC, color = green, style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            FftProcessor.OCTAVE_LABELS.forEach { freq ->
+            FftProcessor.OCTAVE_LABELS.forEachIndexed { idx, freq ->
                 Text(
                     text = freq,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (selectedBandIndex == idx) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selectedBandIndex == idx) secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 9.sp
+                )
+            }
+        }
+        AnimatedVisibility(visible = inspectedBand != null) {
+            if (inspectedBand != null) {
+                Text(
+                    text = "${inspectedBand.frequencyLabel} : ${formatDb(inspectedBand.levelDb)} — ${inspectedBand.verdict}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (inspectedBand.isHot) amber else primary,
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
         }
@@ -513,7 +711,7 @@ fun ActiveJobOverlayBanner(
                     onClick = onCancel,
                     modifier = Modifier.testTag("cancel_job_button")
                 ) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    Text("Annuler", color = MaterialTheme.colorScheme.error)
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -888,23 +1086,28 @@ fun UaoAiAssistantCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        Icons.Default.AutoAwesome,
-                        contentDescription = null,
+                    AnimatedAiSparkleIcon(
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        size = 20.dp
                     )
                     Column {
                         Text(
                             text = "UAO Smart Assistant · ${module.shortTitle}",
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = "Natif hors ligne · API externe strictement optionnelle",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            AnimatedPulseDot(color = NominalGreen, size = 6.dp)
+                            Text(
+                                text = "Hors ligne natif · PrivateLM / API optionnels",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -987,11 +1190,13 @@ fun UaoAiAssistantCard(
                         onSuggestCleanSetup(goal)
                     },
                     enabled = aiState !is AiUiState.Loading,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_suggest_clean_button")
                 ) {
-                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Générer un réglage Cleaning IA (Actions IA)")
+                    Text("Générer un réglage Cleaning IA", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
 
@@ -1002,11 +1207,13 @@ fun UaoAiAssistantCard(
                         onSuggestMasterSetup(goal)
                     },
                     enabled = aiState !is AiUiState.Loading,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_suggest_master_button")
                 ) {
-                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Générer un réglage Mastering V9 (Actions IA)")
+                    Text("Générer un réglage Mastering V9 IA", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
 
@@ -1154,22 +1361,89 @@ fun UaoAiAssistantCard(
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text(
-                                                        act.targetEngine.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                                    ) {
+                                                        Text(
+                                                            act.targetEngine.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = NominalGreen.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            "${act.category.label} · ${(act.confidence * 100).toInt()}%",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = NominalGreen,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.Top,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.WarningAmber,
+                                                        contentDescription = null,
+                                                        tint = PeakAmber,
+                                                        modifier = Modifier.padding(top = 2.dp).size(15.dp)
                                                     )
                                                     Text(
-                                                        "${act.category.label} · ${(act.confidence * 100).toInt()}%",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = NominalGreen
+                                                        act.problemIdentified,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                 }
-                                                Text(act.problemIdentified, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                                 if (act.explanation.isNotBlank()) {
-                                                    Text(act.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Row(
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Info,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.padding(top = 2.dp).size(14.dp)
+                                                        )
+                                                        Text(
+                                                            act.explanation,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
                                                 }
-                                                Text("Résultat attendu : ${act.expectedResult}", style = MaterialTheme.typography.labelSmall, color = NominalGreen)
+                                                Surface(
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    color = NominalGreen.copy(alpha = 0.10f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CheckCircle,
+                                                            contentDescription = null,
+                                                            tint = NominalGreen,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            "Résultat attendu : ${act.expectedResult}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = NominalGreen
+                                                        )
+                                                    }
+                                                }
 
                                                 act.parameters.forEach { param ->
                                                     if (param.isBoolean) {
@@ -1200,19 +1474,27 @@ fun UaoAiAssistantCard(
 
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     OutlinedButton(
                                                         onClick = { onPreviewAction(act) },
-                                                        modifier = Modifier.weight(1f).testTag("ai_preview_action_${act.id}")
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_preview_action_${act.id}")
                                                     ) {
-                                                        Text("Aperçu")
+                                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Aperçu", style = MaterialTheme.typography.labelMedium)
                                                     }
                                                     Button(
                                                         onClick = { onApplyAction(act) },
-                                                        modifier = Modifier.weight(1f).testTag("ai_apply_action_${act.id}")
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_apply_action_${act.id}")
                                                     ) {
-                                                        Text("Appliquer")
+                                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Appliquer", style = MaterialTheme.typography.labelMedium)
                                                     }
                                                 }
                                             }
@@ -1276,6 +1558,12 @@ fun ModuleInterconnectStrip(
                 items(targets) { (mod, label) ->
                     FilledTonalButton(
                         onClick = { onOpenModule(mod) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("interconnect_${mod.id}")
@@ -1286,7 +1574,7 @@ fun ModuleInterconnectStrip(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        Text(label, maxLines = 1, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1299,8 +1587,8 @@ private fun interconnectModuleIcon(module: ModuleType): androidx.compose.ui.grap
     ModuleType.CLEANING -> Icons.Default.CleaningServices
     ModuleType.MASTER -> Icons.Default.Tune
     ModuleType.ENHANCE -> Icons.Default.AutoFixHigh
-    ModuleType.COMPARE -> Icons.Default.CompareArrows
-    ModuleType.METADATA -> Icons.Default.Label
+    ModuleType.COMPARE -> Icons.AutoMirrored.Filled.CompareArrows
+    ModuleType.METADATA -> Icons.AutoMirrored.Filled.Label
     ModuleType.FINGERPRINT -> Icons.Default.Fingerprint
     ModuleType.WATERMARK -> Icons.Default.VerifiedUser
     ModuleType.EXPORT -> Icons.Default.FileDownload

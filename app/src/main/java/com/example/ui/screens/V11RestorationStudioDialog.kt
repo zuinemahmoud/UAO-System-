@@ -58,6 +58,7 @@ private data class V11RestorationRunSummary(
     val loudnessMatchGainDb: Double,
     val deClipStats: DeClipStats? = null,
     val deNoiseStats: SpectralDeNoiseStats? = null,
+    val prominenceStats: SpectralProminenceStats? = null,
     val deClickStats: DeClickStats? = null,
     val deHumStats: DeHumHissStats? = null,
     val vocalStats: VocalRestoreStats? = null,
@@ -115,6 +116,9 @@ fun V11RestorationStudioDialog(
     var enableDistortionRed by remember { mutableStateOf(false) }
     var distStrength by remember { mutableFloatStateOf(0.55f) }
     var distKnee by remember { mutableFloatStateOf(0.62f) }
+    var enableSpectralProminence by remember { mutableStateOf(false) }
+    var prominenceStrength by remember { mutableFloatStateOf(0.65f) }
+    var prominenceThresholdDb by remember { mutableFloatStateOf(6.0f) }
 
     var latestRun by remember { mutableStateOf<V11RestorationRunSummary?>(null) }
     var findings by remember { mutableStateOf<List<ArtifactFinding>>(emptyList()) }
@@ -142,7 +146,7 @@ fun V11RestorationStudioDialog(
     var refSuggestion by remember { mutableStateOf<ReferenceMatchSuggestion?>(null) }
     var lastReportFile by remember { mutableStateOf<File?>(null) }
 
-    val anyStageSelected = enableDeClip || enableSpectralDeNoise || enableDeClick ||
+    val anyStageSelected = enableDeClip || enableSpectralDeNoise || enableSpectralProminence || enableDeClick ||
         enableDeHum || enableDeHiss || enableDeReverb || enableDistortionRed || enableVocalRestore || repairRegions.isNotEmpty()
 
     fun pushRegions(next: List<SpectralRepairRegion>) {
@@ -187,6 +191,7 @@ fun V11RestorationStudioDialog(
                             val nodes = buildList {
                                 if (enableDeClip) add(V10ChainNode("v11_dc", "clipping_correction", params = mapOf("strength" to deClipStrength.toDouble())))
                                 if (enableSpectralDeNoise) add(V10ChainNode("v11_dn", "spectral_denoise", params = mapOf("strength" to deNoiseStrength.toDouble(), "overSubtraction" to deNoiseOverSub.toDouble(), "spectralFloor" to 0.08)))
+                                if (enableSpectralProminence) add(V10ChainNode("v11_sp", "spectral_prominence", params = mapOf("strength" to prominenceStrength.toDouble(), "thresholdDb" to prominenceThresholdDb.toDouble())))
                                 if (enableDeClick) add(V10ChainNode("v11_ck", "de_click", params = mapOf("sensitivity" to deClickSens.toDouble())))
                                 if (enableDeHum) add(V10ChainNode("v11_hm", "de_hum", params = mapOf("baseFreqHz" to humBaseHz, "harmonics" to 5.0)))
                                 if (enableDeHiss) add(V10ChainNode("v11_hs", "de_hiss", params = mapOf("cutDb" to hissCutDb.toDouble())))
@@ -233,6 +238,7 @@ fun V11RestorationStudioDialog(
 
                         var deClipStats: DeClipStats? = null
                         var deNoiseStats: SpectralDeNoiseStats? = null
+                        var prominenceStats: SpectralProminenceStats? = null
                         var deClickStats: DeClickStats? = null
                         var deHumStats: DeHumHissStats? = null
                         var vocalStats: VocalRestoreStats? = null
@@ -254,6 +260,17 @@ fun V11RestorationStudioDialog(
                                 strength = deNoiseStrength.toDouble(),
                                 overSubtraction = deNoiseOverSub.toDouble(),
                                 spectralFloor = 0.08,
+                                isCancelled = { cancelFlag.get() }
+                            )
+                            cur = next
+                        }
+                        if (enableSpectralProminence) {
+                            val next = File.createTempFile("v11_sppr_", ".wav", context.cacheDir)
+                            temps.add(next)
+                            prominenceStats = AudioRestorationEngine.cleanSpectralProminenceWav(
+                                cur, next,
+                                strength = prominenceStrength.toDouble(),
+                                thresholdDb = prominenceThresholdDb.toDouble(),
                                 isCancelled = { cancelFlag.get() }
                             )
                             cur = next
@@ -365,6 +382,7 @@ fun V11RestorationStudioDialog(
                             loudnessMatchGainDb = lm.second,
                             deClipStats = deClipStats,
                             deNoiseStats = deNoiseStats,
+                            prominenceStats = prominenceStats,
                             deClickStats = deClickStats,
                             deHumStats = deHumStats,
                             vocalStats = vocalStats,
@@ -498,6 +516,7 @@ fun V11RestorationStudioDialog(
                             appendLine("Loudness Match: ${if (run.loudnessMatchAvailable) "ON (${"%.2f".format(run.loudnessMatchGainDb)} dB)" else "UNAVAILABLE"}")
                             run.deClipStats?.let { appendLine("De-Clip: runs=${it.clippedRunsDetected}, repaired=${it.clippedSamplesReconstructed}, THD=${"%.2f".format(it.thdBeforePercent)}% -> ${"%.2f".format(it.thdAfterPercent)}%. ${it.honestLimitNote}") }
                             run.deNoiseStats?.let { appendLine("Spectral De-Noise: noiseFloor=${"%.1f".format(it.estimatedNoiseFloorDbfs)} dBFS, snrGainEst=${"%.1f".format(it.snrEstimateGainDb)} dB") }
+                            run.prominenceStats?.let { appendLine("Spectral Prominence Cleaner: peak=${it.peakFrequencyHz} Hz, maxExcess=${"%.1f".format(it.maxExcessDb)} dB, avgAtten=${"%.1f".format(it.avgAttenuationDb)} dB") }
                             run.deClickStats?.let { appendLine("De-Click/Crackle: clicks=${it.clicksRepaired}, crackles=${it.cracklesRepaired}, transientsProtected=${it.transientsProtected}") }
                             run.deHumStats?.let { appendLine("De-Hum/Hiss: base=${it.baseHumHz} Hz, harmonics=${it.harmonicsNotched}, hiss=${it.hissReductionApplied}") }
                             run.vocalStats?.let { appendLine("Vocal Restore: plosives=${it.plosivesTamed}, breaths=${it.breathsAttenuated}, clicks=${it.clicksRepaired}") }
@@ -613,7 +632,7 @@ fun V11RestorationStudioDialog(
                             onClick = { cancelFlag.set(true) },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("v11_cancel_button")
                         ) {
-                            Text("Cancel")
+                            Text("Annuler")
                         }
                     }
                 }
@@ -671,6 +690,12 @@ fun V11RestorationStudioDialog(
                         onDistStrength = { distStrength = it },
                         distKnee = distKnee,
                         onDistKnee = { distKnee = it },
+                        enableSpectralProminence = enableSpectralProminence,
+                        onSpectralProminenceChange = { enableSpectralProminence = it },
+                        prominenceStrength = prominenceStrength,
+                        onProminenceStrength = { prominenceStrength = it },
+                        prominenceThresholdDb = prominenceThresholdDb,
+                        onProminenceThresholdDb = { prominenceThresholdDb = it },
                         latestRun = latestRun,
                         onPlayFile = onPlayFile,
                         successColor = tokens.success
@@ -686,6 +711,7 @@ fun V11RestorationStudioDialog(
                                 ArtifactType.DIGITAL_CLIPPING -> enableDeClip = true
                                 ArtifactType.IMPULSE_CLICK -> enableDeClick = true
                                 ArtifactType.HIGH_FREQ_HISS -> enableSpectralDeNoise = true
+                                ArtifactType.METALLIC_RINGING -> enableSpectralProminence = true
                                 ArtifactType.MAINS_HUM -> {
                                     enableDeHum = true
                                     humBaseHz = if (f.proposedAction.contains("60")) 60.0 else 50.0
@@ -776,19 +802,19 @@ fun V11RestorationStudioDialog(
                     onClick = { runRestoration(previewOnly = true) },
                     enabled = !running && track != null && anyStageSelected,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("v11_preview_button")
-                ) { Text("Preview 8s") }
+                ) { Text("Aperçu 8 s") }
                 Button(
                     onClick = { runRestoration(previewOnly = false) },
                     enabled = !running && track != null && anyStageSelected,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("v11_apply_button")
-                ) { Text("Restore") }
+                ) { Text("Restaurer") }
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("v11_close_button")
-            ) { Text("Close") }
+            ) { Text("Fermer") }
         }
     )
 }
@@ -818,6 +844,9 @@ private fun RestoreTab(
     enableDistortionRed: Boolean, onDistortionRedChange: (Boolean) -> Unit,
     distStrength: Float, onDistStrength: (Float) -> Unit,
     distKnee: Float, onDistKnee: (Float) -> Unit,
+    enableSpectralProminence: Boolean, onSpectralProminenceChange: (Boolean) -> Unit,
+    prominenceStrength: Float, onProminenceStrength: (Float) -> Unit,
+    prominenceThresholdDb: Float, onProminenceThresholdDb: (Float) -> Unit,
     latestRun: V11RestorationRunSummary?,
     onPlayFile: (File, String) -> Unit,
     successColor: Color
@@ -838,6 +867,13 @@ private fun RestoreTab(
                 Text("Strength: ${(deNoiseStrength * 100).toInt()}% · Over-sub: ${"%.1f".format(deNoiseOverSub)}", style = MaterialTheme.typography.labelSmall)
                 Slider(value = deNoiseStrength, onValueChange = onDeNoiseStrength, valueRange = 0.1f..1.0f)
                 Slider(value = deNoiseOverSub, onValueChange = onDeNoiseOverSub, valueRange = 0.6f..2.6f)
+            }
+        }
+        item {
+            StageCard("Spectral Prominence Cleaner (STFT)", "1024-pt Hann 50% OLA · attenuates harsh narrowband peaks", enableSpectralProminence, onSpectralProminenceChange, "v11_toggle_spectral_prominence") {
+                Text("Strength: ${(prominenceStrength * 100).toInt()}% · Threshold: +${"%.1f".format(prominenceThresholdDb)} dB", style = MaterialTheme.typography.labelSmall)
+                Slider(value = prominenceStrength, onValueChange = onProminenceStrength, valueRange = 0.15f..1.0f)
+                Slider(value = prominenceThresholdDb, onValueChange = onProminenceThresholdDb, valueRange = 2.5f..14.0f)
             }
         }
         item {
@@ -923,6 +959,9 @@ private fun RestoreTab(
                         }
                         run.deNoiseStats?.let {
                             Text("Spectral De-Noise: SNR gain est. +${"%.1f".format(it.snrEstimateGainDb)} dB", style = MaterialTheme.typography.labelSmall, color = successColor)
+                        }
+                        run.prominenceStats?.let {
+                            Text("Anti-Prominence: peak ${it.peakFrequencyHz} Hz · avg atten -${"%.1f".format(it.avgAttenuationDb)} dB", style = MaterialTheme.typography.labelSmall, color = successColor)
                         }
                         run.deClickStats?.let {
                             Text("De-Click: ${it.clicksRepaired} clicks, ${it.cracklesRepaired} crackles, ${it.transientsProtected} transients protected", style = MaterialTheme.typography.labelSmall)

@@ -30,15 +30,38 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          { yes || true; } | sdkmanager --licenses >/dev/null
-          sdkmanager "ndk;29.0.13113456" "cmake;3.31.6" "build-tools;37.0.0"
+          { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
+          LIST_ALL="$(sdkmanager --list 2>/dev/null || true; sdkmanager --list --channel=3 2>/dev/null || true)"
+          NDK_PKG="$(printf '%s\n' "$LIST_ALL" | awk '{print $1}' | grep -E '^ndk;(29\.0\.13113456|[0-9]+\.[0-9]+\.[0-9]+)$' | sort -V | tail -n 1 || true)"
+          CMAKE_PKG="$(printf '%s\n' "$LIST_ALL" | awk '{print $1}' | grep -E '^cmake;(3\.31\.6|3\.[0-9]+\.[0-9]+)$' | sort -V | tail -n 1 || true)"
+          BT_PKG="$(printf '%s\n' "$LIST_ALL" | awk '{print $1}' | grep -E '^build-tools;(37\.0\.0|3[67]\.[0-9]+\.[0-9]+)$' | sort -V | tail -n 1 || true)"
+          for pkg in "$BT_PKG" "$NDK_PKG" "$CMAKE_PKG"; do
+            [ -n "$pkg" ] && { { yes || true; } | sdkmanager "$pkg" || { yes || true; } | sdkmanager --channel=3 "$pkg" || true; }
+          done
+
+      - name: Set up Java 17 & 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build :llama-android native library (libai-chat.so)
+        run: |
+          chmod +x gradlew
+          ./gradlew :llama-android:assembleRelease --console=plain
+          mkdir -p dist/native-report
+          find third_party/llama.android -name "libai-chat.so" -o -name "llama-android-*.aar" | sort | tee dist/native-report/native_outputs.txt
+          test -s dist/native-report/native_outputs.txt
 
       - name: Inspect optional native dependencies & licenses
         run: |
           mkdir -p dist/native-report
           cat > dist/native-report/NATIVE_STATUS.md <<'EOF'
           # UAO Native Build Status Report
-          - llama.cpp (`third_party/llama.android`): MIT — optional JNI module compiled during Gradle native build.
+          - llama.cpp (`third_party/llama.android`): MIT — compiled as self-contained `libai-chat.so` (16 KB page aligned, arm64-v8a).
           - OmniInfer (`omnimind-ai/OmniInfer`): Apache-2.0 — no public Maven Central AAR; requires local Gradle/NDK module integration (API 26+, arm64-v8a).
           - Essentia: AGPL-3.0 / Commercial — NOT bundled until license sign-off.
           - FFmpeg CLI: LGPL-2.1+ / GPL-3.0 — NOT bundled; MediaCodec + pure Kotlin codecs active offline.
@@ -50,10 +73,12 @@ jobs:
         run: |
           find third_party -maxdepth 3 -name "CMakeLists.txt" -o -name "*.gradle*" | sort > dist/native-report/cmake_inventory.txt || true
           cat dist/native-report/cmake_inventory.txt
-          sha256sum dist/native-report/NATIVE_STATUS.md dist/native-report/cmake_inventory.txt > dist/native-report/checksums.sha256
+          sha256sum dist/native-report/NATIVE_STATUS.md dist/native-report/cmake_inventory.txt dist/native-report/native_outputs.txt > dist/native-report/checksums.sha256
 
-      - name: Upload native inventory report
+      - name: Upload native build report & libai-chat.so
         uses: actions/upload-artifact@v4
         with:
           name: UAO-Native-Build-Report
-          path: dist/native-report/
+          path: |
+            dist/native-report/
+            third_party/llama.android/lib/build/outputs/aar/*.aar

@@ -63,7 +63,7 @@ class UaoV14SimpleModeLibraryAiTest {
     }
 
     @Test
-    fun freeQuotaSitesDirectoryContainsExtensiveGeminiFreeEntries() {
+    fun freeQuotaSitesDirectoryContainsExtensiveNoGeminiEntries() {
         val entries = FreeQuotaAiCatalog.entries
         assertTrue("Expected >= 14 free-quota / local presets", entries.size >= 14)
         assertTrue(entries.any { it.category == FreeQuotaCategory.FREE_CLOUD })

@@ -372,31 +372,31 @@ fun ProjectManagerScreen(
     if (confirmResetCorrupt) {
         AlertDialog(
             onDismissRequest = { confirmResetCorrupt = false },
-            title = { Text("Reset corrupted projects store?") },
-            text = { Text("A backup copy (.corrupt.bak) is preserved in UAO-DATA/PROJECTS/. Confirming starts a clean projects store without touching original audio files.") },
+            title = { Text("Réinitialiser les projets corrompus ?") },
+            text = { Text("Une copie de sauvegarde (.corrupt.bak) est conservée dans UAO-DATA/PROJECTS/. Confirmer repart sur un registre propre sans toucher aux fichiers audio.") },
             confirmButton = {
                 Button(
                     onClick = {
                         confirmResetCorrupt = false
                         persist(emptyList(), allowOverwriteCorrupt = true)
-                        onMessage("Projects store reset safely (backup preserved).")
+                        onMessage("Registre des projets réinitialisé (sauvegarde conservée).")
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PeakAmber)
-                ) { Text("Confirm Reset") }
+                ) { Text("Confirmer") }
             },
-            dismissButton = { TextButton(onClick = { confirmResetCorrupt = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmResetCorrupt = false }) { Text("Annuler") } }
         )
     }
 
     if (showCreate) {
         AlertDialog(
             onDismissRequest = { showCreate = false },
-            title = { Text(if (editingProject == null) "New Project" else "Edit Project") },
+            title = { Text(if (editingProject == null) "Nouveau projet" else "Modifier le projet") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text("Project Title") }, singleLine = true)
-                    OutlinedTextField(newArtist, { newArtist = it }, label = { Text("Artist / Studio") }, singleLine = true)
-                    OutlinedTextField(newStyle, { newStyle = it }, label = { Text("Mastering Style (e.g. UNIVERSAL)") }, singleLine = true)
+                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text("Titre du projet") }, singleLine = true)
+                    OutlinedTextField(newArtist, { newArtist = it }, label = { Text("Artiste / Studio") }, singleLine = true)
+                    OutlinedTextField(newStyle, { newStyle = it }, label = { Text("Style mastering (ex. UNIVERSAL)") }, singleLine = true)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(UaoMasterStyle.entries) { style ->
                             FilterChip(
@@ -408,7 +408,7 @@ fun ProjectManagerScreen(
                         }
                     }
                     OutlinedTextField(newBpm, { newBpm = it.filter(Char::isDigit) }, label = { Text("BPM") }, singleLine = true)
-                    OutlinedTextField(newNotes, { newNotes = it }, label = { Text("Session Notes") }, maxLines = 3)
+                    OutlinedTextField(newNotes, { newNotes = it }, label = { Text("Notes de session") }, maxLines = 3)
                 }
             },
             confirmButton = {
@@ -418,7 +418,7 @@ fun ProjectManagerScreen(
                         val existing = editingProject
                         if (existing == null) {
                             val created = UaoProject(
-                                title = newTitle.trim().ifBlank { "Untitled Project" },
+                                title = newTitle.trim().ifBlank { "Projet sans titre" },
                                 artist = newArtist.trim(),
                                 linkedTrackPath = activeTrack?.filePath ?: "",
                                 linkedTrackName = activeTrack?.displayName ?: "",
@@ -427,7 +427,7 @@ fun ProjectManagerScreen(
                                 bpm = bpmVal
                             )
                             persist(listOf(ProjectStore.createSnapshot(created, "v1")) + projects)
-                            onMessage("Created project ${created.title}")
+                            onMessage("Projet créé : ${created.title}")
                         } else {
                             val updated = existing.copy(
                                 title = newTitle.trim().ifBlank { existing.title },
@@ -438,18 +438,18 @@ fun ProjectManagerScreen(
                                 updatedAt = System.currentTimeMillis()
                             )
                             persist(projects.map { if (it.id == existing.id) updated else it })
-                            onMessage("Updated project ${updated.title}")
+                            onMessage("Projet mis à jour : ${updated.title}")
                         }
                         showCreate = false
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Save") }
+                ) { Text("Enregistrer") }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showCreate = false },
                     modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Cancel") }
+                ) { Text("Annuler") }
             }
         )
     }

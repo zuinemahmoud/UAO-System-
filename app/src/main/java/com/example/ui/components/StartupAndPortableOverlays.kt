@@ -1,9 +1,12 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -13,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,17 +24,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.*
@@ -43,10 +49,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.prefs.AppExperienceTier
 import com.example.data.prefs.SimpleAiQuickOption
 import com.example.data.prefs.UaoPreferences
+import com.example.ui.screens.UAO_SPLASH_TIPS
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -74,63 +83,259 @@ object StartupTiming {
 }
 
 @Composable
+fun PentagramEmblem(
+    modifier: Modifier = Modifier,
+    strokeColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFFFF7A00),
+    secondaryColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFFFFB74D),
+    drawProgress: Float = 1f,
+    reducedMotion: Boolean = false
+) {
+    val breathingAlpha = if (reducedMotion) {
+        0.18f
+    } else {
+        val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "pentagram_glow")
+        infinite.animateFloat(
+            initialValue = 0.12f,
+            targetValue = 0.32f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "pentagram_glow_alpha"
+        ).value
+    }
+
+    val starProgress = ((drawProgress - 0.10f) / 0.90f).coerceIn(0f, 1f)
+    val circleProgress = (drawProgress / 0.75f).coerceIn(0f, 1f)
+    val detailAlpha = ((drawProgress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.testTag("splash_pentagram_logo")
+    ) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val outerR = size.minDimension * 0.47f
+        val innerR = outerR * 0.88f
+        val strokePx = 1.6.dp.toPx()
+        val thinStrokePx = 0.8.dp.toPx()
+
+        // Whisper-quiet warm neon orange ambient glow behind the emblem
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    strokeColor.copy(alpha = breathingAlpha * 1.25f),
+                    secondaryColor.copy(alpha = breathingAlpha * 0.50f),
+                    androidx.compose.ui.graphics.Color.Transparent
+                ),
+                center = Offset(cx, cy),
+                radius = size.minDimension * 0.60f
+            ),
+            radius = size.minDimension * 0.60f,
+            center = Offset(cx, cy)
+        )
+
+        // Outer hairline ring (self-drawing)
+        drawArc(
+            color = strokeColor.copy(alpha = 0.38f),
+            startAngle = -90f,
+            sweepAngle = 360f * circleProgress,
+            useCenter = false,
+            topLeft = Offset(cx - outerR, cy - outerR),
+            size = androidx.compose.ui.geometry.Size(outerR * 2f, outerR * 2f),
+            style = Stroke(width = thinStrokePx, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        )
+
+        // Inner precision ring holding the 5 vertices
+        drawArc(
+            color = strokeColor.copy(alpha = 0.82f),
+            startAngle = -90f,
+            sweepAngle = 360f * circleProgress,
+            useCenter = false,
+            topLeft = Offset(cx - innerR, cy - innerR),
+            size = androidx.compose.ui.geometry.Size(innerR * 2f, innerR * 2f),
+            style = Stroke(width = strokePx * 0.95f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        )
+
+        // Exact regular pentagon vertices (apex at -90°)
+        val vertices = Array(5) { idx ->
+            val angle = -Math.PI / 2.0 + idx * (2.0 * Math.PI / 5.0)
+            Offset(
+                x = cx + (innerR * kotlin.math.cos(angle)).toFloat(),
+                y = cy + (innerR * kotlin.math.sin(angle)).toFloat()
+            )
+        }
+
+        // Unicursal pentagram order: 0 -> 2 -> 4 -> 1 -> 3 -> 0
+        val order = intArrayOf(0, 2, 4, 1, 3, 0)
+        val scaled = starProgress * 5f
+        for (edge in 0 until 5) {
+            val edgeProgress = (scaled - edge).coerceIn(0f, 1f)
+            if (edgeProgress <= 0f) continue
+            val p1 = vertices[order[edge]]
+            val p2 = vertices[order[edge + 1]]
+            val end = Offset(
+                x = p1.x + (p2.x - p1.x) * edgeProgress,
+                y = p1.y + (p2.y - p1.y) * edgeProgress
+            )
+            drawLine(
+                color = strokeColor.copy(alpha = 0.96f),
+                start = p1,
+                end = end,
+                strokeWidth = strokePx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+
+        // Delicate micro-nodes at the 5 vertices
+        if (detailAlpha > 0f) {
+            for (v in vertices) {
+                drawCircle(
+                    color = secondaryColor.copy(alpha = 0.90f * detailAlpha),
+                    radius = 2.0.dp.toPx(),
+                    center = v
+                )
+            }
+        }
+
+    }
+
+    }
+}
+
+@Composable
 fun MfthSplashOverlay(
     visible: Boolean,
     reducedMotion: Boolean,
+    showSplashTips: Boolean = false,
+    onOpenWikiTip: ((String) -> Unit)? = null,
     onFinished: () -> Unit
 ) {
     val totalMs = StartupTiming.splashDurationMs(reducedMotion)
     var stage1 by remember { mutableStateOf(false) }
     var stage2 by remember { mutableStateOf(false) }
+    var stage3 by remember { mutableStateOf(false) }
+    var readyToEnter by remember { mutableStateOf(false) }
+    var tipIndex by remember(visible) {
+        mutableIntStateOf(
+            if (UAO_SPLASH_TIPS.isNotEmpty()) kotlin.random.Random.nextInt(UAO_SPLASH_TIPS.size) else 0
+        )
+    }
     val progress = remember { Animatable(0f) }
+    val emblemDraw = remember { Animatable(if (reducedMotion) 1f else 0f) }
 
     LaunchedEffect(visible, reducedMotion) {
-        if (!visible) return@LaunchedEffect
-        progress.snapTo(0f)
+        if (!visible) {
+            readyToEnter = false
+            stage1 = false
+            stage2 = false
+            stage3 = false
+            return@LaunchedEffect
+        }
+        readyToEnter = false
         stage1 = true
+        stage2 = false
+        stage3 = false
+        progress.snapTo(0f)
+        emblemDraw.snapTo(if (reducedMotion) 1f else 0f)
         val progressJob = launch {
             progress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = totalMs.toInt(), easing = LinearEasing)
             )
         }
-        delay(if (reducedMotion) 120L else 420L)
+        val drawJob = launch {
+            if (!reducedMotion) {
+                emblemDraw.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = (totalMs * 0.68f).toInt().coerceAtLeast(600), easing = FastOutSlowInEasing)
+                )
+            }
+        }
+        delay(if (reducedMotion) 80L else 420L)
         stage2 = true
-        delay((totalMs - if (reducedMotion) 120L else 420L).coerceAtLeast(200L))
+        delay(if (reducedMotion) 80L else 380L)
+        stage3 = true
+        drawJob.join()
         progressJob.join()
-        onFinished()
+        // Intentionally stay visible until user taps to read MFTH Studio info
+        readyToEnter = true
     }
 
     val logoScale by animateFloatAsState(
-        targetValue = if (stage1 || reducedMotion) 1f else 0.88f,
-        animationSpec = tween(durationMillis = if (reducedMotion) 180 else 650, easing = FastOutSlowInEasing),
+        targetValue = if (stage1 || reducedMotion) 1f else 0.92f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 720, easing = FastOutSlowInEasing),
         label = "splash_logo_scale"
     )
     val logoAlpha by animateFloatAsState(
         targetValue = if (stage1 || reducedMotion) 1f else 0f,
-        animationSpec = tween(durationMillis = if (reducedMotion) 180 else 580, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 640, easing = FastOutSlowInEasing),
         label = "splash_logo_alpha"
     )
-    val subtitleAlpha by animateFloatAsState(
+    val mfthScale by animateFloatAsState(
+        targetValue = if (stage2 || reducedMotion) 1f else 0.90f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 620, easing = FastOutSlowInEasing),
+        label = "splash_mfth_scale"
+    )
+    val mfthAlpha by animateFloatAsState(
         targetValue = if (stage2 || reducedMotion) 1f else 0f,
-        animationSpec = tween(durationMillis = if (reducedMotion) 180 else 560, easing = FastOutSlowInEasing),
-        label = "splash_subtitle_alpha"
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 620, easing = FastOutSlowInEasing),
+        label = "splash_mfth_alpha"
+    )
+    val founderAlpha by animateFloatAsState(
+        targetValue = if (stage3 || reducedMotion) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 680, easing = FastOutSlowInEasing),
+        label = "splash_founder_alpha"
+    )
+    val founderOffsetY by animateFloatAsState(
+        targetValue = if (stage3 || reducedMotion) 0f else 14f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 680, easing = FastOutSlowInEasing),
+        label = "splash_founder_offset"
     )
     val ruleWidthFraction by animateFloatAsState(
         targetValue = if (stage2 || reducedMotion) 1f else 0f,
-        animationSpec = tween(durationMillis = if (reducedMotion) 180 else 620, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (reducedMotion) 160 else 720, easing = FastOutSlowInEasing),
         label = "splash_rule_fraction"
     )
+    val enterButtonAlpha by animateFloatAsState(
+        targetValue = if (readyToEnter) 1f else 0.48f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 140 else 480, easing = FastOutSlowInEasing),
+        label = "splash_enter_alpha"
+    )
+    val enterButtonScale by animateFloatAsState(
+        targetValue = if (readyToEnter) 1f else 0.95f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 140 else 480, easing = FastOutSlowInEasing),
+        label = "splash_enter_scale"
+    )
+
+    val mfthGlowPulse = if (reducedMotion) {
+        0.85f
+    } else {
+        val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "splash_mfth_pulse")
+        infinite.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1.0f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "splash_mfth_pulse_val"
+        ).value
+    }
 
     val bgColor = MaterialTheme.colorScheme.background
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val onBgColor = MaterialTheme.colorScheme.onBackground
+    val primaryOrange = androidx.compose.ui.graphics.Color(0xFFFF7A00)
+    val secondaryAmber = androidx.compose.ui.graphics.Color(0xFFFFB74D)
+    val mfthGreen = androidx.compose.ui.graphics.Color(0xFF22C55E)
+    val mfthGreenBright = androidx.compose.ui.graphics.Color(0xFF4ADE80)
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(160)),
-        exit = fadeOut(animationSpec = tween(360))
+        enter = fadeIn(animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(420))
     ) {
         Box(
             modifier = Modifier
@@ -139,176 +344,381 @@ fun MfthSplashOverlay(
                 .clickable(onClick = onFinished)
                 .testTag("mfth_splash_overlay")
         ) {
-            // Subtle editorial radial glow & minimal concentric studio rings
+            // Architectural aura: warm orange glow centered behind Pentagram, subtle green glow at bottom credits
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height * 0.46f)
-                val baseRadius = size.minDimension * 0.44f
+                val center = Offset(size.width / 2f, size.height * 0.36f)
+                val radius = size.maxDimension * 0.48f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryColor.copy(alpha = 0.11f * logoAlpha),
-                            secondaryColor.copy(alpha = 0.04f * subtitleAlpha),
+                            primaryOrange.copy(alpha = 0.14f * logoAlpha),
+                            secondaryAmber.copy(alpha = 0.05f * mfthAlpha),
                             bgColor.copy(alpha = 0f)
                         ),
                         center = center,
-                        radius = baseRadius * 1.15f
+                        radius = radius
                     ),
-                    radius = baseRadius * 1.15f,
+                    radius = radius,
                     center = center
                 )
+                val greenCenter = Offset(size.width / 2f, size.height * 0.90f)
+                val greenRadius = size.maxDimension * 0.32f
                 drawCircle(
-                    color = outlineColor.copy(alpha = 0.28f * logoAlpha),
-                    radius = baseRadius * 0.62f * logoScale,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx())
-                )
-                drawCircle(
-                    color = primaryColor.copy(alpha = 0.16f * subtitleAlpha),
-                    radius = baseRadius * 0.82f,
-                    center = center,
-                    style = Stroke(width = 0.75.dp.toPx())
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            mfthGreen.copy(alpha = 0.10f * founderAlpha * mfthGlowPulse),
+                            bgColor.copy(alpha = 0f)
+                        ),
+                        center = greenCenter,
+                        radius = greenRadius
+                    ),
+                    radius = greenRadius,
+                    center = greenCenter
                 )
             }
 
-            // Center minimalist brand lockup: UAOSystem + hairline + MFTH Studio
+            val tipBounceScale = if (reducedMotion) {
+                1f
+            } else {
+                val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "minecraft_tip_bounce")
+                infinite.animateFloat(
+                    initialValue = 0.97f,
+                    targetValue = 1.035f,
+                    animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                        animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+                        repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                    ),
+                    label = "minecraft_tip_bounce_val"
+                ).value
+            }
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 36.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.45f)),
-                    tonalElevation = 2.dp,
-                    modifier = Modifier
-                        .size(72.dp)
-                        .scale(logoScale)
-                        .alpha(logoAlpha)
+                Spacer(Modifier.weight(1f))
+
+                // Minimalist clean center lockup: Pentagram + UAO System + Stylish Square Enter Button
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.GraphicEq,
-                            contentDescription = "UAOSystem",
-                            tint = primaryColor,
-                            modifier = Modifier.size(34.dp)
+                    PentagramEmblem(
+                        strokeColor = primaryOrange,
+                        secondaryColor = secondaryAmber,
+                        drawProgress = emblemDraw.value,
+                        reducedMotion = reducedMotion,
+                        modifier = Modifier
+                            .size(120.dp)
+                            .scale(logoScale)
+                            .alpha(logoAlpha)
+                    )
+
+                    Spacer(Modifier.height(22.dp))
+
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.Bold,
+                                    color = onBgColor,
+                                    letterSpacing = 8.sp
+                                )
+                            ) {
+                                append("UAO ")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.Light,
+                                    color = primaryOrange,
+                                    letterSpacing = 6.sp
+                                )
+                            ) {
+                                append("System")
+                            }
+                        },
+                        fontSize = 25.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .scale(mfthScale)
+                            .alpha(logoAlpha)
+                            .testTag("splash_brand_uaosystem")
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Subtle animated orange hairline accent
+                    Box(
+                        modifier = Modifier
+                            .width(92.dp)
+                            .height(1.2.dp)
+                            .background(outlineColor.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(ruleWidthFraction)
+                                .height(1.2.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(
+                                            primaryOrange.copy(alpha = 0.15f),
+                                            secondaryAmber,
+                                            primaryOrange.copy(alpha = 0.15f)
+                                        )
+                                    )
+                                )
                         )
+                    }
+
+                    Spacer(Modifier.height(40.dp))
+
+                    // Stylish architectural square-edged ENTRER button (lower-profile 60.dp height)
+                    Surface(
+                        onClick = onFinished,
+                        shape = RoundedCornerShape(6.dp),
+                        color = androidx.compose.ui.graphics.Color.Transparent,
+                        border = BorderStroke(
+                            width = if (readyToEnter) 1.4.dp else 1.dp,
+                            brush = Brush.linearGradient(
+                                colors = if (readyToEnter) {
+                                    listOf(primaryOrange, secondaryAmber, primaryOrange)
+                                } else {
+                                    listOf(
+                                        primaryOrange.copy(alpha = 0.45f),
+                                        outlineColor.copy(alpha = 0.35f)
+                                    )
+                                }
+                            )
+                        ),
+                        shadowElevation = if (readyToEnter) 10.dp else 0.dp,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(60.dp)
+                            .scale(enterButtonScale)
+                            .alpha(enterButtonAlpha)
+                            .testTag("splash_enter_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            primaryOrange.copy(alpha = if (readyToEnter) 0.22f else 0.08f),
+                                            bgColor.copy(alpha = 0.90f),
+                                            primaryOrange.copy(alpha = if (readyToEnter) 0.10f else 0.03f)
+                                        )
+                                    )
+                                )
+                        ) {
+                            // Crisp inner hairline frame for a luxury hardware console look
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(5.dp)
+                                    .border(
+                                        width = 0.7.dp,
+                                        color = if (readyToEnter) primaryOrange.copy(alpha = 0.42f) else outlineColor.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(3.dp)
+                                    )
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AnimatedPulseDot(
+                                    color = if (readyToEnter) primaryOrange else secondaryAmber.copy(alpha = 0.65f),
+                                    size = 6.dp
+                                )
+                                Text(
+                                    text = "ENTRER",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 2.6.sp,
+                                    color = onBgColor.copy(alpha = 0.96f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
 
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)) {
-                            append("UAO")
-                        }
-                        withStyle(SpanStyle(fontWeight = FontWeight.Light, color = primaryColor)) {
-                            append("System")
-                        }
-                    },
-                    fontSize = 34.sp,
-                    letterSpacing = 5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .scale(logoScale)
-                        .alpha(logoAlpha)
-                        .testTag("splash_brand_uaosystem")
-                )
+                Spacer(Modifier.weight(if (showSplashTips && UAO_SPLASH_TIPS.isNotEmpty()) 0.48f else 1f))
 
-                Box(
-                    modifier = Modifier
-                        .width(148.dp)
-                        .height(1.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
+                // Minecraft-inspired stylish studio splash tip (shown after first use, between ENTRER & bottom credits)
+                if (showSplashTips && UAO_SPLASH_TIPS.isNotEmpty()) {
+                    val activeTip = UAO_SPLASH_TIPS[tipIndex.mod(UAO_SPLASH_TIPS.size)]
+                    val warmGold = androidx.compose.ui.graphics.Color(0xFFFFD54F)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
-                            .fillMaxWidth(ruleWidthFraction)
-                            .height(1.dp)
-                            .background(primaryColor.copy(alpha = 0.72f))
-                    )
+                            .fillMaxWidth()
+                            .alpha(founderAlpha)
+                            .offset(y = founderOffsetY.dp)
+                            .testTag("splash_minecraft_tip_card")
+                    ) {
+                        AnimatedContent(
+                            targetState = activeTip,
+                            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+                            label = "splash_tip_anim"
+                        ) { tip ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "✦ ${tip.quote}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontStyle = FontStyle.Italic),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = warmGold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .padding(horizontal = 12.dp)
+                                        .graphicsLayer {
+                                            rotationZ = if (reducedMotion) -1.2f else -2.2f
+                                            scaleX = tipBounceScale
+                                            scaleY = tipBounceScale
+                                        }
+                                        .testTag("splash_minecraft_quote")
+                                )
+                                Text(
+                                    text = tip.subHint,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    onOpenWikiTip?.invoke(activeTip.wikiQuery)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = secondaryAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(0.85.dp, secondaryAmber.copy(alpha = 0.48f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("splash_tip_open_wiki")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = null,
+                                        tint = warmGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "En savoir plus · Wiki",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = onBgColor.copy(alpha = 0.94f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = secondaryAmber,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    tipIndex = (tipIndex + 1) % UAO_SPLASH_TIPS.size
+                                },
+                                modifier = Modifier.testTag("splash_tip_next")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Astuce suivante",
+                                    tint = secondaryAmber.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(0.52f))
                 }
 
-                Text(
-                    text = "MFTH Studio",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 4.sp,
-                    color = secondaryColor,
-                    textAlign = TextAlign.Center,
+                // Quiet editorial footer: animated green MFTH Studio & Mahmoud Zuine credits + progress
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
-                        .alpha(subtitleAlpha)
-                        .testTag("splash_brand_mfth")
-                )
-            }
-
-            // Quiet footer: brand credits & hairline delay indicator
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 32.dp)
-                    .alpha(subtitleAlpha)
-                    .testTag("splash_credits_block")
-            ) {
-                Text(
-                    text = "MUSIC FROM THE HEART",
-                    style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 2.6.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Developed by MFTH Studio",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.9f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("splash_credit_developer")
-                )
-                Text(
-                    text = "Founder: Mahmoud Zuine",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("splash_credit_founder")
-                )
-                Text(
-                    text = "Made in Morocco",
-                    style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 1.4.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = secondaryColor.copy(alpha = 0.92f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("splash_credit_origin")
-                )
-                Text(
-                    text = "© 2010–2026 MFTH Studio. All rights reserved.",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("splash_credit_copyright")
-                )
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier
-                        .width(124.dp)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 8.dp, vertical = 18.dp)
+                        .alpha(founderAlpha)
+                        .offset(y = founderOffsetY.dp)
+                        .testTag("splash_credits_block")
                 ) {
+                    Text(
+                        text = "Developed by MFTH Studio",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        color = mfthGreenBright.copy(alpha = 0.96f * mfthGlowPulse),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("splash_credit_developer")
+                    )
+                    Text(
+                        text = "Founder: Mahmoud Zuine · Made in Morocco",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.6.sp,
+                        color = onBgColor.copy(alpha = 0.88f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("splash_credit_founder")
+                    )
+                    Spacer(Modifier.height(0.dp).testTag("splash_credit_origin"))
+                    Text(
+                        text = "© 2010–2026 MFTH Studio. All rights reserved.",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        letterSpacing = 0.4.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("splash_credit_copyright")
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                            .width(96.dp)
                             .height(2.dp)
                             .clip(CircleShape)
-                            .background(primaryColor)
-                    )
+                            .background(outlineColor.copy(alpha = 0.24f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(primaryOrange, mfthGreenBright)
+                                    )
+                                )
+                        )
+                    }
                 }
             }
         }
@@ -628,6 +1038,41 @@ fun FirstLaunchOnboardingDialog(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Interactive quick-tour highlights inside onboarding guide
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_interactive_highlights")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "APERÇU RAPIDE DU STUDIO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            text = "• Analyze + Visualizer Studio : FFT-1024 temps réel & 18 plateformes mondiales en haut.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "• Bibliothèque directe : barre d'outils rétractable, multi-sélection & interconnexions.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "• Bouton LIVE carré & Workflow en bas : réactions IA & chaînes en 1 tap.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
@@ -29,7 +30,9 @@ import com.example.core.library.TrackEditBadge
 import com.example.core.library.TrackEditionInfo
 import com.example.core.metadata.TrackArtworkImage
 import com.example.core.models.AudioTrackItem
+import com.example.core.models.ModuleType
 import com.example.data.db.PlaylistEntity
+import com.example.ui.components.TrackHealthStrip
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.NominalGreen
@@ -210,7 +213,9 @@ fun TrackDetailsStudioCard(
     onDelete: () -> Unit,
     editionInfo: TrackEditionInfo? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    onOpenModule: ((ModuleType) -> Unit)? = null
 ) {
     var queueMenuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -420,10 +425,17 @@ fun TrackDetailsStudioCard(
                 }
             }
 
-            // Studio Quick Actions Row
+            // Minimalist Track Health & 6-Platform Compatibility Strip
+            TrackHealthStrip(
+                track = track,
+                onAnalyze = onAnalyze,
+                onMaster = onMaster
+            )
+
+            // Studio Quick Actions Row (compact visual density, >=48dp touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onToggleMulti, modifier = Modifier.size(48.dp)) {
@@ -431,22 +443,43 @@ fun TrackDetailsStudioCard(
                         imageVector = if (isMultiSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
                         contentDescription = "Sélectionner",
                         tint = if (isMultiSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 OutlinedButton(
                     onClick = onAnalyze,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Analyser", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onMaster,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Master", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                if (onExport != null) {
+                    FilledTonalButton(
+                        onClick = onExport,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("track_export_btn_${track.id}"),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FileDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text("Exporter", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
                 }
                 IconButton(onClick = onQuickActions, modifier = Modifier.size(48.dp)) {
                     Icon(
@@ -464,7 +497,7 @@ fun TrackDetailsStudioCard(
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                if (onPlayNext != null || onAddToQueue != null) {
+                if (onPlayNext != null || onAddToQueue != null || onOpenModule != null) {
                     Box {
                         IconButton(
                             onClick = { queueMenuExpanded = true },
@@ -493,6 +526,41 @@ fun TrackDetailsStudioCard(
                                     text = { Text(stringResource(R.string.player_queue_add)) },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
                                     onClick = { queueMenuExpanded = false; onAddToQueue() }
+                                )
+                            }
+                            if (onOpenModule != null) {
+                                if (onPlayNext != null || onAddToQueue != null) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Écouter en LIVE (Monitoring & FX)") },
+                                    leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.LIVE_CONSOLE) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Nettoyer & Restaurer (Module 02)") },
+                                    leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.CLEANING) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Éditeur Audio (Module 13)") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.AUDIO_EDITOR) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Comparer A/B (Module 05)") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.COMPARE) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Visualiseur Studio (Module 24)") },
+                                    leadingIcon = { Icon(Icons.Default.Insights, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.VISUALIZER_STUDIO) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Métadonnées & Tags (Module 06)") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
+                                    onClick = { queueMenuExpanded = false; onOpenModule(ModuleType.METADATA) }
                                 )
                             }
                         }
@@ -528,7 +596,8 @@ fun TrackCoverGridTile(
     modifier: Modifier = Modifier,
     editionInfo: TrackEditionInfo? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onOpenModule: ((ModuleType) -> Unit)? = null
 ) {
     var tileMenuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -709,7 +778,7 @@ fun TrackCoverGridTile(
                         IconButton(onClick = onMaster, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Tune, contentDescription = "Master", modifier = Modifier.size(18.dp))
                         }
-                        if (onPlayNext != null || onAddToQueue != null) {
+                        if (onPlayNext != null || onAddToQueue != null || onOpenModule != null) {
                             Box {
                                 IconButton(
                                     onClick = { tileMenuExpanded = true },
@@ -737,6 +806,36 @@ fun TrackCoverGridTile(
                                             text = { Text(stringResource(R.string.player_queue_add)) },
                                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
                                             onClick = { tileMenuExpanded = false; onAddToQueue() }
+                                        )
+                                    }
+                                    if (onOpenModule != null) {
+                                        if (onPlayNext != null || onAddToQueue != null) {
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Écouter en LIVE") },
+                                            leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                            onClick = { tileMenuExpanded = false; onOpenModule(ModuleType.LIVE_CONSOLE) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Nettoyer & Restaurer") },
+                                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onOpenModule(ModuleType.CLEANING) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Éditeur Audio") },
+                                            leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onOpenModule(ModuleType.AUDIO_EDITOR) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Comparer A/B") },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onOpenModule(ModuleType.COMPARE) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Visualiseur Studio") },
+                                            leadingIcon = { Icon(Icons.Default.Insights, contentDescription = null) },
+                                            onClick = { tileMenuExpanded = false; onOpenModule(ModuleType.VISUALIZER_STUDIO) }
                                         )
                                     }
                                 }
@@ -768,7 +867,9 @@ fun TrackCompactListRow(
     onDelete: () -> Unit,
     editionInfo: TrackEditionInfo? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    onOpenModule: ((ModuleType) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isOutput = editionInfo?.isOutput ?: track.isProcessed
@@ -897,6 +998,40 @@ fun TrackCompactListRow(
                         leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
                         onClick = { menuExpanded = false; onMaster() }
                     )
+                    if (onOpenModule != null) {
+                        DropdownMenuItem(
+                            text = { Text("Écouter en LIVE (Monitoring & FX)") },
+                            leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { menuExpanded = false; onOpenModule(ModuleType.LIVE_CONSOLE) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Nettoyer & Restaurer (Module 02)") },
+                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenModule(ModuleType.CLEANING) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Éditeur Audio (Module 13)") },
+                            leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenModule(ModuleType.AUDIO_EDITOR) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Comparer A/B (Module 05)") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenModule(ModuleType.COMPARE) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Visualiseur Studio (Module 24)") },
+                            leadingIcon = { Icon(Icons.Default.Insights, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpenModule(ModuleType.VISUALIZER_STUDIO) }
+                        )
+                    }
+                    if (onExport != null) {
+                        DropdownMenuItem(
+                            text = { Text("Exporter vers un dossier…") },
+                            leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { menuExpanded = false; onExport() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Quick Actions") },
                         leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) },

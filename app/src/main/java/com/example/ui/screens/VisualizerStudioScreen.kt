@@ -60,63 +60,10 @@ fun VisualizerStudioScreen(
     onClearAi: () -> Unit = {},
     onOpenNextModule: (ModuleType) -> Unit = {}
 ) {
-    val context = LocalContext.current
     val telemetrySeq by LiveAudioPlayer.telemetrySequence.collectAsState()
     val telemetry = LiveAudioPlayer.dspChain.latestTelemetry
     var lightMode by remember { mutableStateOf(true) }
-    var filePeaks by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
-    var waveformExtractError by remember(track?.id) { mutableStateOf<String?>(null) }
     var autoSuggestion by remember(track?.id) { mutableStateOf<ContextualAutoSuggestion?>(null) }
-
-    val fftAnalyzer = remember { LiveFftAnalyzer(fftSize = 1024, bandCount = 24) }
-    val fftWindow = remember { FloatArray(1024) }
-    val scopePath = remember { Path() }
-
-    // Decoupled FFT update triggered only on new telemetry sequence ticks
-    remember(telemetrySeq) {
-        val count = LiveAudioPlayer.dspChain.copyRecentFftWindowInto(fftWindow)
-        if (count > 0) {
-            fftAnalyzer.analyze(
-                window = fftWindow,
-                sampleRate = telemetry.sampleRate,
-                smoothing = 0.62f,
-                peakDecay = 0.018f
-            )
-        }
-        telemetrySeq
-    }
-
-    LaunchedEffect(track?.filePath, lightMode) {
-        val t = track
-        if (t == null) {
-            filePeaks = emptyList()
-            waveformExtractError = null
-            return@LaunchedEffect
-        }
-        val (peaks, errMsg) = withContext(Dispatchers.IO) {
-            val f = File(t.filePath)
-            if (f.exists() && f.extension.equals("wav", ignoreCase = true)) {
-                runCatching {
-                    AudioEditorEngine.extractWaveformPeaks(f, if (lightMode) 64 else 120)
-                }.fold(
-                    onSuccess = { it to null },
-                    onFailure = { err ->
-                        UaoErrorLogStore.log(context, "VISUALIZER", "Waveform extract failed (${t.displayName}): ${err.message}", err)
-                        emptyList<Float>() to (err.message ?: "Lecture WAV impossible")
-                    }
-                )
-            } else {
-                emptyList<Float>() to null
-            }
-        }
-        filePeaks = peaks
-        waveformExtractError = errMsg
-    }
-
-    val primary = MaterialTheme.colorScheme.primary
-    val accent = MaterialTheme.colorScheme.secondary
-    val wellBg = MaterialTheme.colorScheme.surfaceVariant
-    val errorColor = MaterialTheme.colorScheme.error
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopHeader(
@@ -164,6 +111,7 @@ fun VisualizerStudioScreen(
                         ) {
                             OutlinedButton(
                                 onClick = { onOpenNextModule(ModuleType.LIVE_CONSOLE) },
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -173,6 +121,7 @@ fun VisualizerStudioScreen(
                             }
                             OutlinedButton(
                                 onClick = { onOpenNextModule(ModuleType.ANALYZE) },
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -185,174 +134,13 @@ fun VisualizerStudioScreen(
                 }
 
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Rendu léger / économe (économie batterie & RAM)",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = lightMode,
-                            onCheckedChange = { lightMode = it },
-                            modifier = Modifier
-                                .semantics {
-                                    stateDescription = if (lightMode) "Mode économe activé" else "Mode complet activé"
-                                }
-                                .testTag("visualizer_light_mode_switch")
-                        )
-                    }
-                }
-
-                // Live Meters
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Peak L: ${"%.2f".format(telemetry.peakL)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.peakL > 0.95f) errorColor else NominalGreen)
-                            Text("Peak R: ${"%.2f".format(telemetry.peakR)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.peakR > 0.95f) errorColor else NominalGreen)
-                            Text("RMS: ${"%.2f".format((telemetry.rmsL + telemetry.rmsR) * 0.5f)}", style = MaterialTheme.typography.labelSmall)
-                            Text("Corr: ${"%.2f".format(telemetry.correlation)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.correlation < 0f) PeakAmber else primary)
-                        }
-                    }
-                }
-
-                if (isWide) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                FftSpectrumCard(
-                                    bands = fftAnalyzer.bandsNormalized,
-                                    peaks = fftAnalyzer.peakHoldNormalized,
-                                    telemetrySeq = telemetrySeq,
-                                    primary = primary,
-                                    accent = accent,
-                                    wellBg = wellBg
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                OscilloscopeCard(
-                                    samples = telemetry.waveformSamples,
-                                    sampleCount = telemetry.sampleCount,
-                                    telemetrySeq = telemetrySeq,
-                                    scopePath = scopePath,
-                                    primary = primary,
-                                    wellBg = wellBg
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    item {
-                        FftSpectrumCard(
-                            bands = fftAnalyzer.bandsNormalized,
-                            peaks = fftAnalyzer.peakHoldNormalized,
-                            telemetrySeq = telemetrySeq,
-                            primary = primary,
-                            accent = accent,
-                            wellBg = wellBg
-                        )
-                    }
-                    item {
-                        OscilloscopeCard(
-                            samples = telemetry.waveformSamples,
-                            sampleCount = telemetry.sampleCount,
-                            telemetrySeq = telemetrySeq,
-                            scopePath = scopePath,
-                            primary = primary,
-                            wellBg = wellBg
-                        )
-                    }
-                }
-
-                // Vectorscope (Lissajous L/R)
-                if (!lightMode) {
-                    item {
-                        VisualizerCard("VECTORSCOPE (STEREO L/R)") {
-                            val lArr = telemetry.waveformSamples
-                            val rArr = telemetry.rightSamples
-                            val count = telemetry.sampleCount.coerceAtMost(minOf(lArr.size, rArr.size))
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(140.dp)
-                                    .background(wellBg, RoundedCornerShape(8.dp))
-                                    .semantics { contentDescription = "Vectorscope stéréo gauche droite en temps réel" }
-                            ) {
-                                val cx = size.width / 2f
-                                val cy = size.height / 2f
-                                val rad = minOf(cx, cy) * 0.82f
-                                drawLine(accent.copy(alpha = 0.25f), Offset(cx - rad, cy), Offset(cx + rad, cy), 1f)
-                                drawLine(accent.copy(alpha = 0.25f), Offset(cx, cy - rad), Offset(cx, cy + rad), 1f)
-                                if (telemetrySeq >= 0L) {
-                                    for (i in 0 until count) {
-                                        val x = cx + (lArr[i] - rArr[i]) * 0.5f * rad
-                                        val y = cy - (lArr[i] + rArr[i]) * 0.5f * rad
-                                        drawCircle(color = primary.copy(alpha = 0.8f), radius = 2.5f, center = Offset(x, y))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Track Waveform Envelope
-                item {
-                    VisualizerCard("WAVEFORM ENVELOPE (SELECTED TRACK)") {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(90.dp)
-                                .background(wellBg, RoundedCornerShape(8.dp))
-                                .semantics {
-                                    contentDescription = if (filePeaks.isNotEmpty()) {
-                                        "Enveloppe de forme d'onde de la piste ${track?.displayName ?: ""}"
-                                    } else {
-                                        "Enveloppe de forme d'onde vide"
-                                    }
-                                }
-                        ) {
-                            val midY = size.height / 2f
-                            if (filePeaks.isNotEmpty()) {
-                                val step = size.width / filePeaks.size.toFloat()
-                                val barStroke = maxOf(1.5f, step * 0.6f)
-                                for (idx in filePeaks.indices) {
-                                    val h = filePeaks[idx].coerceIn(0.02f, 1f) * (midY * 0.9f)
-                                    val x = idx * step + step * 0.5f
-                                    drawLine(color = accent, start = Offset(x, midY - h), end = Offset(x, midY + h), strokeWidth = barStroke)
-                                }
-                            }
-                        }
-                        if (filePeaks.isEmpty()) {
-                            val emptyHint = when {
-                                track == null -> "Sélectionnez une piste pour afficher son enveloppe WAV."
-                                waveformExtractError != null -> "Lecture enveloppe WAV impossible : $waveformExtractError"
-                                !track.filePath.endsWith(".wav", ignoreCase = true) ->
-                                    "Enveloppe statique réservée aux fichiers WAV — lancez la lecture LIVE pour le spectre FFT & oscilloscope temps réel."
-                                else -> "Aucune donnée d'enveloppe détectée pour ce fichier."
-                            }
-                            Text(
-                                text = emptyHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("visualizer_waveform_hint")
-                            )
-                        }
-                    }
+                    EmbeddedVisualizerStudioPanel(
+                        track = track,
+                        lightMode = lightMode,
+                        onToggleLightMode = { lightMode = it },
+                        isWide = isWide,
+                        onOpenLiveConsole = { onOpenNextModule(ModuleType.LIVE_CONSOLE) }
+                    )
                 }
 
                 item {
@@ -380,6 +168,292 @@ fun VisualizerStudioScreen(
                         onOpenModule = onOpenNextModule
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable Visualizer Studio cockpit panel shared between [VisualizerStudioScreen]
+ * and [AnalyzeScreen] so live FFT-1024, Oscilloscope, Vectorscope, Peak/RMS/Correlation
+ * and WAV envelope are displayed together cleanly.
+ */
+@Composable
+fun EmbeddedVisualizerStudioPanel(
+    track: AudioTrackItem?,
+    lightMode: Boolean,
+    onToggleLightMode: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    isWide: Boolean = false,
+    showHeaderActions: Boolean = false,
+    onOpenLiveConsole: (() -> Unit)? = null,
+    onOpenFullVisualizer: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val telemetrySeq by LiveAudioPlayer.telemetrySequence.collectAsState()
+    val telemetry = LiveAudioPlayer.dspChain.latestTelemetry
+    var filePeaks by remember(track?.id) { mutableStateOf<List<Float>>(emptyList()) }
+    var waveformExtractError by remember(track?.id) { mutableStateOf<String?>(null) }
+
+    val fftAnalyzer = remember { LiveFftAnalyzer(fftSize = 1024, bandCount = 24) }
+    val fftWindow = remember { FloatArray(1024) }
+    val scopePath = remember { Path() }
+
+    remember(telemetrySeq) {
+        val count = LiveAudioPlayer.dspChain.copyRecentFftWindowInto(fftWindow)
+        if (count > 0) {
+            fftAnalyzer.analyze(
+                window = fftWindow,
+                sampleRate = telemetry.sampleRate,
+                smoothing = 0.62f,
+                peakDecay = 0.018f
+            )
+        }
+        telemetrySeq
+    }
+
+    LaunchedEffect(track?.filePath, lightMode) {
+        val t = track
+        if (t == null) {
+            filePeaks = emptyList()
+            waveformExtractError = null
+            return@LaunchedEffect
+        }
+        val (peaks, errMsg) = withContext(Dispatchers.IO) {
+            val f = File(t.filePath)
+            if (f.exists() && f.extension.equals("wav", ignoreCase = true)) {
+                runCatching {
+                    AudioEditorEngine.extractWaveformPeaks(f, if (lightMode) 64 else 120)
+                }.fold(
+                    onSuccess = { it to null },
+                    onFailure = { err ->
+                        UaoErrorLogStore.log(context, "VISUALIZER", "Waveform extract failed (${t.displayName}): ${err.message}", err)
+                        emptyList<Float>() to (err.message ?: "Lecture WAV impossible")
+                    }
+                )
+            } else {
+                emptyList<Float>() to null
+            }
+        }
+        filePeaks = peaks
+        waveformExtractError = errMsg
+    }
+
+    val primary = MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.secondary
+    val wellBg = MaterialTheme.colorScheme.surfaceVariant
+    val errorColor = MaterialTheme.colorScheme.error
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("embedded_visualizer_studio_panel"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Header strip with live status + light/full toggle + optional quick open Live/Full
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "VISUALIZER STUDIO TEMPS RÉEL (24)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Text(
+                            if (telemetrySeq > 0L && telemetry.sampleCount > 0) {
+                                "Télémétrie LIVE active · ${telemetry.sampleRate} Hz"
+                            } else {
+                                "En attente du flux LIVE · FFT-1024 prêt"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (telemetrySeq > 0L && telemetry.sampleCount > 0) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (lightMode) "Éco" else "Complet",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Switch(
+                            checked = lightMode,
+                            onCheckedChange = onToggleLightMode,
+                            modifier = Modifier
+                                .semantics {
+                                    stateDescription = if (lightMode) "Mode économe activé" else "Mode complet activé"
+                                }
+                                .testTag("visualizer_light_mode_switch")
+                        )
+                    }
+                }
+                if (showHeaderActions && (onOpenLiveConsole != null || onOpenFullVisualizer != null)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onOpenLiveConsole != null) {
+                            OutlinedButton(
+                                onClick = onOpenLiveConsole,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("analyze_vis_open_live")
+                            ) {
+                                Text("Console LIVE (23)", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (onOpenFullVisualizer != null) {
+                            FilledTonalButton(
+                                onClick = onOpenFullVisualizer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("analyze_vis_open_studio")
+                            ) {
+                                Text("Plein écran (24)", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Meters
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Peak L: ${"%.2f".format(telemetry.peakL)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.peakL > 0.95f) errorColor else NominalGreen)
+                Text("Peak R: ${"%.2f".format(telemetry.peakR)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.peakR > 0.95f) errorColor else NominalGreen)
+                Text("RMS: ${"%.2f".format((telemetry.rmsL + telemetry.rmsR) * 0.5f)}", style = MaterialTheme.typography.labelSmall)
+                Text("Corr: ${"%.2f".format(telemetry.correlation)}", style = MaterialTheme.typography.labelSmall, color = if (telemetry.correlation < 0f) PeakAmber else primary)
+            }
+        }
+
+        if (isWide) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    FftSpectrumCard(
+                        bands = fftAnalyzer.bandsNormalized,
+                        peaks = fftAnalyzer.peakHoldNormalized,
+                        telemetrySeq = telemetrySeq,
+                        primary = primary,
+                        accent = accent,
+                        wellBg = wellBg
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    OscilloscopeCard(
+                        samples = telemetry.waveformSamples,
+                        sampleCount = telemetry.sampleCount,
+                        telemetrySeq = telemetrySeq,
+                        scopePath = scopePath,
+                        primary = primary,
+                        wellBg = wellBg
+                    )
+                }
+            }
+        } else {
+            FftSpectrumCard(
+                bands = fftAnalyzer.bandsNormalized,
+                peaks = fftAnalyzer.peakHoldNormalized,
+                telemetrySeq = telemetrySeq,
+                primary = primary,
+                accent = accent,
+                wellBg = wellBg
+            )
+            OscilloscopeCard(
+                samples = telemetry.waveformSamples,
+                sampleCount = telemetry.sampleCount,
+                telemetrySeq = telemetrySeq,
+                scopePath = scopePath,
+                primary = primary,
+                wellBg = wellBg
+            )
+        }
+
+        if (!lightMode) {
+            VisualizerCard("VECTORSCOPE (STEREO L/R)") {
+                val lArr = telemetry.waveformSamples
+                val rArr = telemetry.rightSamples
+                val count = telemetry.sampleCount.coerceAtMost(minOf(lArr.size, rArr.size))
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .background(wellBg, RoundedCornerShape(8.dp))
+                        .semantics { contentDescription = "Vectorscope stéréo gauche droite en temps réel" }
+                ) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val rad = minOf(cx, cy) * 0.82f
+                    drawLine(accent.copy(alpha = 0.25f), Offset(cx - rad, cy), Offset(cx + rad, cy), 1f)
+                    drawLine(accent.copy(alpha = 0.25f), Offset(cx, cy - rad), Offset(cx, cy + rad), 1f)
+                    if (telemetrySeq >= 0L) {
+                        for (i in 0 until count) {
+                            val x = cx + (lArr[i] - rArr[i]) * 0.5f * rad
+                            val y = cy - (lArr[i] + rArr[i]) * 0.5f * rad
+                            drawCircle(color = primary.copy(alpha = 0.8f), radius = 2.5f, center = Offset(x, y))
+                        }
+                    }
+                }
+            }
+        }
+
+        VisualizerCard("WAVEFORM ENVELOPE (SELECTED TRACK)") {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(90.dp)
+                    .background(wellBg, RoundedCornerShape(8.dp))
+                    .semantics {
+                        contentDescription = if (filePeaks.isNotEmpty()) {
+                            "Enveloppe de forme d'onde de la piste ${track?.displayName ?: ""}"
+                        } else {
+                            "Enveloppe de forme d'onde vide"
+                        }
+                    }
+            ) {
+                val midY = size.height / 2f
+                if (filePeaks.isNotEmpty()) {
+                    val step = size.width / filePeaks.size.toFloat()
+                    val barStroke = maxOf(1.5f, step * 0.6f)
+                    for (idx in filePeaks.indices) {
+                        val h = filePeaks[idx].coerceIn(0.02f, 1f) * (midY * 0.9f)
+                        val x = idx * step + step * 0.5f
+                        drawLine(color = accent, start = Offset(x, midY - h), end = Offset(x, midY + h), strokeWidth = barStroke)
+                    }
+                }
+            }
+            if (filePeaks.isEmpty()) {
+                val emptyHint = when {
+                    track == null -> "Sélectionnez une piste pour afficher son enveloppe WAV."
+                    waveformExtractError != null -> "Lecture enveloppe WAV impossible : $waveformExtractError"
+                    !track.filePath.endsWith(".wav", ignoreCase = true) ->
+                        "Enveloppe statique réservée aux fichiers WAV — lancez la lecture LIVE pour le spectre FFT & oscilloscope temps réel."
+                    else -> "Aucune donnée d'enveloppe détectée pour ce fichier."
+                }
+                Text(
+                    text = emptyHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("visualizer_waveform_hint")
+                )
             }
         }
     }

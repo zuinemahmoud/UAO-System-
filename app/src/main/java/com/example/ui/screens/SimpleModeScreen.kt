@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.dp
 import com.example.core.autopilot.*
 import com.example.core.models.*
 import com.example.data.prefs.SimpleAiQuickOption
+import com.example.ui.components.SpectrumCanvas
+import com.example.ui.components.StudioActionAnimatedKind
+import com.example.ui.components.StudioModuleAction
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatDuration
@@ -92,20 +95,23 @@ fun SimpleModeScreen(
         StudioTopHeader(
             title = "Mode Simple · Assistant IA",
             subtitle = "ANALYSE → VOS CHOIX → PROPOSITION IA → FINITION NON DESTRUCTIVE",
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "simple_ai_center",
+                    label = "Centre IA & APIs",
+                    icon = Icons.Default.Hub,
                     onClick = onOpenAiCenter,
-                    modifier = Modifier.size(48.dp).testTag("simple_mode_ai_center_button")
-                ) {
-                    Icon(Icons.Default.Hub, contentDescription = "Centre IA & APIs")
-                }
-                IconButton(
+                    animatedKind = StudioActionAnimatedKind.SPARKLE,
+                    testTag = "simple_mode_ai_center_button"
+                ),
+                StudioModuleAction(
+                    id = "simple_llm_center",
+                    label = "Centre Modèles LLM",
+                    icon = Icons.Default.Memory,
                     onClick = onOpenLlmCenter,
-                    modifier = Modifier.size(48.dp).testTag("simple_mode_llm_center_button")
-                ) {
-                    Icon(Icons.Default.Memory, contentDescription = "Centre Modèles LLM")
-                }
-            }
+                    testTag = "simple_mode_llm_center_button"
+                )
+            )
         )
 
         LazyColumn(
@@ -524,6 +530,13 @@ fun SimpleModeScreen(
                                     color = PeakAmber
                                 )
                             }
+                            if (activeAnalysis.spectrumBandsDb.isNotEmpty()) {
+                                SpectrumCanvas(
+                                    bandsDbA = activeAnalysis.spectrumBandsDb,
+                                    labelA = "Spectre FFT-1024",
+                                    modifier = Modifier.testTag("simple_mode_spectrum_canvas")
+                                )
+                            }
                         }
                     }
                 }
@@ -617,6 +630,14 @@ fun SimpleModeScreen(
                                 icon = Icons.Default.FileDownload,
                                 modifier = Modifier.weight(1f).testTag("simple_toggle_export")
                             ) { selections = selections.copy(wantExport = !selections.wantExport); proposal = null }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SimpleActionToggleButton(
+                                label = "Anti-Prominence Spectrale",
+                                checked = selections.wantSpectralProminence,
+                                icon = Icons.Default.Equalizer,
+                                modifier = Modifier.weight(1f).testTag("simple_toggle_spectral_prominence")
+                            ) { selections = selections.copy(wantSpectralProminence = !selections.wantSpectralProminence); proposal = null }
                         }
 
                         if (selections.wantExport) {

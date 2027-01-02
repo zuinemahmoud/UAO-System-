@@ -100,7 +100,10 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
     onTriggerVoice: () -> Unit = {},
     latestOutputTrack: AudioTrackItem? = null,
     onOpenLatestOutput: () -> Unit = {},
-    pendingActionCount: Int = 0
+    pendingActionCount: Int = 0,
+    liveFloatingButtonEnabled: Boolean = false,
+    onToggleLiveFloatingButton: () -> Unit = {},
+    onCreateWorkflowFromLive: () -> Unit = {}
 ) {
     val variedColors = LocalVariedIconColors.current
     val context = LocalContext.current
@@ -664,6 +667,31 @@ fun BoxWithConstraintsScope.FloatingSmartMenu(
                                         onClick = { expanded = false; onOpenAutopilot() },
                                         modifier = Modifier.weight(1f).testTag("floating_menu_autopilot")
                                     )
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SmartMenuTile(
+                                        icon = Icons.Default.SettingsInputComponent,
+                                        label = if (liveFloatingButtonEnabled) "Live carré ON" else "Live carré OFF",
+                                        subtitle = if (liveFloatingButtonEnabled) "Affiché · IA active" else "Activer le carré",
+                                        highlighted = liveFloatingButtonEnabled,
+                                        onClick = { onToggleLiveFloatingButton(); expanded = false },
+                                        modifier = Modifier.weight(1f).testTag("floating_menu_toggle_live_square")
+                                    )
+                                    SmartMenuTile(
+                                        icon = Icons.Default.AccountTree,
+                                        label = "Workflow Live",
+                                        subtitle = "Capturer réglages",
+                                        onClick = { expanded = false; onCreateWorkflowFromLive() },
+                                        modifier = Modifier.weight(1f).testTag("floating_menu_create_live_workflow")
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { expanded = false; onOpenModule(ModuleType.LIVE_CONSOLE) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("floating_menu_open_live_console")
+                                ) {
+                                    Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Ouvrir la Console LIVE & Réactions IA")
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SmartMenuTile(

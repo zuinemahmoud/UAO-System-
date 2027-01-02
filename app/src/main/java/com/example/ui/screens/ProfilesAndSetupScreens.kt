@@ -180,7 +180,7 @@ fun ArtistProfilesDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Fermer") } }
     )
 
     editingProfile?.let { current ->
@@ -198,9 +198,9 @@ fun ArtistProfilesDialog(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Delete Profile?") },
-            text = { Text("Remove \"${target.profileName}\"? Your audio files and existing tags will not be affected.") },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
+            title = { Text("Supprimer le profil ?") },
+            text = { Text("Supprimer « ${target.profileName} » ? Vos fichiers audio et tags existants ne seront pas modifiés.") },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Annuler") } },
             confirmButton = {
                 Button(
                     onClick = {
@@ -210,7 +210,7 @@ fun ArtistProfilesDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_delete_profile_button")
                 ) {
-                    Text("Delete")
+                    Text("Supprimer")
                 }
             }
         )
@@ -290,7 +290,7 @@ private fun ProfileEditorDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Annuler") } },
         confirmButton = {
             Button(
                 onClick = {
@@ -318,7 +318,7 @@ private fun ProfileEditorDialog(
                 },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("save_artist_profile_button")
             ) {
-                Text("Save")
+                Text("Enregistrer")
             }
         }
     )
@@ -452,7 +452,7 @@ fun QuickTagDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
         confirmButton = {
             Button(
                 onClick = {
@@ -463,7 +463,7 @@ fun QuickTagDialog(
                 enabled = activeProfile != null && writableCount > 0 && !loadingPreview,
                 modifier = Modifier.testTag("apply_quick_tag_button")
             ) {
-                Text("Apply ($writableCount)")
+                Text("Appliquer ($writableCount)")
             }
         }
     )
@@ -550,7 +550,7 @@ fun SetupAssistantDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
         confirmButton = {
             Button(
                 onClick = {
@@ -559,7 +559,7 @@ fun SetupAssistantDialog(
                 },
                 modifier = Modifier.testTag("save_setup_button")
             ) {
-                Text("Save Setup")
+                Text("Enregistrer")
             }
         }
     )

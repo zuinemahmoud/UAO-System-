@@ -17,6 +17,18 @@ enum class PerformanceMode(val label: String) {
     ULTRA_16GB_PLUS("Ultra (16+ Go)")
 }
 
+enum class DspPerformanceProfile(val id: String, val label: String) {
+    FAST("FAST", "Fast"),
+    BALANCED("BALANCED", "Balanced"),
+    QUALITY("QUALITY", "Quality"),
+    CUSTOM("CUSTOM", "Custom");
+
+    companion object {
+        fun fromId(raw: String?): DspPerformanceProfile =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: BALANCED
+    }
+}
+
 enum class RamTier(val label: String) {
     TIER_2GB("2–3 Go RAM"),
     TIER_4GB("4–6 Go RAM"),
@@ -101,11 +113,11 @@ object HardwareAdaptationEngine {
         val mode = modeForRam(totalRamMb)
 
         val maxModelSize = when (mode) {
-            PerformanceMode.ECO_2GB -> 1500L * 1024L * 1024L
-            PerformanceMode.BALANCED_4GB -> 4000L * 1024L * 1024L
-            PerformanceMode.PERFORMANCE_8GB -> 10000L * 1024L * 1024L
+            PerformanceMode.ECO_2GB -> 1024L * 1024L * 1024L
+            PerformanceMode.BALANCED_4GB -> 2048L * 1024L * 1024L
+            PerformanceMode.PERFORMANCE_8GB -> 6000L * 1024L * 1024L
             PerformanceMode.ULTRA_16GB_PLUS -> 32000L * 1024L * 1024L
-            PerformanceMode.AUTO -> (totalRamMb * 70L / 100L) * 1024L * 1024L
+            PerformanceMode.AUTO -> (totalRamMb * 50L / 100L) * 1024L * 1024L
         }
 
         val threads = when (mode) {
@@ -173,6 +185,74 @@ object HardwareAdaptationEngine {
             )
             PerformanceMode.AUTO -> resolveDspConfig(profile, profile.recommendedMode)
         }
+    }
+
+    fun resolveChunkFrames(
+        profile: DynamicHardwareProfile,
+        performanceMode: PerformanceMode = PerformanceMode.AUTO,
+        dspProfile: DspPerformanceProfile = DspPerformanceProfile.BALANCED,
+        manualChunkFrames: Int = 0,
+        lowRamMode: Boolean = false
+    ): Int {
+        val base = resolveDspConfig(profile, performanceMode).chunkFrames
+        val resolved = when (dspProfile) {
+            DspPerformanceProfile.FAST -> 512
+            DspPerformanceProfile.BALANCED -> {
+                if (lowRamMode || profile.lowMemory) base.coerceAtMost(1024) else base
+            }
+            DspPerformanceProfile.QUALITY -> {
+                when {
+                    profile.lowMemory -> 2048
+                    profile.totalRamMb <= 3072L -> 2048
+                    else -> 4096
+                }
+            }
+            DspPerformanceProfile.CUSTOM -> {
+                val chosen = if (manualChunkFrames > 0) manualChunkFrames.coerceIn(256, 4096) else base
+                if (profile.lowMemory) chosen.coerceAtMost(2048) else chosen
+            }
+        }
+        return resolved.coerceIn(256, 4096)
+    }
+
+    fun resolveEffectiveConfig(
+        profile: DynamicHardwareProfile,
+        performanceMode: PerformanceMode = PerformanceMode.AUTO,
+        dspProfile: DspPerformanceProfile = DspPerformanceProfile.BALANCED,
+        manualChunkFrames: Int = 0,
+        manualParallelWorkers: Int = 0,
+        manualMaxRamMb: Int = 0,
+        unloadIdleModels: Boolean? = null,
+        lowRamMode: Boolean = false
+    ): AdaptiveDspConfig {
+        val base = resolveDspConfig(profile, performanceMode)
+        val chunk = resolveChunkFrames(profile, performanceMode, dspProfile, manualChunkFrames, lowRamMode)
+        val workers = when (dspProfile) {
+            DspPerformanceProfile.FAST -> 1
+            DspPerformanceProfile.BALANCED -> if (lowRamMode || profile.lowMemory) 1 else base.parallelWorkers
+            DspPerformanceProfile.QUALITY -> when {
+                profile.lowMemory -> 1
+                profile.totalRamMb <= 3072L -> 2
+                else -> base.parallelWorkers.coerceAtLeast(2).coerceAtMost(profile.cpuCores)
+            }
+            DspPerformanceProfile.CUSTOM -> {
+                if (manualParallelWorkers > 0) manualParallelWorkers.coerceIn(1, profile.cpuCores.coerceAtLeast(1))
+                else base.parallelWorkers
+            }
+        }
+        val safeRamCapMb = (profile.totalRamMb * 75L / 100L).coerceAtLeast(512L)
+        val maxRamMb = if (manualMaxRamMb > 0) {
+            manualMaxRamMb.toLong().coerceIn(256L, safeRamCapMb)
+        } else {
+            base.maxModelPeakRamMb
+        }
+        val unload = unloadIdleModels ?: (base.unloadIdleModels || lowRamMode || profile.lowMemory || dspProfile == DspPerformanceProfile.FAST)
+        return base.copy(
+            chunkFrames = chunk,
+            parallelWorkers = workers,
+            maxModelPeakRamMb = maxRamMb,
+            unloadIdleModels = unload
+        )
     }
 
     fun assessModel(

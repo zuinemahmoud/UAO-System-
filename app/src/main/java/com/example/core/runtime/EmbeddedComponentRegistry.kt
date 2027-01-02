@@ -76,6 +76,7 @@ object EmbeddedComponentRegistry {
                 probeMusicIdentifiers(),
                 probeWatermarkEngine(sampleWav, tempDir),
                 probeBasicPitch(context),
+                probeLlamaCppNative(context),
                 probeStemSeparator(),
                 probePdfReportGenerator(tempDir),
                 probeMediaCodecDecoder(),
@@ -411,6 +412,50 @@ object EmbeddedComponentRegistry {
         )
     } catch (e: Exception) {
         failedReport("basic_pitch_litert", "Basic Pitch LiteRT", "2.4.2", "Apache-2.0", e)
+    }
+
+    private fun probeLlamaCppNative(context: Context?): EmbeddedComponentReport = try {
+        val probe = if (context != null) {
+            com.example.core.ai.LocalLlmRuntimeEngine.probeNativeRuntime(context)
+        } else null
+        val available = probe?.libraryAvailable == true
+        EmbeddedComponentReport(
+            id = "llama_cpp_native",
+            name = "llama.cpp Local LLM (libai-chat.so)",
+            version = "vendored third_party/llama.cpp",
+            license = "MIT",
+            architectures = "arm64-v8a (static self-contained, 16 KB aligned)",
+            source = "third_party/llama.android",
+            bundledInApk = available,
+            installed = available,
+            initialized = available,
+            selfTestPassed = available,
+            capabilities = listOf("GGUF v2/v3 CPU inference", "mmap + non-mmap fallback", "Streaming tokens"),
+            status = when {
+                context == null -> ComponentStatus.PARTIAL
+                available -> ComponentStatus.IMPLEMENTED
+                else -> ComponentStatus.UNAVAILABLE
+            },
+            installNote = probe?.diagnosticMessage
+                ?: "Contexte Android indisponible pour vérifier libai-chat.so."
+        )
+    } catch (e: Exception) {
+        EmbeddedComponentReport(
+            id = "llama_cpp_native",
+            name = "llama.cpp Local LLM (libai-chat.so)",
+            version = "vendored third_party/llama.cpp",
+            license = "MIT",
+            architectures = "arm64-v8a",
+            source = "third_party/llama.android",
+            bundledInApk = false,
+            installed = false,
+            initialized = false,
+            selfTestPassed = false,
+            capabilities = listOf("GGUF v2/v3 CPU inference"),
+            status = ComponentStatus.UNAVAILABLE,
+            installNote = "Impossible de vérifier libai-chat.so.",
+            lastError = e.message
+        )
     }
 
     private fun probeStemSeparator(): EmbeddedComponentReport = try {

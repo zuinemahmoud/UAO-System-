@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState as PlatformPlaybackState
@@ -270,10 +271,10 @@ class UaoPlaybackService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(contentPi)
             .setOngoing(isPlaying)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, getString(com.example.R.string.player_prev), prevPi).build())
-            .addAction(Notification.Action.Builder(toggleIcon, toggleLabel, togglePi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, getString(com.example.R.string.player_next), nextPi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, getString(com.example.R.string.cd_stop), stopPi).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_previous), getString(com.example.R.string.player_prev), prevPi).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, toggleIcon), toggleLabel, togglePi).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_next), getString(com.example.R.string.player_next), nextPi).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), getString(com.example.R.string.cd_stop), stopPi).build())
 
         if (artworkBitmap != null) {
             builder.setLargeIcon(artworkBitmap)

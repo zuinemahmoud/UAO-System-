@@ -73,6 +73,19 @@ internal class InferenceEngineImpl private constructor(
                     throw e
                 }
             }
+
+        /**
+         * Resets the singleton if native initialization previously failed so a retry can re-probe cleanly.
+         */
+        internal fun resetIfUninitializedError() {
+            synchronized(this) {
+                val cur = instance
+                if (cur is InferenceEngineImpl && !cur._nativeInitialized && cur._state.value is InferenceEngine.State.Error) {
+                    runCatching { cur.destroy() }
+                    instance = null
+                }
+            }
+        }
     }
 
     /**
@@ -107,6 +120,20 @@ internal class InferenceEngineImpl private constructor(
     private external fun nativeGeneratedTokenCount(): Int
 
     @FastNative
+    private external fun nativeConfigure(
+        threads: Int,
+        batchSize: Int,
+        useMmap: Boolean,
+        temperature: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float
+    )
+
+    @FastNative
+    private external fun nativeLastError(): String
+
+    @FastNative
     private external fun unload()
 
     @FastNative
@@ -120,6 +147,19 @@ internal class InferenceEngineImpl private constructor(
     private var _nativeInitialized = false
     @Volatile
     private var _cancelGeneration = false
+
+    @Volatile
+    private var pendingConfig = RuntimeHyperparams()
+
+    private data class RuntimeHyperparams(
+        val threads: Int = 4,
+        val batchSize: Int = 256,
+        val useMmap: Boolean = true,
+        val temperature: Float = 0.35f,
+        val topP: Float = 0.90f,
+        val topK: Int = 40,
+        val repeatPenalty: Float = 1.12f
+    )
 
     /**
      * Single-threaded coroutine dispatcher & scope for LLama asynchronous operations
@@ -135,25 +175,65 @@ internal class InferenceEngineImpl private constructor(
                     "Cannot load native library in ${_state.value.javaClass.simpleName}!"
                 }
                 _state.value = InferenceEngine.State.Initializing
-                Log.i(TAG, "Loading native library...")
+                Log.i(TAG, "Loading native library libai-chat.so from $nativeLibDir...")
                 System.loadLibrary("ai-chat")
                 init(nativeLibDir)
                 _nativeInitialized = true
                 _state.value = InferenceEngine.State.Initialized
                 Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
-
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e(TAG, "Failed to link native library libai-chat.so", e)
+                _nativeInitialized = false
+                _state.value = InferenceEngine.State.Error(
+                    IllegalStateException(
+                        "Failed to link llama.cpp native library (libai-chat.so absent ou incompatible ABI): ${e.message ?: "UnsatisfiedLinkError"}",
+                        e
+                    )
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load native library", e)
+                _nativeInitialized = false
                 _state.value = InferenceEngine.State.Error(e)
-                throw e
-            } catch (e: UnsatisfiedLinkError) {
-                Log.e(TAG, "Failed to link native library", e)
-                _state.value = InferenceEngine.State.Error(
-                    IllegalStateException("Failed to link llama.cpp native library", e)
-                )
-                throw e
             }
         }
+    }
+
+    override fun configure(
+        threads: Int,
+        batchSize: Int,
+        useMmap: Boolean,
+        temperature: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float
+    ) {
+        val cfg = RuntimeHyperparams(
+            threads = threads.coerceIn(1, 16),
+            batchSize = batchSize.coerceIn(32, 1024),
+            useMmap = useMmap,
+            temperature = temperature.coerceIn(0f, 2.0f),
+            topP = topP.coerceIn(0.05f, 1.0f),
+            topK = topK.coerceIn(1, 200),
+            repeatPenalty = repeatPenalty.coerceIn(1.0f, 2.0f)
+        )
+        pendingConfig = cfg
+        if (_nativeInitialized) {
+            runCatching {
+                nativeConfigure(
+                    cfg.threads,
+                    cfg.batchSize,
+                    cfg.useMmap,
+                    cfg.temperature,
+                    cfg.topP,
+                    cfg.topK,
+                    cfg.repeatPenalty
+                )
+            }
+        }
+    }
+
+    override fun abortGeneration() {
+        _cancelGeneration = true
     }
 
     /**
@@ -161,11 +241,21 @@ internal class InferenceEngineImpl private constructor(
      */
     override suspend fun loadModel(pathToModel: String, contextSize: Int) =
         withContext(llamaDispatcher) {
-            check(_state.value is InferenceEngine.State.Initialized) {
-                "Cannot load model in ${_state.value.javaClass.simpleName}!"
+            if (_state.value is InferenceEngine.State.ModelReady ||
+                (_state.value is InferenceEngine.State.Error && _nativeInitialized)
+            ) {
+                runCatching { unload() }
+                _state.value = InferenceEngine.State.Initialized
             }
-            require(contextSize in 512..InferenceEngine.DEFAULT_CONTEXT_SIZE) {
-                "Context size must be between 512 and ${InferenceEngine.DEFAULT_CONTEXT_SIZE} tokens"
+            val currentState = _state.value
+            if (currentState is InferenceEngine.State.Error && !_nativeInitialized) {
+                throw currentState.exception
+            }
+            check(currentState is InferenceEngine.State.Initialized) {
+                "Cannot load model in ${currentState.javaClass.simpleName}!"
+            }
+            require(contextSize in InferenceEngine.MIN_CONTEXT_SIZE..InferenceEngine.MAX_CONTEXT_SIZE) {
+                "Context size must be between ${InferenceEngine.MIN_CONTEXT_SIZE} and ${InferenceEngine.MAX_CONTEXT_SIZE} tokens"
             }
 
             try {
@@ -175,20 +265,43 @@ internal class InferenceEngineImpl private constructor(
                     require(it.canRead()) { "Cannot read file" }
                 }
 
-                Log.i(TAG, "Loading GGUF model from private app storage.")
+                val cfg = pendingConfig
+                nativeConfigure(
+                    cfg.threads,
+                    cfg.batchSize,
+                    cfg.useMmap,
+                    cfg.temperature,
+                    cfg.topP,
+                    cfg.topK,
+                    cfg.repeatPenalty
+                )
+
+                Log.i(TAG, "Loading GGUF model from private app storage (ctx=$contextSize, mmap=${cfg.useMmap}).")
                 _state.value = InferenceEngine.State.LoadingModel
-                load(pathToModel).let {
-                    // TODO-han.yin: find a better way to pass other error codes
-                    if (it != 0) throw UnsupportedArchitectureException()
+                load(pathToModel).let { code ->
+                    if (code != 0) {
+                        val detail = runCatching { nativeLastError() }.getOrNull().orEmpty()
+                        throw UnsupportedArchitectureException(
+                            detail.ifBlank { "Unsupported or incompatible GGUF model (code $code)" }
+                        )
+                    }
                 }
-                prepare(contextSize).let {
-                    if (it != 0) throw IOException("Failed to prepare resources")
+                prepare(contextSize).let { code ->
+                    if (code != 0) {
+                        val detail = runCatching { nativeLastError() }.getOrNull().orEmpty()
+                        throw IOException(
+                            detail.ifBlank { "Failed to prepare inference context (ctx=$contextSize)" }
+                        )
+                    }
                 }
                 Log.i(TAG, "Model loaded!")
                 _cancelGeneration = false
                 _state.value = InferenceEngine.State.ModelReady
             } catch (e: Exception) {
                 Log.e(TAG, e.message ?: "Error loading model", e)
+                if (_nativeInitialized) {
+                    runCatching { unload() }
+                }
                 _state.value = InferenceEngine.State.Error(e)
                 throw e
             }
@@ -196,8 +309,6 @@ internal class InferenceEngineImpl private constructor(
 
     /**
      * Process the plain text system prompt
-     *
-     * TODO-han.yin: return error code if system prompt not correct processed?
      */
     override suspend fun setSystemPrompt(prompt: String) =
         withContext(llamaDispatcher) {
@@ -210,7 +321,8 @@ internal class InferenceEngineImpl private constructor(
             _state.value = InferenceEngine.State.ProcessingSystemPrompt
             processSystemPrompt(prompt).let { result ->
                 if (result != 0) {
-                    RuntimeException("Failed to process system prompt: $result").also {
+                    val detail = runCatching { nativeLastError() }.getOrNull().orEmpty()
+                    RuntimeException(detail.ifBlank { "Failed to process system prompt: $result" }).also {
                         _state.value = InferenceEngine.State.Error(it)
                         throw it
                     }
@@ -232,14 +344,16 @@ internal class InferenceEngineImpl private constructor(
             "User prompt discarded due to: ${_state.value.javaClass.simpleName}"
         }
 
+        _cancelGeneration = false
         try {
             Log.i(TAG, "Sending user prompt...")
             _state.value = InferenceEngine.State.ProcessingUserPrompt
 
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
-                    Log.e(TAG, "Failed to process user prompt: $result")
-                    throw IOException("llama.cpp failed to process the user prompt ($result)")
+                    val detail = runCatching { nativeLastError() }.getOrNull().orEmpty()
+                    Log.e(TAG, "Failed to process user prompt ($result): $detail")
+                    throw IOException(detail.ifBlank { "llama.cpp failed to process the user prompt ($result)" })
                 }
             }
 
@@ -297,26 +411,33 @@ internal class InferenceEngineImpl private constructor(
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
             when (val state = _state.value) {
+                is InferenceEngine.State.Initialized -> Unit
                 is InferenceEngine.State.ModelReady -> {
                     Log.i(TAG, "Unloading model and free resources...")
                     _state.value = InferenceEngine.State.UnloadingModel
-
                     unload()
-
                     _state.value = InferenceEngine.State.Initialized
                     Log.i(TAG, "Model unloaded!")
-                    Unit
                 }
 
                 is InferenceEngine.State.Error -> {
-                    check(_nativeInitialized) { "Native runtime failed to initialize" }
-                    unload()
-                    _state.value = InferenceEngine.State.Initialized
-                    Log.i(TAG, "States reset!")
-                    Unit
+                    if (_nativeInitialized) {
+                        runCatching { unload() }
+                        _state.value = InferenceEngine.State.Initialized
+                        Log.i(TAG, "States reset!")
+                    } else {
+                        throw IllegalStateException("Native runtime failed to initialize")
+                    }
                 }
 
-                else -> throw IllegalStateException("Cannot unload model in ${state.javaClass.simpleName}")
+                else -> {
+                    if (_nativeInitialized) {
+                        runCatching { unload() }
+                        _state.value = InferenceEngine.State.Initialized
+                    } else {
+                        throw IllegalStateException("Cannot unload model in ${state.javaClass.simpleName}")
+                    }
+                }
             }
         }
     }
@@ -332,7 +453,7 @@ internal class InferenceEngineImpl private constructor(
                     is InferenceEngine.State.Uninitialized -> {}
                     is InferenceEngine.State.Initialized -> shutdown()
                     else -> {
-                        unload()
+                        runCatching { unload() }
                         shutdown()
                     }
                 }

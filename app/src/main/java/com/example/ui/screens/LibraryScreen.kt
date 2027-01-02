@@ -3,6 +3,12 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
@@ -20,11 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +78,8 @@ fun LibraryScreen(
     onFolderFilterChange: (String) -> Unit = {},
     onSortChange: (LibrarySort) -> Unit,
     onToggleMulti: (Long) -> Unit,
+    onSelectAllMulti: () -> Unit = {},
+    onInvertMulti: () -> Unit = {},
     onClearMulti: () -> Unit,
     onSendToBatch: () -> Unit,
     onPlayTrack: (AudioTrackItem) -> Unit,
@@ -109,6 +122,8 @@ fun LibraryScreen(
     onPreviewPlaylistAsAlbum: suspend (Long, String) -> UaoRepository.PlaylistAlbumExportPreview? = { _, _ -> null },
     onExportPlaylistAsAlbum: (Long, String, String, String) -> Unit = { _, _, _, _ -> },
     onOpenOptions: () -> Unit = {},
+    onConvertAndExportToSaf: ((AudioTrackItem, com.example.core.models.ExportParams, android.net.Uri, String) -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     integratedPlayerSlot: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -120,8 +135,10 @@ fun LibraryScreen(
     var showProfilesDialog by remember { mutableStateOf(false) }
     var quickTagTargets by remember { mutableStateOf<List<AudioTrackItem>?>(null) }
     var detailTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var safExportTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9IntelTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
     var v9QuickActionsTarget by remember { mutableStateOf<Pair<Boolean, AudioTrackItem?>>(false to null) }
+    var controlsExpanded by rememberSaveable { mutableStateOf(false) }
 
     val libraryQuickActions = remember(tracks.size, uiState.selectedTrackId) {
         QuickActionsCenter.loadWorkspaceActions(context, WorkspaceTarget.LIBRARY)
@@ -208,26 +225,24 @@ fun LibraryScreen(
         StudioTopHeader(
             title = "UAO Bibliothèque",
             subtitle = "${tracks.size} PISTE(S) · AFFICHAGE ${effectiveStyle.label.uppercase()} · ${uiState.libraryViewMode.label.uppercase()}",
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "library_options",
+                    label = "Options unifiées",
+                    icon = Icons.Default.Tune,
                     onClick = onOpenOptions,
-                    modifier = Modifier.size(48.dp).testTag("library_open_options_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Ouvrir Options unifiées"
-                    )
-                }
-                IconButton(
+                    animatedKind = StudioActionAnimatedKind.GEAR,
+                    testTag = "library_open_options_button"
+                ),
+                StudioModuleAction(
+                    id = "library_theme",
+                    label = if (darkTheme) "Thème Clair" else "Thème Sombre",
+                    icon = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                     onClick = onToggleTheme,
-                    modifier = Modifier.size(48.dp).testTag("theme_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "Toggle light or dark studio theme"
-                    )
-                }
-            }
+                    collapseOnClick = false,
+                    testTag = "theme_toggle_button"
+                )
+            )
         )
 
         if (integratedPlayerSlot != null) {
@@ -255,33 +270,471 @@ fun LibraryScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
         ) {
-            // Primary library actions
+            // Compact collapsible Library toolbar (matches PerformanceHeaderMonitor CPU/RAM bar)
+            // Collapsed by default so tracks appear immediately when opening Bibliothèque.
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                val activeFilterCount = remember(
+                    uiState.searchQuery,
+                    uiState.folderFilter,
+                    uiState.formatFilter,
+                    uiState.libraryViewMode
                 ) {
-                    Button(
-                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("import_audio_button")
-                    ) {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import Audio", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { showSyntheticDialog = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("generate_test_signal_button")
-                    ) {
-                        Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Test Signal", maxLines = 1)
+                    var c = 0
+                    if (uiState.searchQuery.isNotBlank()) c++
+                    if (uiState.folderFilter != "ALL") c++
+                    if (uiState.formatFilter != "ALL") c++
+                    if (uiState.libraryViewMode != LibraryViewMode.LIST &&
+                        uiState.libraryViewMode != LibraryViewMode.GRID
+                    ) c++
+                    c
+                }
+                val totalBytes = remember(filtered) { filtered.sumOf { it.sizeBytes } }
+                val processedCount = remember(filtered) { filtered.count { it.isProcessed } }
+                val activeBadgeColor = if (activeFilterCount > 0) {
+                    com.example.ui.theme.PeakAmber
+                } else {
+                    NominalGreen
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = if (controlsExpanded) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Ultra-compact toggle header bar (same aesthetic as CPU/BUF/RAM bar)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { controlsExpanded = !controlsExpanded }
+                                .semantics {
+                                    contentDescription = "Options, vues et filtres de la bibliothèque"
+                                    stateDescription = if (controlsExpanded) "Déployé" else "Replié"
+                                }
+                                .testTag("library_controls_toggle")
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(activeBadgeColor)
+                            )
+                            LibraryCompactPill(
+                                label = uiState.folderFilter.take(3),
+                                value = "${filtered.size}",
+                                accent = NominalGreen,
+                                modifier = Modifier.weight(1f)
+                            )
+                            LibraryCompactPill(
+                                label = "VUE",
+                                value = effectiveStyle.label.take(6),
+                                accent = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1.1f)
+                            )
+                            LibraryCompactPill(
+                                label = if (activeFilterCount > 0) "FILT" else "OPT",
+                                value = if (activeFilterCount > 0) "$activeFilterCount" else uiState.formatFilter,
+                                accent = activeBadgeColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (activeFilterCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .clickable {
+                                            onSearchChange("")
+                                            onFolderFilterChange("ALL")
+                                            onFilterChange("ALL")
+                                            onSetViewMode(LibraryViewMode.LIST)
+                                        }
+                                        .semantics { contentDescription = "Réinitialiser tous les filtres" }
+                                        .testTag("library_clear_filters_quick_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "RÀZ",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                            }
+                            Icon(
+                                imageVector = if (controlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (controlsExpanded) "Replier les options" else "Afficher les options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        // Collapsible body holding ALL view modes, tools, quick actions & filters
+                        AnimatedVisibility(
+                            visible = controlsExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                // Primary library actions
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("import_audio_button")
+                                    ) {
+                                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Import Audio", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showSyntheticDialog = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("generate_test_signal_button")
+                                    ) {
+                                        Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Test Signal", maxLines = 1)
+                                    }
+                                }
+
+                                // Search bar
+                                OutlinedTextField(
+                                    value = uiState.searchQuery,
+                                    onValueChange = onSearchChange,
+                                    placeholder = { Text(stringResource(R.string.library_search_placeholder)) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (uiState.searchQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { onSearchChange("") },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("library_search_input")
+                                )
+
+                                // 3 Distinct Display Styles (Détails / Cover / Liste) + Stats Summary
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "MODE D'AFFICHAGE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "${filtered.size} piste(s) · $processedCount traité(s) · ${formatBytes(totalBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            LibraryDisplayStyle.entries.forEach { style ->
+                                                val icon = when (style) {
+                                                    LibraryDisplayStyle.DETAILS -> Icons.Default.ViewAgenda
+                                                    LibraryDisplayStyle.COVER -> Icons.Default.GridView
+                                                    LibraryDisplayStyle.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                                }
+                                                val selected = effectiveStyle == style && uiState.libraryViewMode != LibraryViewMode.PLAYLISTS
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { onSetDisplayStyle(style) },
+                                                    leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                                    label = { Text(style.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("lib_style_${style.name.lowercase()}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Library Organization Modes (Albums, Artistes, Dossiers, Playlists, Récents, Favoris, Historique...)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(LibraryViewMode.entries, key = { it.name }) { mode ->
+                                        FilterChip(
+                                            selected = uiState.libraryViewMode == mode,
+                                            onClick = { onSetViewMode(mode) },
+                                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("lib_view_${mode.name.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                // Tools & Management grid
+                                Text(
+                                    text = "OUTILS & GESTION",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showFoldersDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("watch_folder_button")
+                                    ) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Folders (${watchedFolders.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showPlaylistsDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("playlists_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Lists (${playlists.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onRunHealthScan,
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("health_scan_button")
+                                    ) {
+                                        Icon(Icons.Default.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Scan QA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showProfilesDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("artist_profiles_button")
+                                    ) {
+                                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Profiles (${artistProfiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenFullscreenPlayer,
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_player_button")
+                                    ) {
+                                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.player_open_fullscreen), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    if (preferences.lastTrackId > 0L) {
+                                        OutlinedButton(
+                                            onClick = onResumeLastTrack,
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_resume_last_button")
+                                        ) {
+                                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(stringResource(R.string.player_resume_last), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    } else if (uiState.selectedTrackId != null && filtered.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val targetIdx = filtered.indexOfFirst { it.id == uiState.selectedTrackId }
+                                                if (targetIdx >= 0) {
+                                                    controlsExpanded = false
+                                                    scope.launch {
+                                                        listState.animateScrollToItem((targetIdx + 2).coerceAtMost(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1))
+                                                    }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_jump_current_button")
+                                        ) {
+                                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(stringResource(R.string.player_queue_jump_current), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+
+                                // Customizable Quick Actions Strip (Library Workspace)
+                                if (libraryQuickActions.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.library_quick_actions_heading),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            TextButton(
+                                                onClick = onOpenOptions,
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Text(stringResource(R.string.library_customize_action), style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(libraryQuickActions.take(10), key = { it.spec.id }) { itemAction ->
+                                                val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
+                                                AssistChip(
+                                                    onClick = {
+                                                        QuickActionsCenter.recordUsage(context, itemAction.spec, activeTrack?.displayName ?: "Workspace")
+                                                        onOpenModule(itemAction.spec.targetModule, activeTrack)
+                                                    },
+                                                    enabled = itemAction.hardwareCompatible,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (itemAction.isFavorite) Icons.Default.Star else Icons.Default.Bolt,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    },
+                                                    label = { Text(itemAction.spec.title, style = MaterialTheme.typography.labelSmall) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("lib_quick_${itemAction.spec.id}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Visible folder tabs (UAO-DATA/MUSIC, OUTPUT, REFERENCES)
+                                val folders = listOf("ALL", "MUSIC", "OUTPUT", "REFERENCES")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    folders.forEach { folder ->
+                                        val count = if (folder == "ALL") tracks.size else tracks.count { it.folderCategory.equals(folder, true) }
+                                        FilterChip(
+                                            selected = uiState.folderFilter == folder,
+                                            onClick = { onFolderFilterChange(folder) },
+                                            label = {
+                                                Text(
+                                                    "${folder.take(3)} ($count)",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("folder_tab_${folder.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                // Format filter chips
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val filters = listOf("ALL", "WAV", "MP3", "M4A", "FLAC")
+                                    items(filters) { fmt ->
+                                        FilterChip(
+                                            selected = uiState.formatFilter == fmt,
+                                            onClick = { onFilterChange(fmt) },
+                                            label = { Text(fmt) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("filter_chip_${fmt.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                // Preserved originals + Sort dropdown
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Default.Shield, contentDescription = null, tint = NominalGreen, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            "Originaux préservés · ${filtered.size} affiché(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    var sortExpanded by remember { mutableStateOf(false) }
+                                    Box {
+                                        TextButton(
+                                            onClick = { sortExpanded = true },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(uiState.sortMode.label)
+                                        }
+                                        DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                                            LibrarySort.entries.forEach { s ->
+                                                DropdownMenuItem(
+                                                    text = { Text(s.label) },
+                                                    onClick = { onSortChange(s); sortExpanded = false }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -293,265 +746,49 @@ fun LibraryScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                "${uiState.selectedMultiIds.size} selected",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onClearMulti,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) { Text("Clear") }
-                            FilledTonalButton(
-                                onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
-                                modifier = Modifier.padding(end = 6.dp).heightIn(min = 48.dp).testTag("quick_tag_banner_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Tag")
-                            }
-                            Button(
-                                onClick = onSendToBatch,
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("send_to_batch_button")
-                            ) {
-                                Text("Batch")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Search bar
-            item {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Rechercher titre, artiste, album ou format…") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onSearchChange("") },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear search")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("library_search_input")
-                )
-            }
-
-            // 3 Distinct Display Styles (Détails / Cover / Liste) + Stats Summary
-            item {
-                val totalBytes = remember(filtered) { filtered.sumOf { it.sizeBytes } }
-                val processedCount = remember(filtered) { filtered.count { it.isProcessed } }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "MODE D'AFFICHAGE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "${filtered.size} piste(s) · $processedCount traité(s) · ${formatBytes(totalBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            LibraryDisplayStyle.entries.forEach { style ->
-                                val icon = when (style) {
-                                    LibraryDisplayStyle.DETAILS -> Icons.Default.ViewAgenda
-                                    LibraryDisplayStyle.COVER -> Icons.Default.GridView
-                                    LibraryDisplayStyle.LIST -> Icons.AutoMirrored.Filled.ViewList
-                                }
-                                val selected = effectiveStyle == style && uiState.libraryViewMode != LibraryViewMode.PLAYLISTS
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSetDisplayStyle(style) },
-                                    leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text(style.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("lib_style_${style.name.lowercase()}")
+                                Text(
+                                    stringResource(R.string.library_multi_selected_fmt, uiState.selectedMultiIds.size),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                TextButton(
+                                    onClick = onSelectAllMulti,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_select_all_button")
+                                ) { Text(stringResource(R.string.library_select_all)) }
+                                TextButton(
+                                    onClick = onInvertMulti,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_invert_multi_button")
+                                ) { Text("Inverser") }
+                                TextButton(
+                                    onClick = onClearMulti,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_clear_multi_button")
+                                ) { Text(stringResource(R.string.library_clear_selection)) }
                             }
-                        }
-                    }
-                }
-            }
-
-            // Library Organization Modes (Albums, Artistes, Dossiers, Playlists, Récents, Favoris, Historique...)
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(LibraryViewMode.entries, key = { it.name }) { mode ->
-                        FilterChip(
-                            selected = uiState.libraryViewMode == mode,
-                            onClick = { onSetViewMode(mode) },
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("lib_view_${mode.name.lowercase()}")
-                        )
-                    }
-                }
-            }
-
-            // Clean Library organization & listening shortcuts (no scattered settings dialogs)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showFoldersDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("watch_folder_button")
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Folders (${watchedFolders.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = { showPlaylistsDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("playlists_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Lists (${playlists.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onRunHealthScan,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("health_scan_button")
-                    ) {
-                        Icon(Icons.Default.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Scan QA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showProfilesDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("artist_profiles_button")
-                    ) {
-                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Profiles (${artistProfiles.size})", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenFullscreenPlayer,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("v9_player_button")
-                    ) {
-                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.player_open_fullscreen), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (preferences.lastTrackId > 0L) {
-                        OutlinedButton(
-                            onClick = onResumeLastTrack,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_resume_last_button")
-                        ) {
-                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.player_resume_last), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                    } else if (uiState.selectedTrackId != null && filtered.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = {
-                                val targetIdx = filtered.indexOfFirst { it.id == uiState.selectedTrackId }
-                                if (targetIdx >= 0) {
-                                    scope.launch {
-                                        listState.animateScrollToItem((targetIdx + 6).coerceAtMost(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1))
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("library_jump_current_button")
-                        ) {
-                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.player_queue_jump_current), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // Customizable Quick Actions Strip (Library Workspace)
-            if (libraryQuickActions.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "ACTIONS RAPIDES BIBLIOTHÈQUE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            TextButton(
-                                onClick = onOpenOptions,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                             ) {
-                                Text("Personnaliser", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(libraryQuickActions.take(10), key = { it.spec.id }) { itemAction ->
-                                val activeTrack = tracks.firstOrNull { it.id == uiState.selectedTrackId } ?: tracks.firstOrNull()
-                                AssistChip(
-                                    onClick = {
-                                        QuickActionsCenter.recordUsage(context, itemAction.spec, activeTrack?.displayName ?: "Workspace")
-                                        onOpenModule(itemAction.spec.targetModule, activeTrack)
-                                    },
-                                    enabled = itemAction.hardwareCompatible,
-                                    leadingIcon = {
-                                        Icon(
-                                            if (itemAction.isFavorite) Icons.Default.Star else Icons.Default.Bolt,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    },
-                                    label = { Text(itemAction.spec.title, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("lib_quick_${itemAction.spec.id}")
-                                )
+                                FilledTonalButton(
+                                    onClick = { quickTagTargets = tracks.filter { it.id in uiState.selectedMultiIds } },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("quick_tag_banner_button")
+                                ) {
+                                    Text("Tag")
+                                }
+                                Button(
+                                    onClick = onSendToBatch,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("send_to_batch_button")
+                                ) {
+                                    Text("Batch")
+                                }
                             }
                         }
                     }
@@ -571,82 +808,7 @@ fun LibraryScreen(
                 }
             }
 
-            // Visible folder tabs (UAO-DATA/MUSIC, OUTPUT, REFERENCES)
-            item {
-                val folders = listOf("ALL", "MUSIC", "OUTPUT", "REFERENCES")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    folders.forEach { folder ->
-                        val count = if (folder == "ALL") tracks.size else tracks.count { it.folderCategory.equals(folder, true) }
-                        FilterChip(
-                            selected = uiState.folderFilter == folder,
-                            onClick = { onFolderFilterChange(folder) },
-                            label = {
-                                Text(
-                                    "${folder.take(3)} ($count)",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("folder_tab_${folder.lowercase()}")
-                        )
-                    }
-                }
-            }
-
-            // Filter & Sort chips
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val filters = listOf("ALL", "WAV", "MP3", "M4A", "FLAC")
-                    items(filters) { fmt ->
-                        FilterChip(
-                            selected = uiState.formatFilter == fmt,
-                            onClick = { onFilterChange(fmt) },
-                            label = { Text(fmt) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("filter_chip_${fmt.lowercase()}")
-                        )
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = NominalGreen, modifier = Modifier.size(16.dp))
-                        Text(
-                            "Originaux préservés · ${filtered.size} affiché(s)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    var sortExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(
-                            onClick = { sortExpanded = true },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(uiState.sortMode.label)
-                        }
-                        DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
-                            LibrarySort.entries.forEach { s ->
-                                DropdownMenuItem(
-                                    text = { Text(s.label) },
-                                    onClick = { onSortChange(s); sortExpanded = false }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // (Search, Display Style, Views, Tools, Quick Actions, Folder/Format filters & Sort live inside the collapsible header bar above)
 
             // View Mode Content
             when (uiState.libraryViewMode) {
@@ -696,7 +858,8 @@ fun LibraryScreen(
                                         modifier = Modifier.weight(1f),
                                         editionInfo = editionByTrackId[track.id],
                                         onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onOpenModule = { mod -> onOpenModule(mod, track) }
                                     )
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -740,7 +903,8 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f),
                                                 editionInfo = editionByTrackId[track.id],
                                                 onPlayNext = { onPlayNext(track) },
-                                                onAddToQueue = { onAddToQueue(track) }
+                                                onAddToQueue = { onAddToQueue(track) },
+                                                onOpenModule = { mod -> onOpenModule(mod, track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -764,7 +928,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -782,7 +948,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     }
                                 }
@@ -824,7 +992,8 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f),
                                                 editionInfo = editionByTrackId[track.id],
                                                 onPlayNext = { onPlayNext(track) },
-                                                onAddToQueue = { onAddToQueue(track) }
+                                                onAddToQueue = { onAddToQueue(track) },
+                                                onOpenModule = { mod -> onOpenModule(mod, track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -848,7 +1017,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -866,7 +1037,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     }
                                 }
@@ -908,7 +1081,8 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f),
                                                 editionInfo = editionByTrackId[track.id],
                                                 onPlayNext = { onPlayNext(track) },
-                                                onAddToQueue = { onAddToQueue(track) }
+                                                onAddToQueue = { onAddToQueue(track) },
+                                                onOpenModule = { mod -> onOpenModule(mod, track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -932,7 +1106,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     } else {
                                         TrackDetailsStudioCard(
@@ -950,7 +1126,9 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) },
                                             editionInfo = editionByTrackId[track.id],
                                             onPlayNext = { onPlayNext(track) },
-                                            onAddToQueue = { onAddToQueue(track) }
+                                            onAddToQueue = { onAddToQueue(track) },
+                                            onExport = { safExportTrack = track },
+                                            onOpenModule = { mod -> onOpenModule(mod, track) }
                                         )
                                     }
                                 }
@@ -985,7 +1163,8 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f),
                                                 editionInfo = editionByTrackId[track.id],
                                                 onPlayNext = { onPlayNext(track) },
-                                                onAddToQueue = { onAddToQueue(track) }
+                                                onAddToQueue = { onAddToQueue(track) },
+                                                onOpenModule = { mod -> onOpenModule(mod, track) }
                                             )
                                         }
                                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -1010,7 +1189,9 @@ fun LibraryScreen(
                                         onDelete = { onDeleteTrack(track) },
                                         editionInfo = editionByTrackId[track.id],
                                         onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onExport = { safExportTrack = track },
+                                        onOpenModule = { mod -> onOpenModule(mod, track) }
                                     )
                                 }
                             }
@@ -1032,7 +1213,9 @@ fun LibraryScreen(
                                         onDelete = { onDeleteTrack(track) },
                                         editionInfo = editionByTrackId[track.id],
                                         onPlayNext = { onPlayNext(track) },
-                                        onAddToQueue = { onAddToQueue(track) }
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        onExport = { safExportTrack = track },
+                                        onOpenModule = { mod -> onOpenModule(mod, track) }
                                     )
                                 }
                             }
@@ -1078,7 +1261,7 @@ fun LibraryScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { showSyntheticDialog = false }) { Text("Fermer") } }
         )
     }
 
@@ -1224,6 +1407,26 @@ fun LibraryScreen(
                             Text("Actions", maxLines = 1)
                         }
                     }
+                    TrackHealthStrip(
+                        track = t,
+                        onAnalyze = { detailTrack = null; onOpenModule(ModuleType.ANALYZE, t) },
+                        onMaster = { detailTrack = null; onOpenModule(ModuleType.MASTER, t) }
+                    )
+                    Button(
+                        onClick = {
+                            detailTrack = null
+                            safExportTrack = t
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_export_saf_button")
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exporter vers un dossier choisi…", maxLines = 1)
+                    }
                     if (playlists.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text("Ajouter à une playlist :", style = MaterialTheme.typography.titleSmall)
@@ -1330,6 +1533,52 @@ fun LibraryScreen(
                 onOpenModule(module, t)
             },
             onDismiss = { v9QuickActionsTarget = false to null }
+        )
+    }
+
+    safExportTrack?.let { exportTarget ->
+        SafExportDialog(
+            track = exportTarget,
+            initialExportParams = uiState.exportParams,
+            onDismiss = { safExportTrack = null },
+            onExportCompleted = { res ->
+                onShowMessage(res.message)
+                android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_SHORT).show()
+            },
+            onConvertAndExport = onConvertAndExportToSaf
+        )
+    }
+}
+
+@Composable
+private fun LibraryCompactPill(
+    label: String,
+    value: String,
+    accent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+            .border(0.75.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

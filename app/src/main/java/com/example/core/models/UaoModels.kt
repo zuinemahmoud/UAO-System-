@@ -189,7 +189,9 @@ data class AnalysisResult(
     val sha256: String,
     val issues: List<String>,
     val analyzedAt: Long = System.currentTimeMillis(),
-    val isLossyDecoded: Boolean = false
+    val isLossyDecoded: Boolean = false,
+    val lufsMomentaryMax: Double = lufsIntegrated,
+    val stereoBalanceDb: Double = 0.0
 )
 
 data class CleanParams(
@@ -205,16 +207,323 @@ data class CleanParams(
     val noiseGateThresholdDb: Float = -52f,
     val silenceDetectThresholdDb: Float = -48f,
     val silenceMinDurationMs: Int = 350,
-    val trimEdges: Boolean = false
+    val trimEdges: Boolean = false,
+    val spectralProminenceEnabled: Boolean = false,
+    val spectralProminenceStrength: Float = 0.65f,
+    val spectralProminenceThresholdDb: Float = 6.0f
 )
 
-enum class MasteringPlatformTarget(val label: String, val targetLufs: Float, val ceilingDbtp: Float) {
-    SPOTIFY("Spotify", -14.0f, -1.0f),
-    APPLE_MUSIC("Apple Music", -16.0f, -1.0f),
-    YOUTUBE("YouTube", -14.0f, -1.0f),
-    PODCAST("Podcast", -16.0f, -1.5f),
-    CLUB_CD("Club / CD", -10.5f, -0.8f),
-    EBU_BROADCAST("Broadcast", -23.0f, -1.0f)
+/**
+ * Distinct Cleaning intensity profiles (LOT 1).
+ * Preserves legacy quick-profile IDs ("gentle", "voice", "repair", "prominence", "studio") alongside these.
+ */
+enum class CleanProfile(val id: String, val label: String) {
+    LIGHT("light", "Clean Light"),
+    BALANCED("balanced", "Clean Balanced"),
+    DEEP("deep", "Clean Deep"),
+    CUSTOM("custom", "Clean Custom")
+}
+
+enum class PlatformCategory(val label: String) {
+    ALL("Tout"),
+    STREAMING("Streaming"),
+    SOCIAL_PODCAST("Social & Podcast"),
+    DJ_CLUB("DJ & Club"),
+    BROADCAST("TV & Cinéma")
+}
+
+enum class MasteringPlatformTarget(
+    val label: String,
+    val targetLufs: Float,
+    val ceilingDbtp: Float,
+    val category: PlatformCategory = PlatformCategory.STREAMING,
+    val shortCode: String = label,
+    val recommendedLraMin: Float = 5.0f,
+    val recommendedLraMax: Float = 12.0f,
+    val region: String = "Monde",
+    val codecNote: String = "",
+    val normalizationRule: String = ""
+) {
+    SPOTIFY(
+        label = "Spotify",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Spotify",
+        recommendedLraMin = 6.0f,
+        recommendedLraMax = 12.0f,
+        region = "Monde",
+        codecNote = "Ogg Vorbis / AAC 320 kbps · ReplayGain LUFS",
+        normalizationRule = "Atténue les titres > -14 LUFS ; limiteur transparent si relevé"
+    ),
+    SPOTIFY_LOUD(
+        label = "Spotify Loud",
+        targetLufs = -11.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Sp. Loud",
+        recommendedLraMin = 4.5f,
+        recommendedLraMax = 9.0f,
+        region = "Monde",
+        codecNote = "Profil Fort · Ogg Vorbis 320k / Lossless",
+        normalizationRule = "Mode fort à -11 LUFS avec marge crête -1.0 dBTP"
+    ),
+    APPLE_MUSIC(
+        label = "Apple Music",
+        targetLufs = -16.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Apple",
+        recommendedLraMin = 7.0f,
+        recommendedLraMax = 14.0f,
+        region = "Monde",
+        codecNote = "AAC 256 kbps / ALAC Hi-Res 24-bit · Sound Check",
+        normalizationRule = "Sound Check cale à -16 LUFS ; exige -1.0 dBTP anti-saturation encodeur"
+    ),
+    YOUTUBE(
+        label = "YouTube",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "YouTube",
+        recommendedLraMin = 6.0f,
+        recommendedLraMax = 12.0f,
+        region = "Monde",
+        codecNote = "Opus 160 kbps / AAC 128 kbps · Stats for Nerds",
+        normalizationRule = "Réduit automatiquement au-dessus de -14 LUFS ; jamais amplifié"
+    ),
+    TIDAL(
+        label = "Tidal HiFi",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Tidal",
+        recommendedLraMin = 7.0f,
+        recommendedLraMax = 15.0f,
+        region = "Monde",
+        codecNote = "FLAC 24-bit / 192 kHz Max · Normalisation Album",
+        normalizationRule = "Cible -14 LUFS en préservant la cohérence dynamique d'album"
+    ),
+    DEEZER(
+        label = "Deezer HiFi",
+        targetLufs = -15.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Deezer",
+        recommendedLraMin = 6.5f,
+        recommendedLraMax = 13.0f,
+        region = "Europe / Monde",
+        codecNote = "FLAC 16-bit 44.1 kHz / MP3 320 kbps",
+        normalizationRule = "Normalisation à -15 LUFS avec réserve -1.0 dBTP recommandée"
+    ),
+    AMAZON_MUSIC(
+        label = "Amazon Music",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Amazon",
+        recommendedLraMin = 6.0f,
+        recommendedLraMax = 12.0f,
+        region = "Monde",
+        codecNote = "FLAC Ultra HD / Opus · -14 LUFS (HD -2.0 dBTP conseillé)",
+        normalizationRule = "Normalise à -14 LUFS ; protège les transitoires rapides"
+    ),
+    SOUNDCLOUD(
+        label = "SoundCloud",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "SoundCloud",
+        recommendedLraMin = 5.5f,
+        recommendedLraMax = 11.0f,
+        region = "Monde",
+        codecNote = "AAC 256 kbps / Opus 64 kbps · Pas de normalisation stricte",
+        normalizationRule = "Lecture brute sans baisse auto : garder -1.0 dBTP contre clipping Opus"
+    ),
+    BANDCAMP(
+        label = "Bandcamp",
+        targetLufs = -13.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Bandcamp",
+        recommendedLraMin = 6.5f,
+        recommendedLraMax = 14.0f,
+        region = "Monde",
+        codecNote = "WAV / FLAC / ALAC Lossless + MP3 320 kbps",
+        normalizationRule = "Zéro normalisation appliquée : fidélité exacte au master fourni"
+    ),
+    ANGHAMI(
+        label = "Anghami",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.STREAMING,
+        shortCode = "Anghami",
+        recommendedLraMin = 5.5f,
+        recommendedLraMax = 11.0f,
+        region = "MENA / Monde",
+        codecNote = "AAC / MP3 320 kbps / Dolby · Streaming MENA",
+        normalizationRule = "Cible -14 LUFS et plafond -1.0 dBTP pour écoute mobile & Hi-Fi"
+    ),
+    TIKTOK_REELS(
+        label = "TikTok / Reels",
+        targetLufs = -14.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.SOCIAL_PODCAST,
+        shortCode = "TikTok",
+        recommendedLraMin = 4.0f,
+        recommendedLraMax = 8.0f,
+        region = "Monde",
+        codecNote = "AAC 128–192 kbps · Compression sociale haut-parleur mobile",
+        normalizationRule = "Densité médium maîtrisée ; éviter sub < 35 Hz qui pompe sur smartphone"
+    ),
+    PODCAST(
+        label = "Podcast AES",
+        targetLufs = -16.0f,
+        ceilingDbtp = -1.5f,
+        category = PlatformCategory.SOCIAL_PODCAST,
+        shortCode = "Podcast",
+        recommendedLraMin = 4.0f,
+        recommendedLraMax = 9.0f,
+        region = "Monde (AES TD1008)",
+        codecNote = "MP3 / AAC Stéréo (-16 LUFS) ou Mono (-19 LUFS)",
+        normalizationRule = "Standard AES TD1008 : voix claire stable et réserve stricte -1.5 dBTP"
+    ),
+    CLUB_CD(
+        label = "Club / CD",
+        targetLufs = -10.5f,
+        ceilingDbtp = -0.8f,
+        category = PlatformCategory.DJ_CLUB,
+        shortCode = "Club / CD",
+        recommendedLraMin = 4.0f,
+        recommendedLraMax = 8.5f,
+        region = "Monde (Red Book / Club)",
+        codecNote = "WAV / AIFF / FLAC 16–24 bit 44.1–48 kHz",
+        normalizationRule = "Impact club soutenu ; vérifier corrélation stéréo > +0.4 pour sono mono"
+    ),
+    BEATPORT_DJ(
+        label = "Beatport / DJ",
+        targetLufs = -8.5f,
+        ceilingDbtp = -0.5f,
+        category = PlatformCategory.DJ_CLUB,
+        shortCode = "Beatport",
+        recommendedLraMin = 3.5f,
+        recommendedLraMax = 7.0f,
+        region = "Monde (DJ)",
+        codecNote = "WAV / AIFF / FLAC Lossless · Systèmes Club & Festival",
+        normalizationRule = "Énergie DJ maximale sans écrêtage ; mono-maker grave < 110 Hz conseillé"
+    ),
+    RADIO_FM(
+        label = "Radio FM / DAB+",
+        targetLufs = -18.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.BROADCAST,
+        shortCode = "Radio FM",
+        recommendedLraMin = 5.5f,
+        recommendedLraMax = 11.0f,
+        region = "Monde",
+        codecNote = "PCM Broadcast avant processeur antenne (Optimod / Omnia)",
+        normalizationRule = "Réserve de dynamique propre évitant le pompage du limiteur FM"
+    ),
+    EBU_BROADCAST(
+        label = "EBU R128 TV",
+        targetLufs = -23.0f,
+        ceilingDbtp = -1.0f,
+        category = PlatformCategory.BROADCAST,
+        shortCode = "EBU R128",
+        recommendedLraMin = 6.0f,
+        recommendedLraMax = 15.0f,
+        region = "Europe / International",
+        codecNote = "Norme TV Europe EBU R128 · Tolérance ±0.5 LU",
+        normalizationRule = "Exige -23.0 LUFS intégrés et plafond strict <= -1.0 dBTP"
+    ),
+    ATSC_TV(
+        label = "ATSC A/85 US",
+        targetLufs = -24.0f,
+        ceilingDbtp = -2.0f,
+        category = PlatformCategory.BROADCAST,
+        shortCode = "ATSC A/85",
+        recommendedLraMin = 6.0f,
+        recommendedLraMax = 14.0f,
+        region = "USA / Amérique du Nord",
+        codecNote = "CALM Act Broadcast · Dialogue-gated -24.0 LKFS",
+        normalizationRule = "Cible US TV -24 LKFS avec True Peak strict <= -2.0 dBTP"
+    ),
+    NETFLIX_CINEMA(
+        label = "Netflix / Cinéma",
+        targetLufs = -27.0f,
+        ceilingDbtp = -2.0f,
+        category = PlatformCategory.BROADCAST,
+        shortCode = "Netflix",
+        recommendedLraMin = 8.0f,
+        recommendedLraMax = 18.0f,
+        region = "Monde (Dolby / OTT)",
+        codecNote = "Dolby Digital Plus / Atmos · Dialogue-gated -27.0 LKFS",
+        normalizationRule = "Grande dynamique cinéma ; plafond obligatoire <= -2.0 dBTP"
+    )
+}
+
+/**
+ * 10 documented, editable quick mastering references (LOT 2),
+ * strictly separate from the 8 protected [UaoMasterStyle] profiles and MfthReferenceChain.
+ * Each reference adapts subtly to source track measurements when [analysis] is provided.
+ */
+enum class MasteringQuickReference(
+    val id: String,
+    val label: String,
+    val targetLufs: Float,
+    val ceilingDbtp: Float,
+    val targetLraLu: Float,
+    val baseHpfHz: Float,
+    val baseLowShelfDb: Float,
+    val baseLowMidDipDb: Float,
+    val basePresenceDb: Float,
+    val baseAirShelfDb: Float,
+    val baseCompRatio: Float,
+    val baseStereoWidth: Float
+) {
+    STREAMING_BALANCED("streaming_balanced", "Streaming Balanced", -14.0f, -1.0f, 9.0f, 28f, 0.5f, -0.5f, 0.6f, 0.9f, 2.2f, 1.06f),
+    DYNAMIC_MASTER("dynamic_master", "Dynamic Master", -16.0f, -1.0f, 12.0f, 24f, 0.2f, -0.2f, 0.4f, 0.6f, 1.6f, 1.04f),
+    HIGH_ENERGY("high_energy", "High Energy", -9.5f, -0.8f, 6.0f, 32f, 1.4f, -1.0f, 1.2f, 1.3f, 3.2f, 1.12f),
+    DEEP_HOUSE("deep_house", "Deep House", -10.5f, -0.8f, 7.0f, 30f, 1.6f, -0.8f, 0.7f, 1.0f, 2.6f, 1.14f),
+    ELECTRONIC("electronic", "Electronic", -10.0f, -0.8f, 6.5f, 30f, 1.2f, -0.9f, 1.0f, 1.4f, 2.8f, 1.16f),
+    LOUNGE("lounge", "Lounge", -14.5f, -1.0f, 10.5f, 26f, 0.6f, -0.4f, 0.5f, 0.8f, 1.9f, 1.12f),
+    CHILLOUT("chillout", "Chillout", -15.5f, -1.0f, 11.5f, 24f, 0.7f, -0.3f, 0.3f, 1.0f, 1.7f, 1.15f),
+    UK_GARAGE("uk_garage", "UK Garage", -10.5f, -0.9f, 7.5f, 32f, 1.5f, -1.1f, 1.1f, 1.2f, 2.9f, 1.10f),
+    CLUB_MASTER("club_master", "Club Master", -8.5f, -0.6f, 5.5f, 34f, 1.7f, -1.2f, 1.2f, 1.4f, 3.4f, 1.10f),
+    CUSTOM_REFERENCE("custom_reference", "Custom Reference", -14.0f, -1.0f, 9.0f, 28f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 1.00f);
+
+    fun toAdaptiveMasterParams(
+        analysis: AnalysisResult?,
+        current: MasterParams,
+        outputBitDepth: Int = current.outputBitDepth
+    ): MasterParams {
+        if (this == CUSTOM_REFERENCE) {
+            return current.copy(
+                presetName = "Ref · $label",
+                useMfthReferenceChain = false
+            )
+        }
+        val bands = analysis?.spectrumBandsDb.orEmpty()
+        val subExcess = if (bands.size == 10 && bands[0] > -22.0) 6f else 0f
+        val mudExcess = if (bands.size == 10 && bands[3] > bands[5] + 4.0) -0.8f else 0f
+        val dullDeficit = if (bands.size == 10 && bands[9] < bands[5] - 12.0) 0.7f else 0f
+        val dynamicTrack = (analysis?.crestFactorDb ?: 12.0) > 15.0
+        val compAdj = if (dynamicTrack) 0.3f else 0f
+        return current.copy(
+            presetName = "Ref · $label",
+            targetLufs = targetLufs,
+            ceilingDbtp = ceilingDbtp,
+            highPassHz = (baseHpfHz + subExcess).coerceIn(20f, 80f),
+            lowShelfDb = baseLowShelfDb.coerceIn(-4f, 4f),
+            lowMidDipDb = (baseLowMidDipDb + mudExcess).coerceIn(-4f, 4f),
+            presenceDb = basePresenceDb.coerceIn(-4f, 4f),
+            airShelfDb = (baseAirShelfDb + dullDeficit).coerceIn(-4f, 4f),
+            compRatio = (baseCompRatio + compAdj).coerceIn(1.2f, 4.5f),
+            stereoWidth = baseStereoWidth.coerceIn(0.8f, 1.4f),
+            outputBitDepth = outputBitDepth,
+            useMfthReferenceChain = false
+        )
+    }
 }
 
 data class MasterParams(

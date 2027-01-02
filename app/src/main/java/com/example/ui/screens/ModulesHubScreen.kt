@@ -43,6 +43,8 @@ import com.example.ui.components.AnimatedAiSparkleIcon
 import com.example.ui.components.AnimatedBoltIcon
 import com.example.ui.components.LocalActiveThemeId
 import com.example.ui.components.LocalVariedIconColors
+import com.example.ui.components.StudioActionAnimatedKind
+import com.example.ui.components.StudioModuleAction
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.moduleAccentColors
 
@@ -67,34 +69,32 @@ fun ModulesHubScreen(
         StudioTopHeader(
             title = "Studio & DSP Tools",
             subtitle = "26 MODULAR ENGINES · OFFLINE-FIRST & NON-DESTRUCTIVE",
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "studio_quick_access",
+                    label = "Accès rapide",
+                    icon = Icons.Default.Bolt,
                     onClick = onOpenQuickAccess,
-                    modifier = Modifier.testTag("studio_open_quick_access_button")
-                ) {
-                    AnimatedBoltIcon(
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 20.dp,
-                        contentDescription = "Ouvrir Accès rapide"
-                    )
-                }
-                IconButton(
+                    animatedKind = StudioActionAnimatedKind.BOLT,
+                    testTag = "studio_open_quick_access_button"
+                ),
+                StudioModuleAction(
+                    id = "studio_ai_launcher",
+                    label = "Lanceur IA",
+                    icon = Icons.Default.AutoAwesome,
                     onClick = onOpenAiLauncher,
-                    modifier = Modifier.testTag("studio_open_ai_launcher_button")
-                ) {
-                    AnimatedAiSparkleIcon(
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = 20.dp,
-                        contentDescription = "Ouvrir Lanceur IA"
-                    )
-                }
-                IconButton(
+                    animatedKind = StudioActionAnimatedKind.SPARKLE,
+                    testTag = "studio_open_ai_launcher_button"
+                ),
+                StudioModuleAction(
+                    id = "studio_options",
+                    label = "Options unifiées",
+                    icon = Icons.Default.Tune,
                     onClick = onOpenOptions,
-                    modifier = Modifier.testTag("studio_open_options_button")
-                ) {
-                    Icon(Icons.Default.Tune, contentDescription = "Ouvrir Options unifiées")
-                }
-            }
+                    animatedKind = StudioActionAnimatedKind.GEAR,
+                    testTag = "studio_open_options_button"
+                )
+            )
         )
 
         Box(

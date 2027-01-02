@@ -47,6 +47,7 @@ import com.example.core.models.LibraryDisplayStyle
 import com.example.core.models.MiniPlayerStyle
 import com.example.core.models.PlayerPresentationMode
 import com.example.core.playback.FloatingOverlayService
+import com.example.core.runtime.DspPerformanceProfile
 import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.core.runtime.PerformanceMode
 import com.example.core.storage.UaoStorageManager
@@ -54,6 +55,9 @@ import com.example.data.db.WatchedFolderEntity
 import com.example.data.prefs.AppExperienceTier
 import com.example.data.prefs.UaoPreferences
 import com.example.data.prefs.UiExperienceMode
+import com.example.ui.components.StudioActionAnimatedKind
+import com.example.ui.components.StudioModuleAction
+import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.UaoThemeId
 import java.io.File
@@ -139,6 +143,7 @@ fun OptionsScreen(
     onOpenHelpAbout: () -> Unit = {},
     onOpenAboutMe: () -> Unit = onOpenHelpAbout,
     onSelectThemeId: (UaoThemeId) -> Unit = {},
+    onSetDspPerformanceProfile: (DspPerformanceProfile) -> Unit = {},
     onMessage: (String) -> Unit = {},
     onNavigateBack: (() -> Unit)? = null
 ) {
@@ -192,6 +197,9 @@ fun OptionsScreen(
     var selectedPerf by remember(prefs.performanceMode) {
         mutableStateOf(PerformanceMode.entries.firstOrNull { it.name == prefs.performanceMode } ?: PerformanceMode.AUTO)
     }
+    var selectedDspProfile by remember(prefs.dspPerformanceProfile) {
+        mutableStateOf(DspPerformanceProfile.fromId(prefs.dspPerformanceProfile))
+    }
     var manualChunkFrames by remember(prefs.manualChunkFrames) { mutableIntStateOf(prefs.manualChunkFrames) }
     var manualParallelWorkers by remember(prefs.manualParallelWorkers) { mutableIntStateOf(prefs.manualParallelWorkers) }
     var manualMaxRamMb by remember(prefs.manualMaxRamMb) { mutableIntStateOf(prefs.manualMaxRamMb) }
@@ -235,7 +243,7 @@ fun OptionsScreen(
         return secMatch && textMatch
     }
     val hasPendingChanges = remember(
-        selectedTheme, selectedExp, selectedPerf, manualChunkFrames, manualParallelWorkers, manualMaxRamMb,
+        selectedTheme, selectedExp, selectedPerf, selectedDspProfile, manualChunkFrames, manualParallelWorkers, manualMaxRamMb,
         targetLufs, ceilingDbtp, monoMakerHz, loudnessMatchAb, autoCleanTemp, unloadIdleModels,
         playerMode, playerVolume, defaultPlaybackSpeed, playerAutoPlayNext, libraryDisplayStyle,
         floatingMenuEnabled, floatingPlayerDefaultVisible, compactUiDensity, showTelemetryBadges,
@@ -244,6 +252,7 @@ fun OptionsScreen(
         selectedTheme != UaoThemeId.fromId(prefs.themeId, prefs.darkTheme) ||
             selectedExp != UiExperienceMode.fromId(prefs.uiExperienceMode) ||
             selectedPerf != (PerformanceMode.entries.firstOrNull { it.name == prefs.performanceMode } ?: PerformanceMode.AUTO) ||
+            selectedDspProfile != DspPerformanceProfile.fromId(prefs.dspPerformanceProfile) ||
             manualChunkFrames != prefs.manualChunkFrames ||
             manualParallelWorkers != prefs.manualParallelWorkers ||
             manualMaxRamMb != prefs.manualMaxRamMb ||
@@ -279,57 +288,34 @@ fun OptionsScreen(
         onSelectThemeId(nextTheme)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Réglages UAO", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "Thème actif : ${selectedTheme.label} · ${if (selectedTheme.isDark) "Sombre" else "Clair"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                navigationIcon = {
-                    if (onNavigateBack != null) {
-                        IconButton(onClick = onNavigateBack, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = toggleQuickMonochrome,
-                        modifier = Modifier.size(48.dp).testTag("options_topbar_mono_toggle")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Contrast,
-                            contentDescription = if (selectedTheme.isMonochrome) "Quitter le thème monochrome" else "Activer le thème monochrome",
-                            tint = if (selectedTheme.isMonochrome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenQuickAccess,
-                        modifier = Modifier.size(48.dp).testTag("options_topbar_quick_access")
-                    ) {
-                        com.example.ui.components.AnimatedBoltIcon(
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 22.dp,
-                            contentDescription = "Accès rapide et thèmes"
-                        )
-                    }
-                }
+    Column(modifier = Modifier.fillMaxSize()) {
+        StudioTopHeader(
+            title = "Réglages UAO",
+            subtitle = "Thème actif : ${selectedTheme.label} · ${if (selectedTheme.isDark) "Sombre" else "Clair"}",
+            onBack = onNavigateBack,
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "options_mono",
+                    label = if (selectedTheme.isMonochrome) "Quitter Monochrome" else "Mode Monochrome",
+                    icon = Icons.Default.Contrast,
+                    onClick = toggleQuickMonochrome,
+                    highlighted = selectedTheme.isMonochrome,
+                    collapseOnClick = false,
+                    testTag = "options_topbar_mono_toggle"
+                ),
+                StudioModuleAction(
+                    id = "options_quick_access",
+                    label = "Accès rapide",
+                    icon = Icons.Default.Bolt,
+                    onClick = onOpenQuickAccess,
+                    animatedKind = StudioActionAnimatedKind.BOLT,
+                    testTag = "options_topbar_quick_access"
+                )
             )
-        }
-    ) { padding ->
+        )
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
@@ -1012,6 +998,43 @@ fun OptionsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            val effectiveDsp = HardwareAdaptationEngine.resolveEffectiveConfig(
+                                profile = hwProfile,
+                                performanceMode = selectedPerf,
+                                dspProfile = selectedDspProfile,
+                                manualChunkFrames = manualChunkFrames,
+                                manualParallelWorkers = manualParallelWorkers,
+                                manualMaxRamMb = manualMaxRamMb,
+                                unloadIdleModels = unloadIdleModels,
+                                lowRamMode = prefs.lowRamMode
+                            )
+                            Text(
+                                stringResource(R.string.perf_profile_heading),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(DspPerformanceProfile.entries, key = { it.id }) { dspProf ->
+                                    val profLabel = when (dspProf) {
+                                        DspPerformanceProfile.FAST -> stringResource(R.string.perf_profile_fast)
+                                        DspPerformanceProfile.BALANCED -> stringResource(R.string.perf_profile_balanced)
+                                        DspPerformanceProfile.QUALITY -> stringResource(R.string.perf_profile_quality)
+                                        DspPerformanceProfile.CUSTOM -> stringResource(R.string.perf_profile_custom)
+                                    }
+                                    FilterChip(
+                                        selected = selectedDspProfile == dspProf,
+                                        onClick = { selectedDspProfile = dspProf },
+                                        label = { Text(profLabel, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("options_dsp_profile_${dspProf.id.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(
+                                "${effectiveDsp.chunkFrames} frames/bloc · ${effectiveDsp.parallelWorkers} worker(s) · RAM ${hwProfile.totalRamMb} Mo (${hwProfile.ramTier.label})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text("Mode de performance : ${selectedPerf.label}", style = MaterialTheme.typography.labelMedium)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(
@@ -1031,12 +1054,15 @@ fun OptionsScreen(
                                     )
                                 }
                             }
-                            Text("Taille de blocs DSP manuelle : ${if (manualChunkFrames == 0) "Auto" else "$manualChunkFrames frames"}", style = MaterialTheme.typography.bodySmall)
+                            Text("Taille de blocs DSP manuelle : ${if (manualChunkFrames == 0) "Auto (${effectiveDsp.chunkFrames})" else "$manualChunkFrames frames"}", style = MaterialTheme.typography.bodySmall)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(listOf(0, 512, 1024, 2048, 4096), key = { it }) { sz ->
                                     FilterChip(
                                         selected = manualChunkFrames == sz,
-                                        onClick = { manualChunkFrames = sz },
+                                        onClick = {
+                                            manualChunkFrames = sz
+                                            if (sz > 0) selectedDspProfile = DspPerformanceProfile.CUSTOM
+                                        },
                                         label = { Text(if (sz == 0) "Auto" else "$sz", style = MaterialTheme.typography.labelSmall) },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     )
@@ -1226,6 +1252,7 @@ fun OptionsScreen(
                                 playerMode,
                                 playerVolume
                             )
+                            onSetDspPerformanceProfile(selectedDspProfile)
                             onSaveExtendedOptions(
                                 libraryDisplayStyle,
                                 floatingMenuEnabled,

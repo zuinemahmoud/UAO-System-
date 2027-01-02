@@ -2,6 +2,7 @@
     <string name="app_name">UAO System</string>
     <string name="nav_dashboard">Home</string>
     <string name="nav_library">Library</string>
+    <string name="nav_output">Output</string>
     <string name="nav_modules">Modules</string>
     <string name="nav_tools">Tools</string>
     <string name="nav_workflow">Workflow</string>
@@ -160,4 +161,71 @@
     <string name="widget_studio_description">UAO System studio transport, active track &amp; Quick Actions launcher</string>
     <string name="widget_idle_title">UAO Studio ready</string>
     <string name="widget_idle_subtitle">Tap to open library or Quick Actions</string>
+
+    <!-- LOT 1: Cleaning Profiles -->
+    <string name="clean_profiles_heading">QUICK CLEANING PROFILES</string>
+    <string name="clean_stages_active_fmt">%1$d/8 active stages</string>
+    <string name="clean_profile_light">Clean Light</string>
+    <string name="clean_profile_balanced">Clean Balanced</string>
+    <string name="clean_profile_deep">Clean Deep</string>
+    <string name="clean_profile_custom">Clean Custom</string>
+    <string name="clean_profile_gentle">Gentle</string>
+    <string name="clean_profile_voice">Voice / Podcast</string>
+    <string name="clean_profile_repair">Clips / Vinyl</string>
+    <string name="clean_profile_prominence">Anti-Prominence</string>
+    <string name="clean_profile_studio">Studio</string>
+
+    <!-- LOT 2: Analysis & Quick Mastering References -->
+    <string name="analyze_lufs_sub_fmt">ST %1$.1f · M max %2$.1f</string>
+    <string name="analyze_balance_lr">Balance L/R</string>
+    <string name="analyze_balance_centered">Centered</string>
+    <string name="analyze_balance_left">Left-heavy</string>
+    <string name="analyze_balance_right">Right-heavy</string>
+    <string name="master_quick_refs_heading">QUICK MASTERING REFERENCES</string>
+    <string name="master_quick_refs_hint">Adapts to source track analysis · Editable · Preserves 8 protected styles</string>
+
+    <!-- LOT 3: Non-destructive vs Destructive Write Modes -->
+    <string name="write_mode_heading">FILE WRITE MODE</string>
+    <string name="write_mode_batch_heading">BATCH WRITE MODE</string>
+    <string name="write_mode_non_destructive">Non-destructive</string>
+    <string name="write_mode_destructive">Destructive replace</string>
+    <string name="write_mode_non_destructive_hint">Original preserved intact. Creates a new version in OUTPUT/ for history and A/B comparison.</string>
+    <string name="write_mode_destructive_hint">Replaces the original ONLY after temporary render, integrity check, format/read check, and verified backup. Rolls back automatically on failure.</string>
+    <string name="write_mode_keep_backup_label">Keep a permanent backup copy in BACKUPS/</string>
+    <string name="write_mode_lossy_warning">Lossy re-encoding (%1$s) degrades audio quality cumulatively. Prefer WAV or FLAC when editing.</string>
+    <string name="write_mode_confirm_title">Enable destructive replacement?</string>
+    <string name="write_mode_confirm_body">The original file will be replaced after validation. A verified backup copy is created before swapping and restored automatically if any error occurs. Deletion remains a separate, recoverable action.</string>
+    <string name="write_mode_confirm_action">Enable replace mode</string>
+    <string name="write_mode_cancel_action">Keep safe mode</string>
+    <string name="trash_deleted_msg">Moved %1$s to Trash</string>
+    <string name="trash_restore_action">Restore</string>
+    <string name="trash_restored_msg">Restored %1$s</string>
+
+    <!-- LOT 4: Batch Processing & Multi-selection -->
+    <string name="batch_pause_action">Pause</string>
+    <string name="batch_resume_action">Resume</string>
+    <string name="batch_retry_failed_action">Retry failed (%1$d)</string>
+    <string name="batch_paused_status">Queue paused — completed tracks are saved in Room.</string>
+    <string name="export_native_only_note">Showing natively encodable formats only</string>
+
+    <!-- LOT 5: Library, Quick Actions & Multi-Selection -->
+    <string name="library_multi_selected_fmt">%1$d selected</string>
+    <string name="library_select_all">All</string>
+    <string name="library_clear_selection">Clear</string>
+    <string name="library_quick_actions_heading">LIBRARY QUICK ACTIONS</string>
+    <string name="library_customize_action">Customize</string>
+    <string name="library_search_placeholder">Search title, artist, album, or format…</string>
+
+    <!-- LOT 6: Provenance & Measured vs Unconfirmed Metrics -->
+    <string name="metrics_provenance_measured">Measured · BS.1770-4 / FIR 4× · %1$s</string>
+    <string name="metrics_provenance_cached">Cached summary · Re-analyze to confirm</string>
+    <string name="metrics_provenance_unconfirmed">To confirm · Run Analyze for real metrics</string>
+    <string name="metrics_provenance_lossy_note">Lossy decoded via MediaCodec</string>
+
+    <!-- LOT 8: Performance & Stability -->
+    <string name="perf_profile_heading">DSP Processing Profile (Memory-Bounded)</string>
+    <string name="perf_profile_fast">Fast</string>
+    <string name="perf_profile_balanced">Balanced</string>
+    <string name="perf_profile_quality">Quality</string>
+    <string name="perf_profile_custom">Custom</string>
 </resources>

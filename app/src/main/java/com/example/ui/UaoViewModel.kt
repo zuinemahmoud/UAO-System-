@@ -38,6 +38,9 @@ import com.example.core.reports.AudioAuditReportGenerator
 import com.example.core.reports.AuditExportBundle
 import com.example.core.reports.ComprehensiveAuditReport
 import com.example.core.reports.UaoJsonReportBuilder
+import com.example.core.runtime.DspPerformanceProfile
+import com.example.core.runtime.HardwareAdaptationEngine
+import com.example.core.runtime.PerformanceMode
 import com.example.core.security.PathSecurity
 import com.example.core.storage.PortableProfileManager
 import com.example.core.watermark.WatermarkEngine
@@ -63,7 +66,10 @@ data class ActiveJobState(
     val moduleTitle: String = "",
     val stage: String = "",
     val progress: Float = 0f,
-    val moduleType: ModuleType? = null
+    val moduleType: ModuleType? = null,
+    val startedAtMs: Long = 0L,
+    val fileLabel: String = "",
+    val engineName: String = ""
 ) {
     /**
      * Infers the owning module from explicit [moduleType] or [moduleTitle] so the
@@ -123,6 +129,7 @@ data class UaoUiState(
     val pipelineConfig: PipelineConfig = PipelineConfig(),
     val batchQueue: List<BatchQueueItem> = emptyList(),
     val batchModule: ModuleType = ModuleType.MASTER,
+    val batchPaused: Boolean = false,
     val activeJob: ActiveJobState = ActiveJobState(),
     val pendingPlan: ProcessingPlan? = null,
     val activePlaylistId: Long? = null,
@@ -167,6 +174,11 @@ data class UaoUiState(
     val queueCurrentIndex: Int = -1,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val shuffleEnabled: Boolean = false,
+    // --- LOT 3: Write Mode (Non-destructive default / opt-in Destructive replace) & Recoverable Trash ---
+    val processingWriteMode: com.example.core.storage.ProcessingWriteMode = com.example.core.storage.ProcessingWriteMode.NON_DESTRUCTIVE,
+    val keepOriginalBackup: Boolean = true,
+    val batchWriteMode: com.example.core.storage.ProcessingWriteMode = com.example.core.storage.ProcessingWriteMode.NON_DESTRUCTIVE,
+    val lastTrashedTrack: Pair<AudioTrackItem, com.example.core.storage.TrashedTrackRecord>? = null,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -274,6 +286,7 @@ class UaoViewModel(
     private var aiJob: Job? = null
     private var playlistTracksJob: Job? = null
     private val cancelFlag = AtomicBoolean(false)
+    private val batchPausedFlag = AtomicBoolean(false)
     private var pendingAction: (() -> Unit)? = null
     private var aiActionUndoSnapshot: AiActionUndoSnapshot? = null
 
@@ -284,6 +297,12 @@ class UaoViewModel(
         UaoPlaybackService.onTogglePauseCallback = { togglePause() }
         UaoPlaybackService.onSeekCallback = { ms -> seekPlayback(ms) }
         UaoPlaybackService.onStopCallback = { stopPlayback() }
+        viewModelScope.launch {
+            val restored = repository.loadPersistedBatchQueue()
+            if (restored != null && _uiState.value.batchQueue.isEmpty()) {
+                _uiState.update { it.copy(batchModule = restored.first, batchQueue = restored.second) }
+            }
+        }
 
         // Single centralized position poller + periodic resume saver (no per-dialog polling loops)
         positionPollerJob = viewModelScope.launch {
@@ -374,6 +393,11 @@ class UaoViewModel(
             }
             repository.seedDefaultPresetsIfEmpty()
             repository.seedDefaultArtistProfilesIfEmpty()
+            if (savedPrefs?.autoCleanTempOnExit != false) {
+                withContext(Dispatchers.IO) {
+                    repository.storage.purgeStaleTempFiles()
+                }
+            }
             com.example.core.batch.BatchExecutionManager.loadCheckpoint(repository.storage.tempDir)?.let { cp ->
                 if (cp.items.any { it.status == BatchItemStatus.PENDING || it.status == BatchItemStatus.RUNNING }) {
                     _uiState.update { it.copy(batchModule = cp.module, batchQueue = cp.items) }
@@ -481,75 +505,145 @@ class UaoViewModel(
 
     fun clearMultiSelect() = _uiState.update { it.copy(selectedMultiIds = emptySet()) }
 
+    fun selectAllTracks() = _uiState.update {
+        it.copy(selectedMultiIds = tracks.value.map { t -> t.id }.toSet())
+    }
+
+    fun invertMultiSelect(candidateIds: Set<Long>? = null) = _uiState.update { current ->
+        val pool = candidateIds ?: tracks.value.map { it.id }.toSet()
+        val next = pool.filter { it !in current.selectedMultiIds }.toSet()
+        current.copy(selectedMultiIds = next)
+    }
+
+    fun selectTracksByAlbum(album: String) = _uiState.update {
+        val target = album.trim()
+        it.copy(selectedMultiIds = tracks.value.filter { t -> t.album.equals(target, ignoreCase = true) }.map { t -> t.id }.toSet())
+    }
+
+    fun selectTracksByArtist(artist: String) = _uiState.update {
+        val target = artist.trim()
+        it.copy(selectedMultiIds = tracks.value.filter { t -> t.artist.equals(target, ignoreCase = true) }.map { t -> t.id }.toSet())
+    }
+
+    fun selectTracksByFolder(category: String) = _uiState.update {
+        val target = category.trim()
+        it.copy(selectedMultiIds = tracks.value.filter { t -> t.folderCategory.equals(target, ignoreCase = true) }.map { t -> t.id }.toSet())
+    }
+
+    fun selectTracksByPlaylist(playlistTrackIds: Set<Long>) = _uiState.update {
+        it.copy(selectedMultiIds = tracks.value.filter { t -> t.id in playlistTrackIds }.map { t -> t.id }.toSet())
+    }
+
+    fun toggleBatchPause() {
+        val next = !batchPausedFlag.get()
+        batchPausedFlag.set(next)
+        _uiState.update { it.copy(batchPaused = next) }
+    }
+
+    fun retryFailedBatchItems() {
+        val updated = _uiState.value.batchQueue.map { item ->
+            if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELED) {
+                item.copy(status = BatchItemStatus.PENDING, progress = 0f, message = "")
+            } else item
+        }
+        val module = _uiState.value.batchModule
+        _uiState.update { it.copy(batchQueue = updated, batchPaused = false) }
+        batchPausedFlag.set(false)
+        viewModelScope.launch { repository.persistBatchQueue(module, updated) }
+    }
+
+    private fun activeTrackForStaging(): AudioTrackItem? =
+        _uiState.value.selectedTrackId?.let { id -> tracks.value.firstOrNull { it.id == id } } ?: tracks.value.firstOrNull()
+
+    private fun stageCleanDiffsIfChanged(prev: CleanParams, params: CleanParams) {
+        val tr = activeTrackForStaging() ?: return
+        if (prev == params) return
+        val diffs = buildList {
+            if (prev.deClipEnabled != params.deClipEnabled) add(com.example.core.jobs.PendingParamDiff("deClip", "De-Clip", "${prev.deClipEnabled}", "${params.deClipEnabled}"))
+            if (prev.deHumEnabled != params.deHumEnabled || prev.deHumHz != params.deHumHz) add(com.example.core.jobs.PendingParamDiff("deHum", "De-Hum", "${if (prev.deHumEnabled) "${prev.deHumHz}Hz" else "OFF"}", "${if (params.deHumEnabled) "${params.deHumHz}Hz" else "OFF"}"))
+            if (prev.highPassEnabled != params.highPassEnabled || prev.highPassHz != params.highPassHz) add(com.example.core.jobs.PendingParamDiff("hpf", "HPF", "${if (prev.highPassEnabled) "${prev.highPassHz.toInt()} Hz" else "OFF"}", "${if (params.highPassEnabled) "${params.highPassHz.toInt()} Hz" else "OFF"}"))
+            if (prev.clickRepairEnabled != params.clickRepairEnabled || prev.clickSensitivity != params.clickSensitivity) add(com.example.core.jobs.PendingParamDiff("click", "Réparation clics", "${if (prev.clickRepairEnabled) "${(prev.clickSensitivity * 100).toInt()}%" else "OFF"}", "${if (params.clickRepairEnabled) "${(params.clickSensitivity * 100).toInt()}%" else "OFF"}"))
+            if (prev.noiseGateEnabled != params.noiseGateEnabled || prev.noiseGateThresholdDb != params.noiseGateThresholdDb) add(com.example.core.jobs.PendingParamDiff("gate", "Noise Gate", "${if (prev.noiseGateEnabled) "${prev.noiseGateThresholdDb.toInt()} dB" else "OFF"}", "${if (params.noiseGateEnabled) "${params.noiseGateThresholdDb.toInt()} dB" else "OFF"}"))
+            if (prev.removeDcOffset != params.removeDcOffset) add(com.example.core.jobs.PendingParamDiff("dc", "DC Offset", "${prev.removeDcOffset}", "${params.removeDcOffset}"))
+            if (prev.trimEdges != params.trimEdges) add(com.example.core.jobs.PendingParamDiff("trim", "Trim Silences", "${prev.trimEdges}", "${params.trimEdges}"))
+            if (prev.spectralProminenceEnabled != params.spectralProminenceEnabled || prev.spectralProminenceStrength != params.spectralProminenceStrength || prev.spectralProminenceThresholdDb != params.spectralProminenceThresholdDb) {
+                add(
+                    com.example.core.jobs.PendingParamDiff(
+                        "prominence",
+                        "Anti-Prominence",
+                        if (prev.spectralProminenceEnabled) "${(prev.spectralProminenceStrength * 100).toInt()}% (+${"%.1f".format(prev.spectralProminenceThresholdDb)} dB)" else "OFF",
+                        if (params.spectralProminenceEnabled) "${(params.spectralProminenceStrength * 100).toInt()}% (+${"%.1f".format(params.spectralProminenceThresholdDb)} dB)" else "OFF"
+                    )
+                )
+            }
+        }.ifEmpty {
+            listOf(com.example.core.jobs.PendingParamDiff("clean_cfg", "Paramètres Cleaning", "Précédent", "Modifié"))
+        }
+        com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
+            fileId = tr.id.toString(),
+            fileName = tr.displayName,
+            moduleId = ModuleType.CLEANING.id,
+            moduleLabel = "Cleaning",
+            diffs = diffs
+        )
+    }
+
+    private fun stageMasterDiffsIfChanged(prev: MasterParams, params: MasterParams) {
+        val tr = activeTrackForStaging() ?: return
+        if (prev == params) return
+        val diffs = buildList {
+            if (prev.targetLufs != params.targetLufs) add(com.example.core.jobs.PendingParamDiff("lufs", "LUFS cible", "${prev.targetLufs}", "${params.targetLufs}"))
+            if (prev.ceilingDbtp != params.ceilingDbtp) add(com.example.core.jobs.PendingParamDiff("ceiling", "Plafond True Peak", "${prev.ceilingDbtp} dBTP", "${params.ceilingDbtp} dBTP"))
+            if (prev.compRatio != params.compRatio) add(com.example.core.jobs.PendingParamDiff("ratio", "Ratio comp.", "${prev.compRatio}:1", "${params.compRatio}:1"))
+            if (prev.stereoWidth != params.stereoWidth) add(com.example.core.jobs.PendingParamDiff("width", "Largeur stéréo", "${(prev.stereoWidth * 100).toInt()}%", "${(params.stereoWidth * 100).toInt()}%"))
+        }.ifEmpty {
+            listOf(com.example.core.jobs.PendingParamDiff("master_cfg", "Paramètres Mastering", prev.presetName, params.presetName))
+        }
+        com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
+            fileId = tr.id.toString(),
+            fileName = tr.displayName,
+            moduleId = ModuleType.MASTER.id,
+            moduleLabel = "Mastering",
+            diffs = diffs
+        )
+    }
+
+    private fun stageEnhanceDiffsIfChanged(prev: EnhanceParams, params: EnhanceParams) {
+        val tr = activeTrackForStaging() ?: return
+        if (prev == params) return
+        val diffs = buildList {
+            if (prev.warmthDb != params.warmthDb) add(com.example.core.jobs.PendingParamDiff("warmth", "Chaleur", "${prev.warmthDb} dB", "${params.warmthDb} dB"))
+            if (prev.clarityDb != params.clarityDb) add(com.example.core.jobs.PendingParamDiff("clarity", "Clarté", "${prev.clarityDb} dB", "${params.clarityDb} dB"))
+            if (prev.presenceDb != params.presenceDb) add(com.example.core.jobs.PendingParamDiff("presence", "Présence", "${prev.presenceDb} dB", "${params.presenceDb} dB"))
+            if (prev.stereoWidth != params.stereoWidth) add(com.example.core.jobs.PendingParamDiff("width", "Largeur stéréo", "${(prev.stereoWidth * 100).toInt()}%", "${(params.stereoWidth * 100).toInt()}%"))
+        }.ifEmpty {
+            listOf(com.example.core.jobs.PendingParamDiff("enhance_cfg", "Paramètres Enhance", prev.profileName, params.profileName))
+        }
+        com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
+            fileId = tr.id.toString(),
+            fileName = tr.displayName,
+            moduleId = ModuleType.ENHANCE.id,
+            moduleLabel = "Enhance",
+            diffs = diffs
+        )
+    }
+
     fun updateCleanParams(params: CleanParams) {
         val prev = _uiState.value.cleanParams
         _uiState.update { it.copy(cleanParams = params) }
-        val tr = _uiState.value.selectedTrackId?.let { id -> tracks.value.firstOrNull { it.id == id } } ?: tracks.value.firstOrNull()
-        if (tr != null && prev != params) {
-            val diffs = buildList {
-                if (prev.deClipEnabled != params.deClipEnabled) add(com.example.core.jobs.PendingParamDiff("deClip", "De-Clip", "${prev.deClipEnabled}", "${params.deClipEnabled}"))
-                if (prev.deHumEnabled != params.deHumEnabled) add(com.example.core.jobs.PendingParamDiff("deHum", "De-Hum", "${prev.deHumEnabled}", "${params.deHumEnabled}"))
-                if (prev.highPassHz != params.highPassHz) add(com.example.core.jobs.PendingParamDiff("hpf", "HPF", "${prev.highPassHz.toInt()} Hz", "${params.highPassHz.toInt()} Hz"))
-                if (prev.clickRepairEnabled != params.clickRepairEnabled) add(com.example.core.jobs.PendingParamDiff("click", "Réparation clics", "${prev.clickRepairEnabled}", "${params.clickRepairEnabled}"))
-                if (prev.noiseGateEnabled != params.noiseGateEnabled) add(com.example.core.jobs.PendingParamDiff("gate", "Noise Gate", "${prev.noiseGateEnabled}", "${params.noiseGateEnabled}"))
-                if (prev.removeDcOffset != params.removeDcOffset) add(com.example.core.jobs.PendingParamDiff("dc", "DC Offset", "${prev.removeDcOffset}", "${params.removeDcOffset}"))
-            }.ifEmpty {
-                listOf(com.example.core.jobs.PendingParamDiff("clean_cfg", "Paramètres Cleaning", "Précédent", "Modifié"))
-            }
-            com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
-                fileId = tr.id.toString(),
-                fileName = tr.displayName,
-                moduleId = ModuleType.CLEANING.id,
-                moduleLabel = "Cleaning",
-                diffs = diffs
-            )
-        }
+        stageCleanDiffsIfChanged(prev, params)
     }
 
     fun updateMasterParams(params: MasterParams) {
         val prev = _uiState.value.masterParams
         _uiState.update { it.copy(masterParams = params) }
-        val tr = _uiState.value.selectedTrackId?.let { id -> tracks.value.firstOrNull { it.id == id } } ?: tracks.value.firstOrNull()
-        if (tr != null && prev != params) {
-            val diffs = buildList {
-                if (prev.targetLufs != params.targetLufs) add(com.example.core.jobs.PendingParamDiff("lufs", "LUFS cible", "${prev.targetLufs}", "${params.targetLufs}"))
-                if (prev.ceilingDbtp != params.ceilingDbtp) add(com.example.core.jobs.PendingParamDiff("ceiling", "Plafond True Peak", "${prev.ceilingDbtp} dBTP", "${params.ceilingDbtp} dBTP"))
-                if (prev.compRatio != params.compRatio) add(com.example.core.jobs.PendingParamDiff("ratio", "Ratio comp.", "${prev.compRatio}:1", "${params.compRatio}:1"))
-                if (prev.stereoWidth != params.stereoWidth) add(com.example.core.jobs.PendingParamDiff("width", "Largeur stéréo", "${(prev.stereoWidth * 100).toInt()}%", "${(params.stereoWidth * 100).toInt()}%"))
-            }.ifEmpty {
-                listOf(com.example.core.jobs.PendingParamDiff("master_cfg", "Paramètres Mastering", prev.presetName, params.presetName))
-            }
-            com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
-                fileId = tr.id.toString(),
-                fileName = tr.displayName,
-                moduleId = ModuleType.MASTER.id,
-                moduleLabel = "Mastering",
-                diffs = diffs
-            )
-        }
+        stageMasterDiffsIfChanged(prev, params)
     }
 
     fun updateEnhanceParams(params: EnhanceParams) {
         val prev = _uiState.value.enhanceParams
         _uiState.update { it.copy(enhanceParams = params) }
-        val tr = _uiState.value.selectedTrackId?.let { id -> tracks.value.firstOrNull { it.id == id } } ?: tracks.value.firstOrNull()
-        if (tr != null && prev != params) {
-            val diffs = buildList {
-                if (prev.warmthDb != params.warmthDb) add(com.example.core.jobs.PendingParamDiff("warmth", "Chaleur", "${prev.warmthDb} dB", "${params.warmthDb} dB"))
-                if (prev.clarityDb != params.clarityDb) add(com.example.core.jobs.PendingParamDiff("clarity", "Clarté", "${prev.clarityDb} dB", "${params.clarityDb} dB"))
-                if (prev.presenceDb != params.presenceDb) add(com.example.core.jobs.PendingParamDiff("presence", "Présence", "${prev.presenceDb} dB", "${params.presenceDb} dB"))
-                if (prev.stereoWidth != params.stereoWidth) add(com.example.core.jobs.PendingParamDiff("width", "Largeur stéréo", "${(prev.stereoWidth * 100).toInt()}%", "${(params.stereoWidth * 100).toInt()}%"))
-            }.ifEmpty {
-                listOf(com.example.core.jobs.PendingParamDiff("enhance_cfg", "Paramètres Enhance", prev.profileName, params.profileName))
-            }
-            com.example.core.jobs.SmartActionCenterStore.stagePendingChanges(
-                fileId = tr.id.toString(),
-                fileName = tr.displayName,
-                moduleId = ModuleType.ENHANCE.id,
-                moduleLabel = "Enhance",
-                diffs = diffs
-            )
-        }
+        stageEnhanceDiffsIfChanged(prev, params)
     }
     fun updateExportParams(params: ExportParams) = _uiState.update { it.copy(exportParams = params) }
     fun updateMetadataDraft(draft: MetadataDraft) = _uiState.update { it.copy(metadataDraft = draft) }
@@ -561,28 +655,30 @@ class UaoViewModel(
     fun setCompareC(id: Long?) = _uiState.update { it.copy(compareTrackCId = id) }
     fun toggleLoudnessMatchAb() = _uiState.update { it.copy(loudnessMatchAb = !it.loudnessMatchAb) }
 
-    fun applyEnhanceProfile(profile: EnhanceProfile) = _uiState.update {
-        it.copy(
-            enhanceParams = it.enhanceParams.copy(
-                profileName = profile.label,
-                warmthDb = profile.warmthDb,
-                presenceDb = profile.presenceDb,
-                clarityDb = profile.clarityDb,
-                exciterAmount = profile.exciter,
-                transientPunch = profile.transientPunch,
-                stereoWidth = profile.stereoWidth
-            )
+    fun applyEnhanceProfile(profile: EnhanceProfile) {
+        val prev = _uiState.value.enhanceParams
+        val next = prev.copy(
+            profileName = profile.label,
+            warmthDb = profile.warmthDb,
+            presenceDb = profile.presenceDb,
+            clarityDb = profile.clarityDb,
+            exciterAmount = profile.exciter,
+            transientPunch = profile.transientPunch,
+            stereoWidth = profile.stereoWidth
         )
+        _uiState.update { it.copy(enhanceParams = next) }
+        stageEnhanceDiffsIfChanged(prev, next)
     }
 
-    fun applyPlatformTarget(target: MasteringPlatformTarget) = _uiState.update {
-        it.copy(
-            masterParams = it.masterParams.copy(
-                presetName = "Target · ${target.label}",
-                targetLufs = target.targetLufs,
-                ceilingDbtp = target.ceilingDbtp
-            )
+    fun applyPlatformTarget(target: MasteringPlatformTarget) {
+        val prev = _uiState.value.masterParams
+        val next = prev.copy(
+            presetName = "Target · ${target.label}",
+            targetLufs = target.targetLufs,
+            ceilingDbtp = target.ceilingDbtp
         )
+        _uiState.update { it.copy(masterParams = next) }
+        stageMasterDiffsIfChanged(prev, next)
     }
 
     fun loadMasterMatchReference(track: AudioTrackItem?) {
@@ -604,7 +700,8 @@ class UaoViewModel(
                 track = track,
                 lowRamMode = preferences.value.lowRamMode,
                 isCancelled = { cancelFlag.get() },
-                saveReport = false
+                saveReport = false,
+                chunkFramesOverride = resolvedChunkFrames()
             )
             _uiState.update {
                 it.copy(
@@ -750,15 +847,40 @@ class UaoViewModel(
         _aiState.value = AiUiState.Loading
         aiJob = viewModelScope.launch {
             try {
+                var analysisForSuggestion = _uiState.value.latestAnalysis
+                if (analysisForSuggestion == null) {
+                    val tr = selectedTrack()
+                    if (tr != null && File(tr.filePath).exists()) {
+                        val measured = try {
+                            repository.analyzeTrack(
+                                track = tr,
+                                silenceThresholdDb = _uiState.value.cleanParams.silenceDetectThresholdDb.toDouble(),
+                                silenceMinMs = _uiState.value.cleanParams.silenceMinDurationMs,
+                                lowRamMode = preferences.value.lowRamMode,
+                                isCancelled = { false },
+                                saveReport = false,
+                                chunkFramesOverride = resolvedChunkFrames()
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (measured != null) {
+                            analysisForSuggestion = measured
+                            _uiState.update { it.copy(latestAnalysis = measured) }
+                        }
+                    }
+                }
                 val (rationale, suggested) = UaoAiService.suggestCleanParams(
                     context = repository.storage.appContext,
                     goalPrompt = trimmed,
                     baseParams = _uiState.value.cleanParams,
-                    analysis = _uiState.value.latestAnalysis
+                    analysis = analysisForSuggestion
                 )
                 val actions = UaoAiService.evaluateSmartActions(
                     context = repository.storage.appContext,
-                    analysis = _uiState.value.latestAnalysis,
+                    analysis = analysisForSuggestion,
                     goalPrompt = trimmed,
                     externalResponseText = null,
                     providerLabel = "UAO Smart Intelligence (Hors ligne)"
@@ -801,9 +923,10 @@ class UaoViewModel(
                 cleanParams = suggested,
                 canUndoAiAction = true,
                 lastAppliedAiSummary = "Réglages Cleaning IA appliqués",
-                snackbarMessage = "Réglages Cleaning IA appliqués (Annuler disponible)"
+                snackbarMessage = "Réglages Cleaning IA appliqués (vérifiez Calculs ou lancez Cleaning)"
             )
         }
+        stageCleanDiffsIfChanged(cur.cleanParams, suggested)
     }
 
     fun applyCleaningProfilePreset(profileId: String) {
@@ -827,6 +950,7 @@ class UaoViewModel(
                 snackbarMessage = "$label appliqué — vérifiez puis lancez Cleaning."
             )
         }
+        stageCleanDiffsIfChanged(cur.cleanParams, nextParams)
     }
 
     fun updateRecommendedActionParam(
@@ -914,9 +1038,16 @@ class UaoViewModel(
                 enhanceParams = patch.updatedEnhance ?: it.enhanceParams,
                 canUndoAiAction = true,
                 lastAppliedAiSummary = patch.summary,
-                snackbarMessage = "Action appliquée : ${patch.summary}"
+                snackbarMessage = if (executeImmediately) {
+                    "Action appliquée et lancée : ${patch.summary}"
+                } else {
+                    "Action préparée : ${patch.summary} (ouvrez Calculs ou Workflow pour lancer)"
+                }
             )
         }
+        patch.updatedClean?.let { stageCleanDiffsIfChanged(cur.cleanParams, it) }
+        patch.updatedMaster?.let { stageMasterDiffsIfChanged(cur.masterParams, it) }
+        patch.updatedEnhance?.let { stageEnhanceDiffsIfChanged(cur.enhanceParams, it) }
         val track = selectedTrack()
         if (executeImmediately && track != null) {
             when (patch.targetModule) {
@@ -955,9 +1086,12 @@ class UaoViewModel(
                 enhanceParams = e,
                 canUndoAiAction = true,
                 lastAppliedAiSummary = "${actions.size} action(s) IA appliquée(s) aux moteurs UAO",
-                snackbarMessage = "${actions.size} action(s) appliquée(s) — lancez Master/Clean ou Prévisualiser."
+                snackbarMessage = "${actions.size} action(s) appliquée(s) — vérifiez Calculs ou Workflow."
             )
         }
+        stageCleanDiffsIfChanged(cur.cleanParams, c)
+        stageMasterDiffsIfChanged(cur.masterParams, m)
+        stageEnhanceDiffsIfChanged(cur.enhanceParams, e)
     }
 
     fun undoLastAiAction() {
@@ -1009,9 +1143,18 @@ class UaoViewModel(
             return
         }
         cancelFlag.set(false)
+        val now = System.currentTimeMillis()
+        val activeFileLabel = tracks.value.firstOrNull { it.id == _uiState.value.selectedTrackId }?.displayName.orEmpty()
         _uiState.update {
             it.copy(
-                activeJob = ActiveJobState(running = true, moduleTitle = title, stage = "Initializing…", progress = 0.02f),
+                activeJob = ActiveJobState(
+                    running = true,
+                    moduleTitle = title,
+                    stage = "Initialisation…",
+                    progress = 0.02f,
+                    startedAtMs = now,
+                    fileLabel = activeFileLabel
+                ),
                 errorMessage = null
             )
         }
@@ -1070,7 +1213,8 @@ class UaoViewModel(
                 silenceMinMs = _uiState.value.cleanParams.silenceMinDurationMs,
                 lowRamMode = preferences.value.lowRamMode,
                 isCancelled = { cancelFlag.get() },
-                onProgress = { p -> setProgress(p, "Analyzing PCM & BS.1770 loudness…") }
+                onProgress = { p -> setProgress(p, "Analyzing PCM & BS.1770 loudness…") },
+                chunkFramesOverride = resolvedChunkFrames()
             )
             _uiState.update {
                 it.copy(
@@ -1092,6 +1236,7 @@ class UaoViewModel(
             if (p.clickRepairEnabled) add("Detect & interpolate impulse clicks (sensitivity ${(p.clickSensitivity * 100).toInt()}%)")
             if (p.noiseGateEnabled) add("Apply soft noise gate (${p.noiseGateThresholdDb.toInt()} dB)")
             if (p.trimEdges) add("Trim leading/trailing silence (< ${p.silenceDetectThresholdDb.toInt()} dB)")
+            if (p.spectralProminenceEnabled) add("Attenuate narrowband spectral prominence via 1024-pt STFT (${(p.spectralProminenceStrength * 100).toInt()}%, threshold +${"%.1f".format(p.spectralProminenceThresholdDb)} dB)")
             add("Atomic write + full post-render DSP re-analysis")
         }
         return ProcessingPlan(
@@ -1115,18 +1260,33 @@ class UaoViewModel(
                     params = params,
                     lowRamMode = preferences.value.lowRamMode,
                     isCancelled = { cancelFlag.get() },
-                    onProgress = { p, s -> setProgress(p, s) }
+                    onProgress = { p, s -> setProgress(p, s) },
+                    chunkFramesOverride = resolvedChunkFrames()
                 )
                 com.example.core.jobs.SmartActionCenterStore.markResultReady(
                     track.id.toString(),
                     ModuleType.CLEANING.id,
                     outcome.summary
                 )
+                var summary = outcome.summary
+                if (_uiState.value.processingWriteMode == com.example.core.storage.ProcessingWriteMode.DESTRUCTIVE_REPLACE) {
+                    val rep = repository.applySafeDestructiveReplace(
+                        track = track,
+                        outputFile = File(outcome.outputPath),
+                        keepBackup = _uiState.value.keepOriginalBackup,
+                        operationLabel = "CLEAN"
+                    )
+                    summary = if (rep.ok) {
+                        "$summary · Original remplacé${if (rep.backupFile != null) " (backup)" else ""}"
+                    } else {
+                        "$summary · Rollback sûr : ${rep.errorMessage ?: "original intact"}"
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         latestOutcome = outcome,
                         latestAnalysis = outcome.afterAnalysis,
-                        snackbarMessage = outcome.summary
+                        snackbarMessage = summary
                     )
                 }
             } catch (e: Exception) {
@@ -1195,19 +1355,34 @@ class UaoViewModel(
                     params = params,
                     lowRamMode = preferences.value.lowRamMode,
                     isCancelled = { cancelFlag.get() },
-                    onProgress = { p, s -> setProgress(p, s) }
+                    onProgress = { p, s -> setProgress(p, s) },
+                    chunkFramesOverride = resolvedChunkFrames()
                 )
                 com.example.core.jobs.SmartActionCenterStore.markResultReady(
                     track.id.toString(),
                     ModuleType.MASTER.id,
                     outcome.summary
                 )
+                var summary = outcome.summary
+                if (_uiState.value.processingWriteMode == com.example.core.storage.ProcessingWriteMode.DESTRUCTIVE_REPLACE) {
+                    val rep = repository.applySafeDestructiveReplace(
+                        track = track,
+                        outputFile = File(outcome.outputPath),
+                        keepBackup = _uiState.value.keepOriginalBackup,
+                        operationLabel = "MASTER"
+                    )
+                    summary = if (rep.ok) {
+                        "$summary · Original remplacé${if (rep.backupFile != null) " (backup)" else ""}"
+                    } else {
+                        "$summary · Rollback sûr : ${rep.errorMessage ?: "original intact"}"
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         latestOutcome = outcome,
                         latestAnalysis = outcome.afterAnalysis,
                         compareTrackAId = track.id,
-                        snackbarMessage = outcome.summary
+                        snackbarMessage = summary
                     )
                 }
             } catch (e: Exception) {
@@ -1250,7 +1425,8 @@ class UaoViewModel(
                     params = params,
                     lowRamMode = preferences.value.lowRamMode,
                     isCancelled = { cancelFlag.get() },
-                    onProgress = { p, s -> setProgress(p, s) }
+                    onProgress = { p, s -> setProgress(p, s) },
+                    chunkFramesOverride = resolvedChunkFrames()
                 )
                 com.example.core.jobs.SmartActionCenterStore.markResultReady(
                     track.id.toString(),
@@ -1284,6 +1460,7 @@ class UaoViewModel(
         runManagedJob("Workflow · ${entries.size} tâche(s)") {
             val allTracks = tracks.value
             val lowRam = preferences.value.lowRamMode
+            val chunkFrames = resolvedChunkFrames()
             val studioJob = com.example.core.jobs.StudioJobManager.enqueue(
                 type = when (entries.first().moduleId) {
                     ModuleType.MASTER.id -> com.example.core.jobs.StudioJobType.MASTERING
@@ -1332,7 +1509,8 @@ class UaoViewModel(
                                         val g = (baseProg + p * slice).coerceIn(0f, 1f)
                                         setProgress(g, s)
                                         com.example.core.jobs.StudioJobManager.updateProgress(studioJob.id, s, g)
-                                    }
+                                    },
+                                    chunkFramesOverride = chunkFrames
                                 )
                                 com.example.core.jobs.SmartActionCenterStore.markResultReady(entry.fileId, entry.moduleId, out.summary)
                                 _uiState.update { it.copy(latestOutcome = out, latestAnalysis = out.afterAnalysis, compareTrackAId = tr.id) }
@@ -1347,7 +1525,8 @@ class UaoViewModel(
                                         val g = (baseProg + p * slice).coerceIn(0f, 1f)
                                         setProgress(g, s)
                                         com.example.core.jobs.StudioJobManager.updateProgress(studioJob.id, s, g)
-                                    }
+                                    },
+                                    chunkFramesOverride = chunkFrames
                                 )
                                 com.example.core.jobs.SmartActionCenterStore.markResultReady(entry.fileId, entry.moduleId, out.summary)
                                 _uiState.update { it.copy(latestOutcome = out, latestAnalysis = out.afterAnalysis) }
@@ -1361,7 +1540,8 @@ class UaoViewModel(
                                         val g = (baseProg + p * slice).coerceIn(0f, 1f)
                                         setProgress(g, "Analyse ${tr.displayName}")
                                         com.example.core.jobs.StudioJobManager.updateProgress(studioJob.id, "Analyse", g)
-                                    }
+                                    },
+                                    chunkFramesOverride = chunkFrames
                                 )
                                 com.example.core.jobs.SmartActionCenterStore.markResultReady(
                                     entry.fileId,
@@ -1392,7 +1572,8 @@ class UaoViewModel(
                                         val g = (baseProg + p * slice).coerceIn(0f, 1f)
                                         setProgress(g, s)
                                         com.example.core.jobs.StudioJobManager.updateProgress(studioJob.id, s, g)
-                                    }
+                                    },
+                                    chunkFramesOverride = chunkFrames
                                 )
                                 com.example.core.jobs.SmartActionCenterStore.markResultReady(entry.fileId, entry.moduleId, out.summary)
                                 _uiState.update { it.copy(latestOutcome = out, latestAnalysis = out.afterAnalysis) }
@@ -1429,13 +1610,14 @@ class UaoViewModel(
             return
         }
         runManagedJob("05 · Compare A/B${if (trackC != null) "/C" else ""}") {
+            val chunkFrames = resolvedChunkFrames()
             setProgress(0.12f, "Analyzing File A…")
-            val resA = repository.analyzeTrack(trackA, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+            val resA = repository.analyzeTrack(trackA, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false, chunkFramesOverride = chunkFrames)
             setProgress(0.45f, "Analyzing File B…")
-            val resB = repository.analyzeTrack(trackB, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+            val resB = repository.analyzeTrack(trackB, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false, chunkFramesOverride = chunkFrames)
             val resC = if (trackC != null) {
                 setProgress(0.75f, "Analyzing File C…")
-                repository.analyzeTrack(trackC, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+                repository.analyzeTrack(trackC, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false, chunkFramesOverride = chunkFrames)
             } else null
             val cmp = AudioComparator.compare(resA, resB, resC)
             repository.persistReport(
@@ -1464,7 +1646,8 @@ class UaoViewModel(
                 exportParams = s.exportParams,
                 lowRamMode = preferences.value.lowRamMode,
                 isCancelled = { cancelFlag.get() },
-                onProgress = { p, stage -> setProgress(p, stage) }
+                onProgress = { p, stage -> setProgress(p, stage) },
+                chunkFramesOverride = resolvedChunkFrames()
             )
             _uiState.update {
                 it.copy(
@@ -1553,7 +1736,7 @@ class UaoViewModel(
         }
     }
 
-    fun runExport(track: AudioTrackItem) {
+    fun runExport(track: AudioTrackItem, safTreeUri: Uri? = null) {
         val params = _uiState.value.exportParams
         if (!params.format.supportedNatively) {
             _uiState.update { it.copy(errorMessage = "${params.format.label} is not bundled yet (${params.format.note}).") }
@@ -1563,7 +1746,56 @@ class UaoViewModel(
             val (item, verifyMsg) = repository.exportAudio(track, params, { cancelFlag.get() }) { p ->
                 setProgress(p, "Converting & verifying ${params.format.label}…")
             }
-            _uiState.update { it.copy(snackbarMessage = "${item.displayName}: $verifyMsg") }
+            if (safTreeUri != null) {
+                setProgress(0.92f, "Copie vers le dossier choisi…")
+                val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                    context = repository.storage.appContext,
+                    sourceFile = File(item.filePath),
+                    treeUri = safTreeUri,
+                    desiredFileName = item.displayName
+                )
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = if (safRes.ok) {
+                            "${item.displayName}: ${safRes.message}"
+                        } else {
+                            "${item.displayName}: $verifyMsg (SAF: ${safRes.message})"
+                        }
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "${item.displayName}: $verifyMsg") }
+            }
+        }
+    }
+
+    fun exportAndCopyToSaf(
+        track: AudioTrackItem,
+        params: ExportParams,
+        treeUri: Uri,
+        desiredFileName: String
+    ) {
+        if (!params.format.supportedNatively) {
+            _uiState.update { it.copy(errorMessage = "${params.format.label} n'est pas encore intégré (${params.format.note}).") }
+            return
+        }
+        runManagedJob("Export SAF · ${params.format.label}") {
+            val (item, verifyMsg) = repository.exportAudio(track, params, { cancelFlag.get() }) { p ->
+                setProgress(p * 0.85f, "Conversion ${params.format.label}…")
+            }
+            setProgress(0.9f, "Copie vers le dossier choisi…")
+            val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                context = repository.storage.appContext,
+                sourceFile = File(item.filePath),
+                treeUri = treeUri,
+                desiredFileName = desiredFileName.ifBlank { item.displayName }
+            )
+            refreshStorageUsage()
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (safRes.ok) safRes.message else "$verifyMsg — ${safRes.message}"
+                )
+            }
         }
     }
 
@@ -1620,29 +1852,47 @@ class UaoViewModel(
     fun buildBatchQueueFromSelection() {
         val ids = _uiState.value.selectedMultiIds
         val list = if (ids.isNotEmpty()) tracks.value.filter { it.id in ids } else tracks.value
+        val items = list.map { t -> BatchQueueItem(trackId = t.id, displayName = t.displayName) }
+        val module = _uiState.value.batchModule
         _uiState.update {
             it.copy(
-                batchQueue = list.map { t -> BatchQueueItem(trackId = t.id, displayName = t.displayName) },
-                snackbarMessage = "Queued ${list.size} track(s) for ${_uiState.value.batchModule.title}"
+                batchQueue = items,
+                batchPaused = false,
+                snackbarMessage = "Queued ${list.size} track(s) for ${module.title}"
             )
         }
+        batchPausedFlag.set(false)
+        viewModelScope.launch { repository.persistBatchQueue(module, items) }
     }
 
-    fun runBatchQueue() {
+    fun runBatchQueue(safTreeUri: Uri? = null) {
         val queue = _uiState.value.batchQueue
         if (queue.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "Queue is empty. Add tracks first.") }
             return
         }
         val module = _uiState.value.batchModule
+        batchPausedFlag.set(false)
+        _uiState.update { it.copy(batchPaused = false) }
         runManagedJob("10 · Batch (${module.title})") {
             var ok = 0
             var failed = 0
+            var safCopied = 0
             val mutable = queue.toMutableList()
             for (i in mutable.indices) {
+                while (batchPausedFlag.get() && !cancelFlag.get()) {
+                    delay(180L)
+                }
                 if (cancelFlag.get()) {
-                    mutable[i] = mutable[i].copy(status = BatchItemStatus.CANCELED, message = "Canceled")
-                    _uiState.update { it.copy(batchQueue = mutable.toList()) }
+                    if (mutable[i].status != BatchItemStatus.COMPLETED) {
+                        mutable[i] = mutable[i].copy(status = BatchItemStatus.CANCELED, message = "Canceled")
+                        _uiState.update { it.copy(batchQueue = mutable.toList()) }
+                        repository.persistBatchQueue(module, mutable)
+                    }
+                    continue
+                }
+                if (mutable[i].status == BatchItemStatus.COMPLETED) {
+                    ok++
                     continue
                 }
                 val item = mutable[i]
@@ -1659,21 +1909,22 @@ class UaoViewModel(
                 try {
                     val outMsg: String
                     var outPath: String? = null
+                    val chunkFrames = resolvedChunkFrames()
                     when (module) {
                         ModuleType.ANALYZE -> {
-                            val r = repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() })
+                            val r = repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, chunkFramesOverride = chunkFrames)
                             outMsg = "LUFS ${"%.1f".format(r.lufsIntegrated)} · Peak ${"%.1f".format(r.samplePeakDbfs)} dB"
                         }
                         ModuleType.CLEANING -> {
-                            val r = repository.runCleaning(track, _uiState.value.cleanParams, preferences.value.lowRamMode, { cancelFlag.get() }) { _, _ -> }
+                            val r = repository.runCleaning(track, _uiState.value.cleanParams, preferences.value.lowRamMode, { cancelFlag.get() }, { _, _ -> }, chunkFramesOverride = chunkFrames)
                             outMsg = r.summary; outPath = r.outputPath
                         }
                         ModuleType.MASTER -> {
-                            val r = repository.runMastering(track, _uiState.value.masterParams, preferences.value.lowRamMode, { cancelFlag.get() }) { _, _ -> }
+                            val r = repository.runMastering(track, _uiState.value.masterParams, preferences.value.lowRamMode, { cancelFlag.get() }, { _, _ -> }, chunkFramesOverride = chunkFrames)
                             outMsg = r.summary; outPath = r.outputPath
                         }
                         ModuleType.ENHANCE -> {
-                            val r = repository.runEnhance(track, _uiState.value.enhanceParams, preferences.value.lowRamMode, { cancelFlag.get() }) { _, _ -> }
+                            val r = repository.runEnhance(track, _uiState.value.enhanceParams, preferences.value.lowRamMode, { cancelFlag.get() }, { _, _ -> }, chunkFramesOverride = chunkFrames)
                             outMsg = r.summary; outPath = r.outputPath
                         }
                         ModuleType.EXPORT -> {
@@ -1681,22 +1932,56 @@ class UaoViewModel(
                             outMsg = msg; outPath = exp.filePath
                         }
                         else -> {
-                            val r = repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() })
+                            val r = repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, chunkFramesOverride = chunkFrames)
                             outMsg = "Analyzed · LUFS ${"%.1f".format(r.lufsIntegrated)}"
                         }
                     }
+                    var finalMsg = outMsg
+                    if (_uiState.value.batchWriteMode == com.example.core.storage.ProcessingWriteMode.DESTRUCTIVE_REPLACE &&
+                        !outPath.isNullOrBlank() &&
+                        module in setOf(ModuleType.CLEANING, ModuleType.MASTER, ModuleType.ENHANCE)
+                    ) {
+                        val rep = repository.applySafeDestructiveReplace(
+                            track = track,
+                            outputFile = File(outPath),
+                            keepBackup = _uiState.value.keepOriginalBackup,
+                            operationLabel = "BATCH_${module.name}"
+                        )
+                        finalMsg = if (rep.ok) "$finalMsg · Remplacé" else "$finalMsg · Rollback (${rep.errorMessage ?: "intact"})"
+                    }
+                    if (safTreeUri != null && !outPath.isNullOrBlank()) {
+                        val outFile = File(outPath)
+                        if (outFile.exists()) {
+                            val safRes = com.example.core.storage.SafExportManager.copyFileToTree(
+                                context = repository.storage.appContext,
+                                sourceFile = outFile,
+                                treeUri = safTreeUri,
+                                desiredFileName = outFile.name
+                            )
+                            if (safRes.ok) {
+                                safCopied++
+                                finalMsg = "$finalMsg · SAF OK"
+                            } else {
+                                finalMsg = "$finalMsg · SAF: ${safRes.message}"
+                            }
+                        }
+                    }
                     ok++
-                    mutable[i] = item.copy(status = BatchItemStatus.COMPLETED, progress = 1f, outputPath = outPath, message = outMsg)
+                    mutable[i] = item.copy(status = BatchItemStatus.COMPLETED, progress = 1f, outputPath = outPath, message = finalMsg)
                 } catch (e: Exception) {
                     failed++
                     mutable[i] = item.copy(status = BatchItemStatus.FAILED, progress = 0f, message = e.message ?: "Error")
                 }
                 _uiState.update { it.copy(batchQueue = mutable.toList()) }
+                repository.persistBatchQueue(module, mutable)
                 com.example.core.batch.BatchExecutionManager.saveCheckpoint(repository.storage.tempDir, module, mutable)
             }
             if (!cancelFlag.get() && failed == 0) {
+                repository.clearPersistedBatchQueue()
                 com.example.core.batch.BatchExecutionManager.clearCheckpoint(repository.storage.tempDir)
             }
+            batchPausedFlag.set(false)
+            _uiState.update { it.copy(batchPaused = false) }
             repository.persistReport(
                 ModuleType.BATCH, "${mutable.size} track(s)", "", "", "",
                 if (failed == 0) "SUCCESS" else "ERROR",
@@ -1704,7 +1989,8 @@ class UaoViewModel(
                 JSONObject().apply { put("module", module.id); put("total", mutable.size); put("succeeded", ok); put("failed", failed) },
                 null, null
             )
-            _uiState.update { it.copy(snackbarMessage = "Batch finished: $ok OK, $failed failed.") }
+            val safSuffix = if (safTreeUri != null) ", $safCopied copié(s) en SAF" else ""
+            _uiState.update { it.copy(snackbarMessage = "Batch finished: $ok OK, $failed failed$safSuffix.") }
         }
     }
 
@@ -1735,6 +2021,7 @@ class UaoViewModel(
                     _uiState.update { it.copy(masterParams = p, snackbarMessage = "Applied preset: ${preset.name}") }
                 }
                 ModuleType.CLEANING.id -> {
+                    val curClean = _uiState.value.cleanParams
                     val p = CleanParams(
                         removeDcOffset = j.optBoolean("removeDcOffset", true),
                         highPassEnabled = j.optBoolean("highPassEnabled", true),
@@ -1744,9 +2031,13 @@ class UaoViewModel(
                         deClipEnabled = j.optBoolean("deClipEnabled", false),
                         clickRepairEnabled = j.optBoolean("clickRepairEnabled", true),
                         clickSensitivity = j.optDouble("clickSensitivity", 0.65).toFloat(),
-                        noiseGateEnabled = j.optBoolean("noiseGateEnabled", false)
+                        noiseGateEnabled = j.optBoolean("noiseGateEnabled", false),
+                        spectralProminenceEnabled = j.optBoolean("spectralProminenceEnabled", false),
+                        spectralProminenceStrength = j.optDouble("spectralProminenceStrength", 0.65).toFloat().coerceIn(0.15f, 1.0f),
+                        spectralProminenceThresholdDb = j.optDouble("spectralProminenceThresholdDb", 6.0).toFloat().coerceIn(2.5f, 14.0f)
                     )
                     _uiState.update { it.copy(cleanParams = p, snackbarMessage = "Applied preset: ${preset.name}") }
+                    stageCleanDiffsIfChanged(curClean, p)
                 }
                 ModuleType.EXPORT.id -> {
                     val fmtName = j.optString("format", ExportFormat.WAV_24.name)
@@ -1754,7 +2045,9 @@ class UaoViewModel(
                     val p = ExportParams(
                         format = fmt,
                         sampleRate = j.optInt("sampleRate", 48000),
-                        channels = j.optInt("channels", 2)
+                        channels = j.optInt("channels", 2),
+                        dither = j.optBoolean("dither", true),
+                        bitrateKbps = j.optInt("bitrateKbps", 256).coerceIn(64, 320)
                     )
                     _uiState.update { it.copy(exportParams = p, snackbarMessage = "Applied preset: ${preset.name}") }
                 }
@@ -1818,11 +2111,40 @@ class UaoViewModel(
         }
     }
 
+    fun setProcessingWriteMode(mode: com.example.core.storage.ProcessingWriteMode) {
+        _uiState.update { it.copy(processingWriteMode = mode) }
+    }
+
+    fun setBatchWriteMode(mode: com.example.core.storage.ProcessingWriteMode) {
+        _uiState.update { it.copy(batchWriteMode = mode) }
+    }
+
+    fun setKeepOriginalBackup(keep: Boolean) {
+        _uiState.update { it.copy(keepOriginalBackup = keep) }
+    }
+
     fun deleteTrack(track: AudioTrackItem) = viewModelScope.launch {
         if (audioPlayer.state.value.activePath == track.filePath) audioPlayer.stop()
-        repository.deleteTrack(track)
+        val trashed = repository.moveTrackToTrash(track)
         refreshStorageUsage()
-        _uiState.update { it.copy(snackbarMessage = "Removed ${track.displayName}") }
+        _uiState.update {
+            it.copy(
+                lastTrashedTrack = trashed?.let { rec -> track to rec },
+                snackbarMessage = if (trashed != null) "Déplacé dans la corbeille : ${track.displayName}" else "Removed ${track.displayName}"
+            )
+        }
+    }
+
+    fun restoreLastDeletedTrack() = viewModelScope.launch {
+        val pair = _uiState.value.lastTrashedTrack ?: return@launch
+        val ok = repository.restoreTrashedTrack(pair.first, pair.second)
+        refreshStorageUsage()
+        _uiState.update {
+            it.copy(
+                lastTrashedTrack = if (ok) null else it.lastTrashedTrack,
+                snackbarMessage = if (ok) "Restauré : ${pair.first.displayName}" else "Impossible de restaurer ${pair.first.displayName}"
+            )
+        }
     }
 
     fun deleteReport(id: Long) = viewModelScope.launch { repository.deleteReport(id) }
@@ -2035,6 +2357,10 @@ class UaoViewModel(
         }
     }
 
+    fun markFirstUseCompleted() = viewModelScope.launch {
+        settingsStore.markSetupCompleted()
+    }
+
     fun saveSetupConfig(
         userName: String,
         studio: String,
@@ -2122,7 +2448,8 @@ class UaoViewModel(
                 exportParams = proposal.exportParams,
                 lowRamMode = preferences.value.lowRamMode,
                 isCancelled = { cancelFlag.get() },
-                onProgress = { p, stage -> setProgress(p, stage) }
+                onProgress = { p, stage -> setProgress(p, stage) },
+                chunkFramesOverride = resolvedChunkFrames()
             )
             refreshStorageUsage()
             _uiState.update {
@@ -2168,6 +2495,7 @@ class UaoViewModel(
                 onCancel = { cancelActiveJob() }
             )
             try {
+                val chunkFrames = resolvedChunkFrames()
                 setProgress(0.08f, "Analyse audio réelle (BS.1770-4)…")
                 val measured = repository.analyzeTrack(
                     track = track,
@@ -2181,7 +2509,8 @@ class UaoViewModel(
                             stepLabel = "Analyse BS.1770-4 / crêtes…",
                             progressFraction = scaled
                         )
-                    }
+                    },
+                    chunkFramesOverride = chunkFrames
                 )
                 val proposal = SimpleModeEngine.buildAutoInternationalProposal(
                     track = track,
@@ -2207,7 +2536,8 @@ class UaoViewModel(
                             stepLabel = stage,
                             progressFraction = scaled
                         )
-                    }
+                    },
+                    chunkFramesOverride = chunkFrames
                 )
                 com.example.core.jobs.StudioJobManager.complete(studioJob.id, "Master HQ terminé : ${outcome.outputName}")
                 refreshStorageUsage()
@@ -2230,6 +2560,26 @@ class UaoViewModel(
                 throw e
             }
         }
+    }
+
+    private fun resolvedChunkFrames(): Int {
+        val prefs = preferences.value
+        val hw = HardwareAdaptationEngine.assessDevice(repository.storage.appContext)
+        val perf = PerformanceMode.entries.firstOrNull {
+            it.name.equals(prefs.performanceMode, ignoreCase = true)
+        } ?: PerformanceMode.AUTO
+        val dspProf = DspPerformanceProfile.fromId(prefs.dspPerformanceProfile)
+        return HardwareAdaptationEngine.resolveChunkFrames(
+            profile = hw,
+            performanceMode = perf,
+            dspProfile = dspProf,
+            manualChunkFrames = prefs.manualChunkFrames,
+            lowRamMode = prefs.lowRamMode
+        )
+    }
+
+    fun setDspPerformanceProfile(profile: DspPerformanceProfile) = viewModelScope.launch {
+        settingsStore.setDspPerformanceProfile(profile.id)
     }
 
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch {
@@ -2288,6 +2638,14 @@ class UaoViewModel(
 
     fun setFloatingOverlayEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsStore.setFloatingOverlayEnabled(enabled)
+    }
+
+    fun setLiveFloatingButtonEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsStore.setLiveFloatingButtonEnabled(enabled)
+    }
+
+    fun saveLiveFloatingButtonPosition(normX: Float, normY: Float) = viewModelScope.launch {
+        settingsStore.saveLiveFloatingButtonPosition(normX, normY)
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
@@ -2742,6 +3100,45 @@ class UaoViewModel(
     fun stopPlayback() = audioPlayer.stop()
     fun retryPlayback() = audioPlayer.retryLastPlay()
 
+    fun setRegionLoop(startMs: Int?, endMs: Int?, enabled: Boolean) {
+        audioPlayer.setRegionLoop(startMs, endMs, enabled)
+    }
+
+    fun clearRegionLoop() {
+        audioPlayer.clearRegionLoop()
+    }
+
+    fun playRegion(
+        path: String,
+        label: String,
+        startMs: Int,
+        endMs: Int,
+        loopEnabled: Boolean,
+        slot: String = "A",
+        trackId: Long? = null
+    ) {
+        val safeStart = startMs.coerceAtLeast(0)
+        val safeEnd = endMs.coerceAtLeast(safeStart)
+        val cur = audioPlayer.state.value
+        val samePath = cur.activePath == path && cur.activeSlot == slot
+        if (samePath && cur.durationMs > 0) {
+            audioPlayer.setRegionLoop(safeStart, safeEnd, loopEnabled)
+            audioPlayer.seekTo(safeStart)
+            if (!cur.isPlaying) {
+                audioPlayer.togglePause()
+            }
+        } else {
+            audioPlayer.play(
+                filePath = path,
+                label = label,
+                slot = slot,
+                seekToMs = safeStart,
+                trackId = trackId
+            )
+            audioPlayer.setRegionLoop(safeStart, safeEnd, loopEnabled)
+        }
+    }
+
     fun indexOutputFile(file: File, parentTrackId: Long?) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -3006,7 +3403,7 @@ class UaoViewModel(
             val analysis = if (cachedAnalysis != null && cachedAnalysis.filePath == track.filePath) {
                 cachedAnalysis
             } else {
-                repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false)
+                repository.analyzeTrack(track, lowRamMode = preferences.value.lowRamMode, isCancelled = { cancelFlag.get() }, saveReport = false, chunkFramesOverride = resolvedChunkFrames())
             }
             val defaultProfile = artistProfiles.value.firstOrNull { it.isDefault } ?: artistProfiles.value.firstOrNull()
             val suggestion = when (module) {
@@ -3380,7 +3777,15 @@ class UaoViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cancelFlag.set(true)
+        currentJob?.cancel()
+        aiJob?.cancel()
+        positionPollerJob?.cancel()
+        metadataJob?.cancel()
         audioPlayer.stop()
+        if (preferences.value.autoCleanTempOnExit) {
+            runCatching { repository.storage.clearTemp() }
+        }
     }
 
     private fun fmtSigned(v: Float): String = if (v >= 0f) "+${"%.1f".format(v)}" else "%.1f".format(v)

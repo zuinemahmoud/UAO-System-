@@ -28,7 +28,12 @@ data class LiveDspParams(
     val compRatio: Float = 2.0f,       // 1..10
     val saturationDrive: Float = 0.0f, // 0..1
     val limiterCeilingDb: Float = -0.5f,// -6..0 dB
-    val outputGainDb: Float = 0f       // -24..+6 dB
+    val outputGainDb: Float = 0f,       // -24..+6 dB
+    val highPassHz: Float = 0f,         // 0 = off, 20..250 Hz RBJ Butterworth HPF
+    val stereoWidth: Float = 1.0f,      // 0 = mono side muted, 1.0 = neutral, 2.0 = wide
+    val targetLufs: Float = -14.0f,     // -24..-6 LUFS monitoring reference for AI reactions
+    val aiReactionSensitivity: Float = 1.0f, // 0.5..2.0 sensitivity multiplier
+    val fftSmoothing: Float = 0.65f     // 0.20..0.92 EMA smoothing for live FFT analyzer
 )
 
 /**
@@ -79,6 +84,7 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
     private var tgtCompThreshDb = -14.0
     private var tgtCompSlope = 0.5
     private var tgtCeiling = 0.944
+    private var tgtWidth = 1.0
 
     // Smoothed states (click-free 8 ms 1-pole interpolation)
     private var smoothCoeff = 0.0028
@@ -87,8 +93,10 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
     private var smoothWetMix = 1.0
     private var smoothDrive = 0.0
     private var smoothCeiling = 0.944
+    private var smoothWidth = 1.0
 
-    // 3-band cascaded RBJ biquads (Direct Form II Transposed) per stereo channel
+    // High-pass + 3-band cascaded RBJ biquads (Direct Form II Transposed) per stereo channel
+    private val hpfBiquad = StereoBiquad()
     private val lowBiquad = StereoBiquad()
     private val midBiquad = StereoBiquad()
     private val highBiquad = StereoBiquad()
@@ -136,6 +144,7 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
     }
 
     fun reset() {
+        hpfBiquad.reset()
         lowBiquad.reset()
         midBiquad.reset()
         highBiquad.reset()
@@ -149,6 +158,7 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
         smoothWetMix = if (p.liveEnabled && !p.bypass) 1.0 else 0.0
         smoothDrive = p.saturationDrive.coerceIn(0f, 1f).toDouble()
         smoothCeiling = dbToLin(p.limiterCeilingDb.coerceIn(-6f, 0f).toDouble())
+        smoothWidth = p.stereoWidth.coerceIn(0f, 2f).toDouble()
         fftRing.fill(0f)
         fftWriteIdx = 0
         cachedSr = -1
@@ -182,7 +192,9 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
         tgtCompThreshDb = p.compThresholdDb.coerceIn(-36f, 0f).toDouble()
         tgtCompSlope = (1.0 - 1.0 / p.compRatio.coerceIn(1f, 10f).toDouble()).coerceIn(0.0, 0.95)
         tgtCeiling = dbToLin(p.limiterCeilingDb.coerceIn(-6f, 0f).toDouble())
+        tgtWidth = p.stereoWidth.coerceIn(0f, 2f).toDouble()
 
+        hpfBiquad.configureHighPass(sr, p.highPassHz.coerceIn(0f, 250f).toDouble())
         lowBiquad.configureLowShelf(sr, 120.0, p.lowEqDb.coerceIn(-12f, 12f).toDouble())
         midBiquad.configurePeaking(sr, 1200.0, 0.85, p.midEqDb.coerceIn(-12f, 12f).toDouble())
         highBiquad.configureHighShelf(sr, 6000.0, p.highEqDb.coerceIn(-12f, 12f).toDouble())
@@ -201,6 +213,7 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
         val p = targetParams
         ensureCoeffs(p)
 
+        val hpfActive = p.highPassHz >= 20f
         val eqActive = p.lowEqDb != 0f || p.midEqDb != 0f || p.highEqDb != 0f
         val monoFold = p.monoFoldDown
         val kneeWidthDb = 6.0
@@ -227,6 +240,7 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
             smoothWetMix += smoothCoeff * (tgtWet - smoothWetMix)
             smoothDrive += smoothCoeff * (tgtDrive - smoothDrive)
             smoothCeiling += smoothCoeff * (tgtCeiling - smoothCeiling)
+            smoothWidth += smoothCoeff * (tgtWidth - smoothWidth)
 
             val idx = f * channels
             val rawL = buffer[idx].toDouble()
@@ -237,6 +251,12 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
             // 1) Input Gain
             var wL = dryL * smoothInGain
             var wR = dryR * smoothInGain
+
+            // 1b) Optional 2nd-order Butterworth High-Pass (Low-Cut)
+            if (hpfActive) {
+                wL = hpfBiquad.processL(wL)
+                wR = hpfBiquad.processR(wR)
+            }
 
             // 2) 3-Band RBJ Biquad EQ (exact flat unity when gains == 0 dB)
             if (eqActive) {
@@ -273,6 +293,14 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
                 val norm = tanh(k)
                 wL = tanh(wL * k) / norm
                 wR = tanh(wR * k) / norm
+            }
+
+            // 4b) Optional Mid/Side Stereo Width (neutral at 1.0)
+            if (abs(smoothWidth - 1.0) > 0.005) {
+                val mid = 0.5 * (wL + wR)
+                val side = 0.5 * (wL - wR) * smoothWidth
+                wL = mid + side
+                wR = mid - side
             }
 
             // 5) Output Gain & smooth click-free wet/dry mix BEFORE strict final limiter
@@ -367,6 +395,19 @@ class LiveDspChain(private var sampleRate: Int = 44100) {
 
         private fun setUnity() {
             b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        }
+
+        fun configureHighPass(sr: Double, freqHz: Double, q: Double = 0.70710678) {
+            if (freqHz < 20.0) { setUnity(); return }
+            val w0 = 2.0 * PI * (freqHz / sr).coerceIn(0.0005, 0.45)
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+            val a0 = 1.0 + alpha
+            b0 = ((1.0 + cosW0) * 0.5) / a0
+            b1 = -(1.0 + cosW0) / a0
+            b2 = ((1.0 + cosW0) * 0.5) / a0
+            a1 = (-2.0 * cosW0) / a0
+            a2 = (1.0 - alpha) / a0
         }
 
         fun configureLowShelf(sr: Double, freqHz: Double, gainDb: Double, slope: Double = 0.9) {

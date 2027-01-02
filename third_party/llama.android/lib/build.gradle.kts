@@ -7,12 +7,40 @@ android {
     compileSdk = 37
 
     val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
-    val hasNdkAndCmake = sdkRoot != null &&
-        file("$sdkRoot/ndk/29.0.13113456").isDirectory &&
-        file("$sdkRoot/cmake/3.31.6").isDirectory
+    val detectedNdkVersion = sdkRoot?.let { root ->
+        val ndkDir = file("$root/ndk")
+        when {
+            file("$root/ndk/29.0.13113456").isDirectory -> "29.0.13113456"
+            ndkDir.isDirectory -> ndkDir.listFiles()
+                ?.filter { it.isDirectory && file("${it.absolutePath}/toolchains").isDirectory }
+                ?.map { it.name }
+                ?.sortedDescending()
+                ?.firstOrNull()
+            else -> null
+        }
+    }
+    val detectedCmakeVersion = sdkRoot?.let { root ->
+        val cmakeDir = file("$root/cmake")
+        when {
+            file("$root/cmake/3.31.6").isDirectory -> "3.31.6"
+            cmakeDir.isDirectory -> cmakeDir.listFiles()
+                ?.filter { it.isDirectory && file("${it.absolutePath}/bin/cmake").exists() }
+                ?.map { it.name }
+                ?.sortedDescending()
+                ?.firstOrNull()
+            else -> null
+        }
+    }
+    val hasNdkAndCmake = detectedNdkVersion != null && detectedCmakeVersion != null
 
     if (hasNdkAndCmake) {
-        ndkVersion = "29.0.13113456"
+        ndkVersion = detectedNdkVersion!!
+    } else {
+        logger.warn(
+            "[UAO llama-android] Android NDK (${detectedNdkVersion ?: "absent"}) ou CMake (${detectedCmakeVersion ?: "absent"}) " +
+                "introuvable dans ANDROID_SDK_ROOT=${sdkRoot ?: "non défini"}. " +
+                "libai-chat.so ne sera PAS compilée dans cet APK (les LLM GGUF locaux nécessitent un build NDK/CI)."
+        )
     }
 
     defaultConfig {
@@ -28,17 +56,27 @@ android {
             externalNativeBuild {
                 cmake {
                     arguments += "-DCMAKE_BUILD_TYPE=Release"
-                    arguments += "-DCMAKE_MESSAGE_LOG_LEVEL=DEBUG"
-                    arguments += "-DCMAKE_VERBOSE_MAKEFILE=ON"
+                    arguments += "-DCMAKE_MESSAGE_LOG_LEVEL=STATUS"
+                    arguments += "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+                    arguments += "-DANDROID_STL=c++_shared"
 
-                    arguments += "-DBUILD_SHARED_LIBS=ON"
+                    // Single self-contained libai-chat.so: avoids broken dynamic plugin loading
+                    // when extractNativeLibs=false on Android 10–15+, avoids missing libomp.so,
+                    // and avoids online FetchContent (KleidiAI) during offline/CI builds.
+                    arguments += "-DBUILD_SHARED_LIBS=OFF"
                     arguments += "-DLLAMA_BUILD_APP=OFF"
                     arguments += "-DLLAMA_BUILD_COMMON=ON"
+                    arguments += "-DLLAMA_BUILD_TESTS=OFF"
+                    arguments += "-DLLAMA_BUILD_EXAMPLES=OFF"
+                    arguments += "-DLLAMA_BUILD_SERVER=OFF"
                     arguments += "-DLLAMA_OPENSSL=OFF"
+                    arguments += "-DLLAMA_CURL=OFF"
 
                     arguments += "-DGGML_NATIVE=OFF"
-                    arguments += "-DGGML_BACKEND_DL=ON"
-                    arguments += "-DGGML_CPU_ALL_VARIANTS=ON"
+                    arguments += "-DGGML_BACKEND_DL=OFF"
+                    arguments += "-DGGML_CPU_ALL_VARIANTS=OFF"
+                    arguments += "-DGGML_CPU_KLEIDIAI=OFF"
+                    arguments += "-DGGML_OPENMP=OFF"
                     arguments += "-DGGML_LLAMAFILE=OFF"
                 }
             }
@@ -48,7 +86,7 @@ android {
         externalNativeBuild {
             cmake {
                 path("src/main/cpp/CMakeLists.txt")
-                version = "3.31.6"
+                version = detectedCmakeVersion!!
             }
         }
     }

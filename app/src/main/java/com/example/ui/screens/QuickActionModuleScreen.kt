@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.autopilot.LeaWorkflowEngine
 import com.example.core.autopilot.LeaWorkflowPlan
 import com.example.core.library.QuickActionsCenter
+import com.example.core.live.LiveWorkflowStore
 import com.example.core.mastering.V10ProcessingCatalog
 import com.example.core.models.AnalysisResult
 import com.example.core.models.AudioTrackItem
@@ -31,6 +32,8 @@ import com.example.core.runtime.HardwareAdaptationEngine
 import com.example.ui.ActiveJobState
 import com.example.ui.components.LeaWorkflowPlanCard
 import com.example.ui.components.ModuleInterconnectStrip
+import com.example.ui.components.StudioActionAnimatedKind
+import com.example.ui.components.StudioModuleAction
 import com.example.ui.components.StudioTopHeader
 import java.util.Locale
 
@@ -52,6 +55,7 @@ fun QuickActionModuleScreen(
     var selectedCategory by remember { mutableStateOf("Tout") }
     var favoriteIds by remember { mutableStateOf(QuickActionsCenter.loadFavoriteIds(context)) }
     var history by remember { mutableStateOf(QuickActionsCenter.loadHistory(context)) }
+    val liveWorkflows by LiveWorkflowStore.workflows.collectAsState()
 
     val categories = remember {
         listOf("Tout", "Favoris", "Chaînes", "Léa", "Core", "DSP", "Identity", "Export", "Creative", "Media", "AI", "Reports", "Workflow", "Presets")
@@ -96,14 +100,16 @@ fun QuickActionModuleScreen(
             title = "26 · Quick Actions",
             subtitle = "LANCEUR INTELLIGENT, FAVORIS, PRESETS & WORKFLOWS LÉA",
             onBack = onBack,
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "quick_actions_options",
+                    label = "Options UAO",
+                    icon = Icons.Default.Tune,
                     onClick = onOpenOptions,
-                    modifier = Modifier.testTag("quick_actions_options_button")
-                ) {
-                    Icon(Icons.Default.Tune, contentDescription = "Options")
-                }
-            }
+                    animatedKind = StudioActionAnimatedKind.GEAR,
+                    testTag = "quick_actions_options_button"
+                )
+            )
         )
 
         LazyColumn(
@@ -366,6 +372,41 @@ fun QuickActionModuleScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3a. Saved workflows created from Live Mode
+            if (liveWorkflows.isNotEmpty() && (selectedCategory == "Tout" || selectedCategory == "Chaînes" || selectedCategory == "Workflow")) {
+                item {
+                    Text(
+                        "WORKFLOWS LIVE (${liveWorkflows.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(liveWorkflows, key = { it.id }) { wf ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .width(260.dp)
+                                    .border(1.dp, com.example.ui.theme.NominalGreen.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .testTag("qa_live_wf_${wf.id}")
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(wf.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(wf.buildSummaryLine(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Button(
+                                        onClick = { onApplyLeaWorkflow(wf.toLeaWorkflowPlan()) },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) { Text("Exécuter Workflow") }
                                 }
                             }
                         }

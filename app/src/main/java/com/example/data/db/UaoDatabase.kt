@@ -329,6 +329,34 @@ interface V7AuditReportDao {
     suspend fun deleteById(id: Long)
 }
 
+@Entity(tableName = "batch_queue_items")
+data class BatchQueueItemEntity(
+    @PrimaryKey val trackId: Long,
+    val displayName: String,
+    val moduleName: String,
+    val status: String,
+    val progress: Float,
+    val outputPath: String,
+    val message: String,
+    val position: Int,
+    val updatedAt: Long
+)
+
+@Dao
+interface BatchQueueDao {
+    @Query("SELECT * FROM batch_queue_items ORDER BY position ASC")
+    fun observeAll(): Flow<List<BatchQueueItemEntity>>
+
+    @Query("SELECT * FROM batch_queue_items ORDER BY position ASC")
+    suspend fun getAll(): List<BatchQueueItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<BatchQueueItemEntity>)
+
+    @Query("DELETE FROM batch_queue_items")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         AudioTrackEntity::class,
@@ -339,10 +367,11 @@ interface V7AuditReportDao {
         WatchedFolderEntity::class,
         ArtistProfileEntity::class,
         FingerprintHistoryEntity::class,
-        V7AuditReportEntity::class
+        V7AuditReportEntity::class,
+        BatchQueueItemEntity::class
     ],
-    version = 5,
-    exportSchema = false
+    version = 6,
+    exportSchema = true
 )
 abstract class UaoDatabase : RoomDatabase() {
     abstract fun audioTrackDao(): AudioTrackDao
@@ -353,6 +382,7 @@ abstract class UaoDatabase : RoomDatabase() {
     abstract fun artistProfileDao(): ArtistProfileDao
     abstract fun fingerprintHistoryDao(): FingerprintHistoryDao
     abstract fun v7AuditReportDao(): V7AuditReportDao
+    abstract fun batchQueueDao(): BatchQueueDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -488,6 +518,27 @@ abstract class UaoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `batch_queue_items` (
+                        `trackId` INTEGER NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `moduleName` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `progress` REAL NOT NULL,
+                        `outputPath` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `position` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: UaoDatabase? = null
 
@@ -498,7 +549,7 @@ abstract class UaoDatabase : RoomDatabase() {
                     UaoDatabase::class.java,
                     "uao_system_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build().also { INSTANCE = it }
             }
         }

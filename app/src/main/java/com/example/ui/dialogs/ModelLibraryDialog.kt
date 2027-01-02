@@ -2,6 +2,7 @@ package com.example.ui.dialogs
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.core.ai.*
+import com.example.core.security.PathSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,13 +73,26 @@ fun ModelLibraryDialog(
     var customUrlSha by remember { mutableStateOf("") }
     var customUrlSizeMb by remember { mutableIntStateOf(100) }
 
+    val supportedExts = remember {
+        setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin", "model", "weights")
+    }
+
     fun refreshInstalled() {
         val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
-        installedFiles = (modelsDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".gguf") || it.name.endsWith(".tflite") || it.name.endsWith(".task")) } ?: emptyList()).toList()
-        customModels = ModelCatalog.loadCustomModels(context)
+        ModelCatalog.discoverOrphanedModelFiles(context, modelsDir)
+        val loadedCustom = ModelCatalog.loadCustomModels(context)
+        customModels = loadedCustom
+        installedFiles = (modelsDir.listFiles()?.filter {
+            it.isFile && it.name.substringAfterLast('.', "").lowercase() in supportedExts
+        } ?: emptyList()).sortedBy { it.name.lowercase() }
+        ModelOrchestrator.refreshInstalledStates(modelsDir, loadedCustom)
     }
 
     LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
+            ModelCatalog.discoverOrphanedModelFiles(context, modelsDir)
+        }
         refreshInstalled()
     }
 
@@ -87,27 +102,41 @@ fun ModelLibraryDialog(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                statusNotification = "Importation du modèle en cours..."
-                val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "imported_model.gguf"
-                val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
-                val stream = context.contentResolver.openInputStream(uri)
-                if (stream != null) {
-                    val res = LocalLlmRuntimeEngine.importModelFromStream(
-                        context = context,
-                        inputStream = stream,
-                        originalFileName = fileName,
-                        targetDir = modelsDir
-                    )
-                    if (res.isSuccess) {
-                        val spec = res.getOrThrow()
-                        ModelCatalog.registerCustomModel(context, spec)
-                        refreshInstalled()
-                        statusNotification = "Modèle ${spec.name} (${spec.sizeMb} Mo) importé avec succès."
-                    } else {
-                        statusNotification = "Échec d'import : ${res.exceptionOrNull()?.message}"
+                statusNotification = "Importation du modèle en cours…"
+                val fileName = withContext(Dispatchers.IO) {
+                    var resolved: String? = null
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) resolved = c.getString(idx)
+                            }
+                        }
                     }
+                    resolved ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported_model.gguf"
+                }
+                val modelsDir = File(context.filesDir, "UAO-DATA/MODELS").apply { mkdirs() }
+                val res = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: return@withContext Result.failure<LocalModelSpec>(
+                            IllegalStateException("Impossible d'accéder au flux SAF du fichier sélectionné.")
+                        )
+                    stream.use { input ->
+                        LocalLlmRuntimeEngine.importModelFromStream(
+                            context = context,
+                            inputStream = input,
+                            originalFileName = fileName,
+                            targetDir = modelsDir
+                        )
+                    }
+                }
+                if (res.isSuccess) {
+                    val spec = res.getOrThrow()
+                    refreshInstalled()
+                    selectedTab = 1
+                    statusNotification = "Modèle ${spec.name} (${spec.sizeMb} Mo) importé avec succès."
                 } else {
-                    statusNotification = "Impossible d'accéder au flux SAF du fichier sélectionné."
+                    statusNotification = "Échec d'import : ${res.exceptionOrNull()?.message}"
                 }
             }
         }
@@ -190,7 +219,7 @@ fun ModelLibraryDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.testTag("model_library_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = "Fermer")
                     }
                 }
 
@@ -232,6 +261,32 @@ fun ModelLibraryDialog(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                // Native llama.cpp Runtime Status Banner
+                val dialogNativeProbe = remember { LocalLlmRuntimeEngine.probeNativeRuntime(context) }
+                if (!dialogNativeProbe.libraryAvailable) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFEF6C00).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .testTag("dialog_native_llm_missing_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFEF6C00))
+                            Text(
+                                text = dialogNativeProbe.diagnosticMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
 
                 // Status Notification Banner
                 statusNotification?.let { msg ->
@@ -364,25 +419,27 @@ fun ModelLibraryDialog(
                             customSizeMb = customUrlSizeMb,
                             onCustomSizeMbChange = { customUrlSizeMb = it },
                             onRegisterCustomUrl = {
+                                val resolvedName = customUrlName.trim().ifBlank { "Custom Model" }
+                                val safeBase = PathSecurity.sanitizeBaseName(resolvedName)
                                 val spec = LocalModelSpec(
                                     id = "custom_url_${System.currentTimeMillis() % 100000}",
-                                    name = customUrlName.ifBlank { "Custom Model" },
+                                    name = resolvedName,
                                     developer = "User Added",
                                     family = "Custom HTTPS",
                                     category = ModelCategory.LLM,
                                     sizeMb = customUrlSizeMb,
-                                    ramLoadEstimateMb = customUrlSizeMb + 100,
-                                    ramInferenceEstimateMb = customUrlSizeMb * 2,
-                                    tempStorageMb = customUrlSizeMb + 80,
+                                    ramLoadEstimateMb = maxOf(customUrlSizeMb + 80, 160),
+                                    ramInferenceEstimateMb = maxOf((customUrlSizeMb * 115) / 100 + 140, 280),
+                                    tempStorageMb = customUrlSizeMb + 40,
                                     quantization = "GGUF Q4",
                                     license = "User Verified",
-                                    sourceUrl = customUrlEndpoint,
-                                    downloadUrl = customUrlEndpoint,
-                                    expectedSha256 = customUrlSha,
-                                    fileName = "${customUrlName.lowercase().replace(" ", "_")}.gguf",
-                                    compatibility = if (customUrlSizeMb <= 450) RamCompatibility.RECOMMENDED else RamCompatibility.CAUTION,
+                                    sourceUrl = customUrlEndpoint.trim(),
+                                    downloadUrl = customUrlEndpoint.trim(),
+                                    expectedSha256 = customUrlSha.trim(),
+                                    fileName = "$safeBase.gguf",
+                                    compatibility = if (customUrlSizeMb <= 1600) RamCompatibility.RECOMMENDED else RamCompatibility.CAUTION,
                                     tasks = "Local LLM custom inference",
-                                    runtimeStatus = "User URL registered · Requires SHA-256 validation",
+                                    runtimeStatus = "Modèle URL enregistré (SHA-256 local calculé au téléchargement)",
                                     selectable = true,
                                     isCustom = true,
                                     sourceType = "CUSTOM_URL"
@@ -405,12 +462,21 @@ fun ModelLibraryDialog(
                             onPromptInputChange = { promptInput = it },
                             promptOutput = promptOutput,
                             isGenerating = isGeneratingPrompt,
+                            onCancelGeneration = {
+                                LocalLlmRuntimeEngine.cancelActiveGeneration()
+                                isGeneratingPrompt = false
+                            },
                             onSendPrompt = {
                                 scope.launch {
                                     isGeneratingPrompt = true
                                     promptOutput = ""
                                     try {
-                                        val fullText = LocalLlmRuntimeEngine.generateText(promptInput, maxTokens = 64) { token ->
+                                        val cfg = LocalLlmRuntimeEngine.getInferenceConfig(context)
+                                        LocalLlmRuntimeEngine.generateText(
+                                            prompt = promptInput,
+                                            maxTokens = cfg.maxOutputTokens,
+                                            systemPromptOverride = cfg.systemPrompt
+                                        ) { token ->
                                             promptOutput += token
                                         }
                                     } catch (e: Exception) {
@@ -909,7 +975,7 @@ private fun ImportAndUrlTab(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Sélectionnez un fichier .gguf ou .tflite depuis le stockage de votre appareil via le sélecteur Android officiel. Le fichier est vérifié et copié de façon atomique et non-destructive dans l'espace isolé UAO.",
+                    text = "Sélectionnez un fichier .gguf, .litertlm, .tflite, .task, .onnx ou .bin depuis le stockage de votre appareil. Le fichier est copié et indexé automatiquement dans l'espace isolé UAO.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -920,7 +986,7 @@ private fun ImportAndUrlTab(
                 ) {
                     Icon(Icons.Default.FileOpen, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Choisir un fichier (.gguf / .tflite)")
+                    Text("Choisir un fichier (.gguf / .tflite / .bin)")
                 }
             }
         }
@@ -938,7 +1004,7 @@ private fun ImportAndUrlTab(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Enregistrez un modèle hébergé sur une source externe HTTPS avec son empreinte SHA-256 obligatoire pour garantir l'intégrité.",
+                    text = "Enregistrez un modèle hébergé sur une source HTTPS (ou serveur local PrivateLM) avec empreinte SHA-256 optionnelle.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -962,7 +1028,7 @@ private fun ImportAndUrlTab(
                 OutlinedTextField(
                     value = customSha,
                     onValueChange = onCustomShaChange,
-                    label = { Text("Empreinte SHA-256 attendue (64 hex)") },
+                    label = { Text("Empreinte SHA-256 attendue (optionnel, 64 hex)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -997,6 +1063,7 @@ private fun LocalChatTab(
     onPromptInputChange: (String) -> Unit,
     promptOutput: String,
     isGenerating: Boolean,
+    onCancelGeneration: () -> Unit,
     onSendPrompt: () -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -1056,21 +1123,34 @@ private fun LocalChatTab(
             maxLines = 4
         )
 
-        Button(
-            onClick = onSendPrompt,
-            enabled = activeModel != null && !isGenerating && promptInput.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("send_local_prompt_btn")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Button(
+                onClick = onSendPrompt,
+                enabled = activeModel != null && !isGenerating && promptInput.isNotBlank(),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("send_local_prompt_btn")
+            ) {
+                if (isGenerating) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Génération…")
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Exécuter sur le modèle local")
+                }
+            }
             if (isGenerating) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Génération de tokens en cours...")
-            } else {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Exécuter sur le modèle local")
+                OutlinedButton(
+                    onClick = onCancelGeneration,
+                    modifier = Modifier.testTag("cancel_local_prompt_btn")
+                ) {
+                    Text("Annuler")
+                }
             }
         }
 

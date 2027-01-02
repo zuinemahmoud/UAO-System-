@@ -67,6 +67,7 @@ data class UaoPreferences(
     val lowRamMode: Boolean = true,
     val ecoPowerMode: Boolean = false,
     val performanceMode: String = "AUTO",
+    val dspPerformanceProfile: String = "BALANCED",
     val manualChunkFrames: Int = 0,
     val manualParallelWorkers: Int = 0,
     val manualMaxRamMb: Int = 0,
@@ -114,7 +115,11 @@ data class UaoPreferences(
     val variedIconColors: Boolean = true,
     val uiFontScale: Float = 1.0f,
     val simpleAiOptionsCsv: String = SimpleAiQuickOption.DEFAULT_CSV,
-    val simpleShowBottomBar: Boolean = true
+    val simpleShowBottomBar: Boolean = true,
+    // Dedicated Square Live Mode Floating Button (toggleable ON/OFF)
+    val liveFloatingButtonEnabled: Boolean = false,
+    val liveFloatingButtonX: Float = 0.04f,
+    val liveFloatingButtonY: Float = 0.56f
 )
 
 class SettingsStore(private val context: Context) {
@@ -127,6 +132,7 @@ class SettingsStore(private val context: Context) {
         val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode")
         val ECO_POWER_MODE = booleanPreferencesKey("eco_power_mode")
         val PERFORMANCE_MODE = stringPreferencesKey("performance_mode")
+        val DSP_PERFORMANCE_PROFILE = stringPreferencesKey("dsp_performance_profile")
         val MANUAL_CHUNK_FRAMES = intPreferencesKey("manual_chunk_frames")
         val MANUAL_PARALLEL_WORKERS = intPreferencesKey("manual_parallel_workers")
         val MANUAL_MAX_RAM_MB = intPreferencesKey("manual_max_ram_mb")
@@ -174,6 +180,9 @@ class SettingsStore(private val context: Context) {
         val UI_FONT_SCALE = floatPreferencesKey("ui_font_scale")
         val SIMPLE_AI_OPTIONS_CSV = stringPreferencesKey("simple_ai_options_csv")
         val SIMPLE_SHOW_BOTTOM_BAR = booleanPreferencesKey("simple_show_bottom_bar")
+        val LIVE_FLOATING_BTN_ENABLED = booleanPreferencesKey("live_floating_btn_enabled")
+        val LIVE_FLOATING_BTN_X = floatPreferencesKey("live_floating_btn_x")
+        val LIVE_FLOATING_BTN_Y = floatPreferencesKey("live_floating_btn_y")
     }
 
     val preferencesFlow: Flow<UaoPreferences> = context.uaoDataStore.data.map { prefs ->
@@ -187,6 +196,7 @@ class SettingsStore(private val context: Context) {
             lowRamMode = prefs[Keys.LOW_RAM_MODE] ?: false,
             ecoPowerMode = prefs[Keys.ECO_POWER_MODE] ?: false,
             performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: "AUTO",
+            dspPerformanceProfile = prefs[Keys.DSP_PERFORMANCE_PROFILE] ?: "BALANCED",
             manualChunkFrames = prefs[Keys.MANUAL_CHUNK_FRAMES] ?: 0,
             manualParallelWorkers = prefs[Keys.MANUAL_PARALLEL_WORKERS] ?: 0,
             manualMaxRamMb = prefs[Keys.MANUAL_MAX_RAM_MB] ?: 0,
@@ -234,7 +244,10 @@ class SettingsStore(private val context: Context) {
             variedIconColors = prefs[Keys.VARIED_ICON_COLORS] ?: true,
             uiFontScale = (prefs[Keys.UI_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.35f),
             simpleAiOptionsCsv = prefs[Keys.SIMPLE_AI_OPTIONS_CSV] ?: SimpleAiQuickOption.DEFAULT_CSV,
-            simpleShowBottomBar = prefs[Keys.SIMPLE_SHOW_BOTTOM_BAR] ?: true
+            simpleShowBottomBar = prefs[Keys.SIMPLE_SHOW_BOTTOM_BAR] ?: true,
+            liveFloatingButtonEnabled = prefs[Keys.LIVE_FLOATING_BTN_ENABLED] ?: false,
+            liveFloatingButtonX = (prefs[Keys.LIVE_FLOATING_BTN_X] ?: 0.04f).coerceIn(0f, 1f),
+            liveFloatingButtonY = (prefs[Keys.LIVE_FLOATING_BTN_Y] ?: 0.56f).coerceIn(0.08f, 0.90f)
         )
     }
 
@@ -288,20 +301,30 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setDspPerformanceProfile(profileId: String) {
+        context.uaoDataStore.edit {
+            it[Keys.DSP_PERFORMANCE_PROFILE] = profileId.trim().uppercase().ifBlank { "BALANCED" }
+        }
+    }
+
     suspend fun setPerformanceSettings(
         modeName: String,
         manualChunkFrames: Int = 0,
         manualParallelWorkers: Int = 0,
         manualMaxRamMb: Int = 0,
-        unloadIdleModels: Boolean = true
+        unloadIdleModels: Boolean = true,
+        dspProfileName: String? = null
     ) {
         context.uaoDataStore.edit {
             it[Keys.PERFORMANCE_MODE] = modeName
+            if (!dspProfileName.isNullOrBlank()) {
+                it[Keys.DSP_PERFORMANCE_PROFILE] = dspProfileName.trim().uppercase()
+            }
             it[Keys.MANUAL_CHUNK_FRAMES] = manualChunkFrames.coerceAtLeast(0)
             it[Keys.MANUAL_PARALLEL_WORKERS] = manualParallelWorkers.coerceAtLeast(0)
             it[Keys.MANUAL_MAX_RAM_MB] = manualMaxRamMb.coerceAtLeast(0)
             it[Keys.UNLOAD_IDLE_MODELS] = unloadIdleModels
-            it[Keys.LOW_RAM_MODE] = modeName.equals("ECONOMY", ignoreCase = true)
+            it[Keys.LOW_RAM_MODE] = modeName.equals("ECONOMY", ignoreCase = true) || modeName.equals("ECO_2GB", ignoreCase = true)
         }
     }
 
@@ -345,6 +368,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setFloatingOverlayEnabled(enabled: Boolean) {
         context.uaoDataStore.edit { it[Keys.FLOATING_OVERLAY_ENABLED] = enabled }
+    }
+
+    suspend fun setLiveFloatingButtonEnabled(enabled: Boolean) {
+        context.uaoDataStore.edit { it[Keys.LIVE_FLOATING_BTN_ENABLED] = enabled }
+    }
+
+    suspend fun saveLiveFloatingButtonPosition(normX: Float, normY: Float) {
+        context.uaoDataStore.edit {
+            it[Keys.LIVE_FLOATING_BTN_X] = normX.coerceIn(0f, 1f)
+            it[Keys.LIVE_FLOATING_BTN_Y] = normY.coerceIn(0.08f, 0.90f)
+        }
     }
 
     suspend fun saveLastPlayback(trackId: Long, positionMs: Int) {
@@ -429,6 +463,7 @@ class SettingsStore(private val context: Context) {
             it[Keys.UI_EXPERIENCE_MODE] = "NORMAL"
             it[Keys.APP_EXPERIENCE_TIER] = "SIMPLE"
             it[Keys.PERFORMANCE_MODE] = "AUTO"
+            it[Keys.DSP_PERFORMANCE_PROFILE] = "BALANCED"
             it[Keys.LOW_RAM_MODE] = false
             it[Keys.ECO_POWER_MODE] = false
             it[Keys.MANUAL_CHUNK_FRAMES] = 0
@@ -477,6 +512,12 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.SETUP_COUNTRY] = country.trim()
             prefs[Keys.SETUP_YEAR] = year.trim()
             prefs[Keys.SETUP_LANGUAGE] = language.trim().ifBlank { "fr" }
+        }
+    }
+
+    suspend fun markSetupCompleted() {
+        context.uaoDataStore.edit { prefs ->
+            prefs[Keys.SETUP_COMPLETED] = true
         }
     }
 }

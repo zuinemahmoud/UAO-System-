@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.PrivateLmAutoBridge
 import com.example.core.autopilot.LeaWorkflowEngine
 import com.example.core.autopilot.LeaWorkflowPlan
 import com.example.core.library.QuickActionsCenter
@@ -41,6 +43,7 @@ import com.example.core.models.ArtistProfile
 import com.example.core.models.AudioTrackItem
 import com.example.core.models.EngineAvailability
 import com.example.core.models.ModuleType
+import com.example.core.playback.PlaybackState
 import com.example.core.runtime.EngineAvailabilityStatus
 import com.example.core.runtime.EngineCapabilityRegistry
 import com.example.core.runtime.HardwareAdaptationEngine
@@ -48,11 +51,16 @@ import com.example.core.runtime.UaoRuntimeDiagnostics
 import com.example.data.db.OperationReportEntity
 import com.example.data.prefs.UaoPreferences
 import com.example.ui.components.ActiveTrackBanner
+import com.example.ui.components.AnimatedAiSparkleIcon
 import com.example.ui.components.AnimatedDiagnosticIcon
+import com.example.ui.components.AnimatedPulseDot
 import com.example.ui.components.AnimatedSendJobIcon
+import com.example.ui.components.DashboardAudioSpectrumVisualizer
 import com.example.ui.components.LocalActiveThemeId
 import com.example.ui.components.LocalVariedIconColors
 import com.example.ui.components.MetricTile
+import com.example.ui.components.StudioActionAnimatedKind
+import com.example.ui.components.StudioModuleAction
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.moduleAccentColors
@@ -121,7 +129,9 @@ fun DashboardScreen(
     onOpenOptions: () -> Unit = {},
     onApplyLeaWorkflow: (LeaWorkflowPlan) -> Unit = {},
     pendingActionCount: Int = 0,
-    onOpenSmartAction: () -> Unit = {}
+    onOpenSmartAction: () -> Unit = {},
+    playback: PlaybackState = PlaybackState(),
+    onAnalyzeActiveTrack: ((AudioTrackItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalUaoTokens.current
@@ -164,26 +174,24 @@ fun DashboardScreen(
         StudioTopHeader(
             title = "UAO System",
             subtitle = "STUDIO DASHBOARD · $activeIdentity",
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "dashboard_options",
+                    label = "Options UAO",
+                    icon = Icons.Default.Tune,
                     onClick = onOpenOptions,
-                    modifier = Modifier.size(48.dp).testTag("dashboard_options_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Ouvrir Options UAO"
-                    )
-                }
-                IconButton(
+                    animatedKind = StudioActionAnimatedKind.GEAR,
+                    testTag = "dashboard_options_button"
+                ),
+                StudioModuleAction(
+                    id = "dashboard_theme",
+                    label = if (darkTheme) "Thème Clair" else "Thème Sombre",
+                    icon = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                     onClick = onToggleTheme,
-                    modifier = Modifier.size(48.dp).testTag("dashboard_theme_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "Toggle light or dark studio theme"
-                    )
-                }
-            }
+                    collapseOnClick = false,
+                    testTag = "dashboard_theme_toggle"
+                )
+            )
         )
 
         Box(
@@ -203,45 +211,107 @@ fun DashboardScreen(
                 ActiveTrackBanner(track = activeTrack, onChangeTrack = onOpenLibrary)
             }
 
-            // Prominent Send-Job / Calculations Action Banner (theme-aware distinct accent)
+            // Compact live PrivateLM auto-connect & engine readiness strip (Workflow stays in bottom bar)
             item {
-                Button(
-                    onClick = onOpenSmartAction,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = sendBg,
-                        contentColor = sendFg
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .testTag("dashboard_send_job_button")
-                ) {
-                    AnimatedSendJobIcon(
-                        tint = sendFg,
-                        stripeColor = sendBg,
-                        size = 22.dp,
-                        active = pendingActionCount > 0
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = if (pendingActionCount > 0) {
-                            "Workflow · Voir calculs ($pendingActionCount en attente)"
-                        } else {
-                            "Workflow · Calculs, Diagnostic & Envoi"
-                        },
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                val bridgeStatus by PrivateLmAutoBridge.status.collectAsState()
+                val bridgeTint = when {
+                    bridgeStatus.isConnected -> tokens.success
+                    bridgeStatus.state == com.example.core.ai.PrivateLmConnectionState.ERROR -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onOpenAiCenter,
+                        shape = RoundedCornerShape(12.dp),
+                        color = bridgeTint.copy(alpha = 0.11f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            bridgeTint.copy(alpha = if (bridgeStatus.isConnected) 0.55f else 0.28f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_privatelm_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AnimatedPulseDot(
+                                color = bridgeTint,
+                                size = 8.dp
+                            )
+                            AnimatedAiSparkleIcon(
+                                tint = bridgeTint,
+                                size = 16.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (bridgeStatus.isConnected) {
+                                        "PrivateLM connecté · Port ${bridgeStatus.port}"
+                                    } else {
+                                        "IA Locale & PrivateLM Auto"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        bridgeStatus.isConnected -> "Prêt pour diagnostic & mastering"
+                                        bridgeStatus.state == com.example.core.ai.PrivateLmConnectionState.SCANNING -> "Détection locale en cours…"
+                                        else -> "OmniInfer / GGUF hors ligne · $availableEngineCount moteurs actifs"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Ouvrir Centre IA",
+                                tint = bridgeTint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenModule(ModuleType.ANALYZE) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_quick_analyze_pill")
+                    ) {
+                        Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Analyze", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Interactive Animated Audio Spectrum Visualizer (LIVE PCM / FFT-1024)
+            item {
+                DashboardAudioSpectrumVisualizer(
+                    activeTrack = activeTrack,
+                    latestAnalysis = latestAnalysis,
+                    playback = playback,
+                    onAnalyzeTrack = onAnalyzeActiveTrack,
+                    onOpenLibrary = onOpenLibrary,
+                    onOpenModule = onOpenModule
+                )
             }
 
             // 2x2 Studio KPI Grid
@@ -325,41 +395,62 @@ fun DashboardScreen(
                             }
                         }
 
-                        // Primary 4 DSP actions (preserving testTags)
+                        // Primary 4 DSP actions (sleek studio capsules with refined borders & contrast)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { onOpenModule(ModuleType.ANALYZE) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_analyze_button")
                             ) {
                                 Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Analyze", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Analyze", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             FilledTonalButton(
                                 onClick = { onOpenModule(ModuleType.MASTER) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                                ),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_master_button")
                             ) {
                                 Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Master", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Master", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { onOpenModule(ModuleType.COMPARE) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                ),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_compare_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Compare", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Compare", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = { onOpenModule(ModuleType.BATCH) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                ),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_batch_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Batch", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Batch", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                             }
                         }
 
@@ -394,32 +485,47 @@ fun DashboardScreen(
                         }
 
                         // Direct Access Row: Centre IA (API/PrivateLM) + Centre LLM (GGUF/Models) + Options
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
                                 onClick = onOpenAiCenter,
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                ),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_ai_center_button")
                             ) {
                                 Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Centre IA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(5.dp))
+                                Text("Centre IA", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                             FilledTonalButton(
                                 onClick = onOpenLlmCenter,
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f)
+                                ),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_llm_center_button")
                             ) {
                                 Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Centre LLM", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(5.dp))
+                                Text("Centre LLM", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = onOpenOptions,
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                ),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dash_options_button")
                             ) {
                                 Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text("Options", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                             }
                         }

@@ -21,7 +21,7 @@ import java.util.UUID
 
 /**
  * WorkManager background Autopilot worker so mastering / conversion / DIN workflows
- * survive screen lock or backgrounding on Samsung Galaxy A05s using dataSync foreground service.
+ * survive screen lock or backgrounding on Samsung Galaxy A05s using mediaProcessing foreground service (Android 15+).
  */
 class AutopilotWorker(
     appContext: Context,
@@ -102,8 +102,8 @@ class AutopilotWorker(
 
     private fun createForegroundInfo(contentText: String, progressPct: Int): ForegroundInfo {
         val notification = buildNotification(applicationContext, contentText, progressPct)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         } else {
             ForegroundInfo(NOTIF_ID, notification)
         }

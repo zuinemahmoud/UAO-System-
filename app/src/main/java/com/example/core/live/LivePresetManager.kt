@@ -321,6 +321,7 @@ object LivePresetManager {
                 put("params", JSONObject().apply {
                     put("liveEnabled", p.params.liveEnabled)
                     put("bypass", p.params.bypass)
+                    put("monoFoldDown", p.params.monoFoldDown)
                     put("inputGainDb", p.params.inputGainDb.toDouble())
                     put("lowEqDb", p.params.lowEqDb.toDouble())
                     put("midEqDb", p.params.midEqDb.toDouble())
@@ -330,6 +331,11 @@ object LivePresetManager {
                     put("saturationDrive", p.params.saturationDrive.toDouble())
                     put("limiterCeilingDb", p.params.limiterCeilingDb.toDouble())
                     put("outputGainDb", p.params.outputGainDb.toDouble())
+                    put("highPassHz", p.params.highPassHz.toDouble())
+                    put("stereoWidth", p.params.stereoWidth.toDouble())
+                    put("targetLufs", p.params.targetLufs.toDouble())
+                    put("aiReactionSensitivity", p.params.aiReactionSensitivity.toDouble())
+                    put("fftSmoothing", p.params.fftSmoothing.toDouble())
                 })
             })
         }
@@ -354,6 +360,7 @@ object LivePresetManager {
                         params = LiveDspParams(
                             liveEnabled = pr.optBoolean("liveEnabled", true),
                             bypass = pr.optBoolean("bypass", false),
+                            monoFoldDown = pr.optBoolean("monoFoldDown", false),
                             inputGainDb = pr.optDouble("inputGainDb", 0.0).toFloat(),
                             lowEqDb = pr.optDouble("lowEqDb", 0.0).toFloat(),
                             midEqDb = pr.optDouble("midEqDb", 0.0).toFloat(),
@@ -362,7 +369,12 @@ object LivePresetManager {
                             compRatio = pr.optDouble("compRatio", 2.0).toFloat(),
                             saturationDrive = pr.optDouble("saturationDrive", 0.0).toFloat(),
                             limiterCeilingDb = pr.optDouble("limiterCeilingDb", -0.5).toFloat(),
-                            outputGainDb = pr.optDouble("outputGainDb", 0.0).toFloat()
+                            outputGainDb = pr.optDouble("outputGainDb", 0.0).toFloat(),
+                            highPassHz = pr.optDouble("highPassHz", 0.0).toFloat().coerceIn(0f, 250f),
+                            stereoWidth = pr.optDouble("stereoWidth", 1.0).toFloat().coerceIn(0f, 2.0f),
+                            targetLufs = pr.optDouble("targetLufs", -14.0).toFloat().coerceIn(-24f, -6f),
+                            aiReactionSensitivity = pr.optDouble("aiReactionSensitivity", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+                            fftSmoothing = pr.optDouble("fftSmoothing", 0.65).toFloat().coerceIn(0.2f, 0.92f)
                         )
                     )
                 )

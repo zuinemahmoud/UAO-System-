@@ -156,9 +156,9 @@ object ModelCatalog {
             tempStorageMb = 110,
             quantization = "Q4_K_M (GGUF)",
             license = "Meta Research",
-            sourceUrl = "https://huggingface.co/facebook/MobileLLM-125M",
-            downloadUrl = "https://huggingface.co/facebook/MobileLLM-125M/resolve/main/mobilellm-125m-q4_k_m.gguf",
-            fileName = "mobilellm-125m-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/mradermacher/MobileLLM-125M-HF-GGUF",
+            downloadUrl = "https://huggingface.co/mradermacher/MobileLLM-125M-HF-GGUF/resolve/main/MobileLLM-125M-HF.Q4_K_M.gguf",
+            fileName = "MobileLLM-125M-HF.Q4_K_M.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Routage d'intention rapide, tags audio, commandes courtes",
             runtimeStatus = "Ultra-léger (dès 2 Go RAM) · llama.cpp GGUF",
@@ -183,9 +183,9 @@ object ModelCatalog {
             tempStorageMb = 130,
             quantization = "Q4_K_M (GGUF)",
             license = "Apache 2.0",
-            sourceUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF",
-            downloadUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_k_m.gguf",
-            fileName = "smollm2-135m-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            fileName = "SmolLM2-135M-Instruct-Q4_K_M.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Analyse de métriques audio, tags, résumés courts, suggestions rapides",
             runtimeStatus = "Ultra-léger (dès 2 Go RAM) · llama.cpp GGUF",
@@ -210,9 +210,9 @@ object ModelCatalog {
             tempStorageMb = 240,
             quantization = "Q4_K_M (GGUF)",
             license = "Sample Code License",
-            sourceUrl = "https://huggingface.co/apple/OpenELM-270M-Instruct",
-            downloadUrl = "https://huggingface.co/apple/OpenELM-270M-Instruct/resolve/main/openelm-270m-instruct-q4_k_m.gguf",
-            fileName = "openelm-270m-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/mradermacher/OpenELM-270M-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/mradermacher/OpenELM-270M-Instruct-GGUF/resolve/main/OpenELM-270M-Instruct.Q4_K_M.gguf",
+            fileName = "OpenELM-270M-Instruct.Q4_K_M.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Transformation de texte, tags de morceaux, notes rapides",
             runtimeStatus = "Compatible 2–4+ Go RAM · llama.cpp GGUF",
@@ -237,9 +237,9 @@ object ModelCatalog {
             tempStorageMb = 290,
             quantization = "Q4_K_M (GGUF)",
             license = "Apache 2.0",
-            sourceUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",
-            downloadUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q4_k_m.gguf",
-            fileName = "smollm2-360m-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
+            fileName = "SmolLM2-360M-Instruct-Q4_K_M.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Rédaction, explication DSP, analyse de structure musicale",
             runtimeStatus = "Bon compromis vitesse/qualité (3–4+ Go RAM) · llama.cpp GGUF",
@@ -264,12 +264,12 @@ object ModelCatalog {
             tempStorageMb = 300,
             quantization = "Q4_K_M (GGUF)",
             license = "Meta Research",
-            sourceUrl = "https://huggingface.co/facebook/MobileLLM-350M",
-            downloadUrl = "https://huggingface.co/facebook/MobileLLM-350M/resolve/main/mobilellm-350m-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/pjh64/MobileLLM-350M-GGUF",
+            downloadUrl = "",
             fileName = "mobilellm-350m-q4_k_m.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Réponses assistant local, génération de métadonnées audio",
-            runtimeStatus = "Adapté dès 3 Go RAM · llama.cpp GGUF",
+            runtimeStatus = "Adapté dès 3 Go RAM · Import SAF ou URL GGUF personnalisée",
             selectable = true,
             version = "1.0-350M",
             runtimeName = "llama.cpp (GGUF Android)",
@@ -292,11 +292,11 @@ object ModelCatalog {
             quantization = "Q4_K_M (GGUF)",
             license = "Sample Code License",
             sourceUrl = "https://huggingface.co/apple/OpenELM-450M-Instruct",
-            downloadUrl = "https://huggingface.co/apple/OpenELM-450M-Instruct/resolve/main/openelm-450m-instruct-q4_k_m.gguf",
+            downloadUrl = "",
             fileName = "openelm-450m-instruct-q4_k_m.gguf",
             compatibility = RamCompatibility.RECOMMENDED,
             tasks = "Raisonnement texte structuré, expansion de prompts, notes audio",
-            runtimeStatus = "Adapté dès 4 Go RAM · llama.cpp GGUF",
+            runtimeStatus = "Adapté dès 4 Go RAM · Import SAF ou URL GGUF personnalisée",
             selectable = true,
             version = "1.0-450M",
             runtimeName = "llama.cpp (GGUF Android)",
@@ -372,9 +372,9 @@ object ModelCatalog {
             tempStorageMb = 850,
             quantization = "Q4_K_M (GGUF)",
             license = "Apache 2.0",
-            sourceUrl = "https://huggingface.co/ibm-granite/granite-3.0-1b-instruct",
-            downloadUrl = "https://huggingface.co/ibm-granite/granite-3.0-1b-instruct/resolve/main/granite-3.0-1b-instruct-q4_k_m.gguf",
-            fileName = "granite-3.0-1b-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/bartowski/granite-3.0-1b-a400m-instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/granite-3.0-1b-a400m-instruct-GGUF/resolve/main/granite-3.0-1b-a400m-instruct-Q4_K_M.gguf",
+            fileName = "granite-3.0-1b-a400m-instruct-Q4_K_M.gguf",
             compatibility = RamCompatibility.CAUTION,
             tasks = "Workflows structurés JSON, explications DSP, génération de préréglages",
             runtimeStatus = "Recommandé ≥ 6 Go RAM · llama.cpp GGUF",
@@ -455,9 +455,9 @@ object ModelCatalog {
             tempStorageMb = 1350,
             quantization = "Q4_K_M (GGUF)",
             license = "Stability AI License",
-            sourceUrl = "https://huggingface.co/stabilityai/stablelm-2-1_6b-chat",
-            downloadUrl = "https://huggingface.co/stabilityai/stablelm-2-1_6b-chat/resolve/main/stablelm-2-1_6b-chat-q4_k_m.gguf",
-            fileName = "stablelm-2-1_6b-chat-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/tensorblock/stablelm-2-1_6b-chat-GGUF",
+            downloadUrl = "https://huggingface.co/tensorblock/stablelm-2-1_6b-chat-GGUF/resolve/main/stablelm-2-1_6b-chat-Q4_K_M.gguf",
+            fileName = "stablelm-2-1_6b-chat-Q4_K_M.gguf",
             compatibility = RamCompatibility.CAUTION,
             tasks = "Création lyrique étendue, exploration stylistique, notes de production",
             runtimeStatus = "Recommandé ≥ 6–8 Go RAM · llama.cpp GGUF",
@@ -482,9 +482,9 @@ object ModelCatalog {
             tempStorageMb = 1400,
             quantization = "Q4_K_M (GGUF)",
             license = "Apache 2.0",
-            sourceUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
-            downloadUrl = "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF/resolve/main/smollm2-1.7b-instruct-q4_k_m.gguf",
-            fileName = "smollm2-1.7b-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/main/SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+            fileName = "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
             compatibility = RamCompatibility.CAUTION,
             tasks = "Analyse musicale approfondie, chaînes de mastering, écriture complète",
             runtimeStatus = "Recommandé ≥ 6–8 Go RAM · llama.cpp GGUF",
@@ -563,9 +563,9 @@ object ModelCatalog {
             tempStorageMb = 2500,
             quantization = "Q4_K_M (GGUF)",
             license = "Llama 3.2 Community",
-            sourceUrl = "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct",
-            downloadUrl = "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct/resolve/main/llama-3.2-3b-instruct-q4_k_m.gguf",
-            fileName = "llama-3.2-3b-instruct-q4_k_m.gguf",
+            sourceUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+            fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
             compatibility = RamCompatibility.CAUTION,
             tasks = "Assistant studio haute capacité pour appareils 12–32+ Go RAM",
             runtimeStatus = "Recommandé ≥ 12–16+ Go RAM · llama.cpp GGUF",
@@ -636,8 +636,10 @@ object ModelCatalog {
                     val cat = ModelCategory.entries.firstOrNull { it.name == o.optString("category") }
                         ?: ModelCategory.AUDIO_ANALYSIS
                     val sizeMb = o.optInt("sizeMb", 1).coerceAtLeast(1)
-                    val ramLoad = o.optInt("ramLoadEstimateMb", sizeMb + 120)
-                    val ramInf = o.optInt("ramInferenceEstimateMb", maxOf(sizeMb * 2, ramLoad + 120))
+                    val defaultLoad = if (cat == ModelCategory.LLM) maxOf(sizeMb + 80, 160) else maxOf(sizeMb + 64, 128)
+                    val defaultInf = if (cat == ModelCategory.LLM) maxOf((sizeMb * 115) / 100 + 140, 280) else maxOf((sizeMb * 3) / 2, 220)
+                    val ramLoad = o.optInt("ramLoadEstimateMb", defaultLoad)
+                    val ramInf = o.optInt("ramInferenceEstimateMb", defaultInf)
                     add(
                         LocalModelSpec(
                             id = o.optString("id"),
@@ -657,7 +659,7 @@ object ModelCatalog {
                             fileName = o.optString("fileName"),
                             compatibility = RamCompatibility.RECOMMENDED,
                             tasks = o.optString("tasks", "User-registered model"),
-                            runtimeStatus = o.optString("runtimeStatus", "Modèle personnalisé (vérification dynamique RAM & SHA-256)"),
+                            runtimeStatus = o.optString("runtimeStatus", "Modèle personnalisé (mmap & vérifié)"),
                             selectable = true,
                             version = o.optString("version", "custom"),
                             runtimeName = o.optString("runtimeName", if (cat == ModelCategory.LLM) "llama.cpp (GGUF)" else "LiteRT / Custom"),
@@ -666,7 +668,7 @@ object ModelCatalog {
                             isCustom = true,
                             sourceType = o.optString("sourceType", "CUSTOM_URL"),
                             architecture = o.optString("architecture", o.optString("family", "Custom")),
-                            recommendedRamMb = o.optInt("recommendedRamMb", (ramInf * 14) / 10)
+                            recommendedRamMb = o.optInt("recommendedRamMb", (ramInf * 12) / 10)
                         )
                     )
                 }
@@ -681,16 +683,67 @@ object ModelCatalog {
 
     fun registerCustomModel(context: Context, spec: LocalModelSpec): Pair<Boolean, String?> {
         if (spec.id.isBlank() || spec.name.isBlank()) return false to "Model ID and name are required."
-        if (spec.downloadUrl.isNotBlank() && !spec.downloadUrl.startsWith("https://")) {
+        if (spec.downloadUrl.isNotBlank() && !spec.downloadUrl.startsWith("https://") && !AIRouter.isLocalEndpoint(spec.downloadUrl)) {
             return false to "Custom model download URL must use HTTPS."
         }
         val safeSpec = spec.copy(
             isCustom = true,
             fileName = PathSecurity.sanitizeFileName(spec.fileName.ifBlank { "${spec.id}.bin" })
         )
-        val current = loadCustomModels(context).filterNot { it.id == safeSpec.id } + safeSpec
+        val current = loadCustomModels(context).filterNot { it.id == safeSpec.id || (safeSpec.fileName.isNotBlank() && it.fileName == safeSpec.fileName) } + safeSpec
         saveCustomModels(context, current)
         return true to null
+    }
+
+    /**
+     * Scans [modelsDir] for any valid model files not yet present in catalog or custom registry
+     * and automatically registers them so imported or copied models are always immediately usable.
+     */
+    fun discoverOrphanedModelFiles(context: Context, modelsDir: File): List<LocalModelSpec> {
+        if (!modelsDir.exists() || !modelsDir.isDirectory) return loadCustomModels(context)
+        val knownFiles = (entries.map { it.fileName } + loadCustomModels(context).map { it.fileName })
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        val modelExts = setOf("gguf", "tflite", "litertlm", "task", "onnx", "bin")
+        modelsDir.listFiles()?.forEach { f ->
+            if (!f.isFile || f.length() <= 32L || f.name.startsWith(".")) return@forEach
+            val ext = f.extension.lowercase()
+            if (ext !in modelExts || f.name in knownFiles) return@forEach
+            val ggufMeta = if (ext == "gguf" || ext == "bin") LocalLlmRuntimeEngine.parseGgufHeader(f) else null
+            val isGguf = ggufMeta?.isValidGguf == true || ext == "gguf"
+            val sizeMb = (f.length() / (1024L * 1024L)).toInt().coerceAtLeast(1)
+            val ramLoad = if (isGguf) maxOf(sizeMb + 80, 160) else maxOf(sizeMb + 64, 128)
+            val ramInf = if (isGguf) maxOf((sizeMb * 115) / 100 + 140, 280) else maxOf((sizeMb * 3) / 2, 220)
+            val spec = LocalModelSpec(
+                id = "local_${PathSecurity.sanitizeBaseName(f.nameWithoutExtension).lowercase()}_${f.length() % 100000}",
+                name = ggufMeta?.modelName?.takeIf { it.isNotBlank() } ?: f.nameWithoutExtension,
+                developer = "Importé (Stockage local)",
+                family = ggufMeta?.architecture ?: ext.uppercase(),
+                category = if (isGguf) ModelCategory.LLM else ModelCategory.AUDIO_ANALYSIS,
+                sizeMb = sizeMb,
+                ramLoadEstimateMb = ramLoad,
+                ramInferenceEstimateMb = ramInf,
+                tempStorageMb = sizeMb,
+                quantization = ggufMeta?.quantization ?: ext.uppercase(),
+                license = "User provided",
+                sourceUrl = "Local Storage",
+                fileName = f.name,
+                expectedSha256 = "",
+                compatibility = RamCompatibility.RECOMMENDED,
+                tasks = if (isGguf) "Modèle GGUF local prêt pour llama.cpp" else "Modèle local ($ext)",
+                runtimeStatus = "Détecté localement · Prêt",
+                selectable = true,
+                runtimeName = if (isGguf) "llama.cpp (GGUF)" else "LiteRT / Local",
+                compatibleFormats = if (isGguf) "GGUF" else ext.uppercase(),
+                isCustom = true,
+                sourceType = "LOCAL_DISCOVERY",
+                architecture = ggufMeta?.architecture ?: ext.uppercase(),
+                recommendedRamMb = (ramInf * 12) / 10
+            )
+            registerCustomModel(context, spec)
+            knownFiles.add(f.name)
+        }
+        return loadCustomModels(context)
     }
 
     fun removeCustomModel(context: Context, modelId: String): Boolean {

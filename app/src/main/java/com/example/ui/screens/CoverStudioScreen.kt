@@ -46,6 +46,7 @@ import com.example.core.runtime.UaoErrorLogStore
 import com.example.core.security.PathSecurity
 import com.example.core.storage.UaoStorageManager
 import com.example.ui.components.ModuleInterconnectStrip
+import com.example.ui.components.StudioModuleAction
 import com.example.ui.components.StudioTopHeader
 import com.example.ui.components.UaoAiAssistantCard
 import com.example.ui.theme.NominalGreen
@@ -248,22 +249,26 @@ fun CoverStudioScreen(
             title = "25 · Cover Studio",
             subtitle = "FOND SAF · 6 MOTIFS · STICKERS · UNDO/REDO · PROJET JSON · EXPORT 1080PX",
             onBack = onBack,
-            actions = {
-                IconButton(
+            moduleActions = listOf(
+                StudioModuleAction(
+                    id = "cover_undo",
+                    label = "Annuler Cover",
+                    icon = Icons.AutoMirrored.Filled.Undo,
                     onClick = { project = undoStack.undo(project) },
                     enabled = undoStack.canUndo,
-                    modifier = Modifier.size(48.dp).testTag("cover_undo_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Annuler Cover")
-                }
-                IconButton(
+                    collapseOnClick = false,
+                    testTag = "cover_undo_button"
+                ),
+                StudioModuleAction(
+                    id = "cover_redo",
+                    label = "Rétablir Cover",
+                    icon = Icons.AutoMirrored.Filled.Redo,
                     onClick = { project = undoStack.redo(project) },
                     enabled = undoStack.canRedo,
-                    modifier = Modifier.size(48.dp).testTag("cover_redo_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Rétablir Cover")
-                }
-            }
+                    collapseOnClick = false,
+                    testTag = "cover_redo_button"
+                )
+            )
         )
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

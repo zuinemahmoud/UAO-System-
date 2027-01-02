@@ -129,15 +129,16 @@ object ModelOrchestrator {
         availableRamMb: Long,
         lowMemory: Boolean = false,
         totalRamMb: Long = maxOf(availableRamMb * 2L, 4096L),
-        allowTightOverride: Boolean = true
+        allowTightOverride: Boolean = true,
+        allowUserOverride: Boolean = false
     ): Pair<Boolean, String?> {
         if (!ModelCatalog.isSpecSelectable(spec)) {
             return false to "Le runtime requis (${spec.runtimeName}) n'est pas disponible pour ${spec.name}."
         }
-        if (lowMemory) {
+        if (lowMemory && !allowUserOverride) {
             return false to "Le système signale un manque critique de RAM ; libérez de la mémoire avant de charger ${spec.name}."
         }
-        if (availableRamMb <= 0L) {
+        if (availableRamMb <= 0L && !allowUserOverride) {
             return false to "RAM disponible insuffisante ($availableRamMb Mo) pour charger ${spec.name}."
         }
         val simProfile = HardwareAdaptationEngine.profileForSimulatedRam(
@@ -149,10 +150,13 @@ object ModelOrchestrator {
         return when (assessment.tier) {
             ModelCompatibilityTier.RECOMMENDED -> true to null
             ModelCompatibilityTier.TIGHT_WARNING -> {
-                if (allowTightOverride && assessment.canLoadSafely) true to assessment.warningMessage
+                if ((allowTightOverride && assessment.canLoadSafely) || allowUserOverride) true to assessment.warningMessage
                 else false to assessment.warningMessage
             }
-            ModelCompatibilityTier.INSUFFICIENT_RAM,
+            ModelCompatibilityTier.INSUFFICIENT_RAM -> {
+                if (allowUserOverride) true to assessment.warningMessage
+                else false to assessment.warningMessage
+            }
             ModelCompatibilityTier.ABI_INCOMPATIBLE,
             ModelCompatibilityTier.RUNTIME_MISSING -> false to assessment.warningMessage
         }
@@ -577,9 +581,34 @@ object ModelOrchestrator {
             DownloadOutcome(false, error = "Cancelled")
         } catch (e: Exception) {
             val msg = e.message ?: "Échec du téléchargement"
-            if (tmpFile.exists()) tmpFile.delete()
-            if (manifestFile.exists()) manifestFile.delete()
-            updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, progress = 0f, message = msg) }
+            val fatalError = msg.contains("SHA-256 mismatch", ignoreCase = true) ||
+                msg.contains("HTTP 404", ignoreCase = true) ||
+                msg.contains("HTTP 410", ignoreCase = true) ||
+                msg.contains("HTTP 416", ignoreCase = true) ||
+                msg.contains("empty", ignoreCase = true)
+            val partialBytes = if (tmpFile.exists()) tmpFile.length() else 0L
+            if (!fatalError && partialBytes > 0L) {
+                runCatching {
+                    manifestFile.writeText(
+                        org.json.JSONObject()
+                            .put("modelId", spec.id)
+                            .put("url", spec.downloadUrl)
+                            .put("bytesDownloaded", partialBytes)
+                            .toString()
+                    )
+                }
+                updateState(spec.id) {
+                    it.copy(
+                        state = ModelInstallState.PAUSED,
+                        fileSizeBytes = partialBytes,
+                        message = "$msg · ${partialBytes / 1024} Ko conservés (reprise possible)"
+                    )
+                }
+            } else {
+                if (tmpFile.exists()) tmpFile.delete()
+                if (manifestFile.exists()) manifestFile.delete()
+                updateState(spec.id) { it.copy(state = ModelInstallState.FAILED, progress = 0f, message = msg) }
+            }
             DownloadOutcome(false, error = msg)
         } finally {
             conn?.disconnect()

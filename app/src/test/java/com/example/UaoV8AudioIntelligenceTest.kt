@@ -170,4 +170,36 @@ class UaoV8AudioIntelligenceTest {
         val pdfHdr = bundle.pdfFile.readBytes().take(5).toByteArray().toString(Charsets.US_ASCII)
         assertEquals("%PDF-", pdfHdr)
     }
+
+    @Test
+    fun intelligenceDetectsDspAcousticAnomaliesAndPlansPreciseCorrections() {
+        // 1. Infrasonic sub rumble: 31.5 Hz is +12 dB above 63 Hz and mids
+        val rumbleSpectrum = listOf(-10.0, -22.0, -22.0, -24.0, -24.0, -25.0, -25.0, -26.0, -27.0, -28.0)
+        val rumbleReport = AudioIntelligenceEngine.analyze(baseAnalysis(spectrum = rumbleSpectrum))
+        assertTrue("Expected INFRASONIC_SUB_RUMBLE", rumbleReport.anomalies.any { it.code == "INFRASONIC_SUB_RUMBLE" })
+        assertTrue("Sub rumble excess should be > 6 dB", rumbleReport.estimations.subBassRumbleExcessDb > 6.0)
+        assertEquals(40f, rumbleReport.estimations.recommendedHpfHz)
+
+        val rumblePlan = AdaptiveProcessingPlanner.buildPlan(rumbleReport, AdaptiveAutomationMode.AUTO)
+        assertTrue(rumblePlan.recommendedCleanParams?.highPassEnabled == true)
+        assertEquals(40f, rumblePlan.recommendedCleanParams?.highPassHz ?: 0f)
+
+        // 2. Midrange boxiness: 250-500 Hz (bands 3 & 4) +10 dB above adjacent bands
+        val boxySpectrum = listOf(-26.0, -25.0, -24.0, -14.0, -14.0, -26.0, -25.0, -26.0, -27.0, -28.0)
+        val boxyReport = AudioIntelligenceEngine.analyze(baseAnalysis(spectrum = boxySpectrum))
+        assertTrue("Expected MIDRANGE_BOXINESS", boxyReport.anomalies.any { it.code == "MIDRANGE_BOXINESS" })
+        assertTrue("Boxiness excess should be > 4 dB", boxyReport.estimations.midrangeBoxinessExcessDb > 4.0)
+
+        val boxyPlan = AdaptiveProcessingPlanner.buildPlan(boxyReport, AdaptiveAutomationMode.AUTO)
+        assertTrue("Expected lowMidDipDb to be negative", (boxyPlan.recommendedMasterParams?.lowMidDipDb ?: 0f) < -0.5f)
+
+        // 3. Dull air deficit: highs (> 8 kHz) steeply attenuated (-36 dB vs -18 dB mids)
+        val dullSpectrum = listOf(-18.0, -18.0, -18.0, -18.0, -18.0, -18.0, -22.0, -26.0, -36.0, -38.0)
+        val dullReport = AudioIntelligenceEngine.analyze(baseAnalysis(spectrum = dullSpectrum))
+        assertTrue("Expected DULL_SPECTRAL_ROLLOFF", dullReport.anomalies.any { it.code == "DULL_SPECTRAL_ROLLOFF" })
+        assertTrue("Air deficit should be > 5.5 dB", dullReport.estimations.highAirDeficitDb > 5.5)
+
+        val dullPlan = AdaptiveProcessingPlanner.buildPlan(dullReport, AdaptiveAutomationMode.AUTO)
+        assertTrue("Expected airShelfDb to be positive", (dullPlan.recommendedMasterParams?.airShelfDb ?: 0f) > 0.5f)
+    }
 }

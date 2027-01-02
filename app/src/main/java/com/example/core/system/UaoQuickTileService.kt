@@ -20,6 +20,13 @@ data class QuickTileSnapshot(
 )
 
 object UaoQuickTileStateHelper {
+    fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return "$min:${sec.toString().padStart(2, '0')}"
+    }
+
     fun computeSnapshot(
         title: String,
         artist: String,
@@ -37,9 +44,18 @@ object UaoQuickTileStateHelper {
             else -> Tile.STATE_INACTIVE
         }
         val cleanTitle = if (hasTrack) title.trim() else defaultLabel
+        val timeSegment = if (durMs > 0L) "${formatTimeMs(posMs.coerceAtMost(durMs))} / ${formatTimeMs(durMs)}" else ""
         val sub = when {
-            isPlaying -> if (artist.isNotBlank()) "$playingLabel · ${artist.trim()}" else playingLabel
-            hasTrack -> if (artist.isNotBlank()) "$pausedLabel · ${artist.trim()}" else pausedLabel
+            isPlaying -> when {
+                timeSegment.isNotEmpty() -> "$playingLabel · $timeSegment"
+                artist.isNotBlank() -> "$playingLabel · ${artist.trim()}"
+                else -> playingLabel
+            }
+            hasTrack -> when {
+                timeSegment.isNotEmpty() -> "$pausedLabel · $timeSegment"
+                artist.isNotBlank() -> "$pausedLabel · ${artist.trim()}"
+                else -> pausedLabel
+            }
             else -> openStudioLabel
         }
         return QuickTileSnapshot(

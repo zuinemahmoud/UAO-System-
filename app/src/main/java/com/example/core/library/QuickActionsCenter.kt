@@ -73,25 +73,23 @@ object QuickActionsCenter {
     private const val KEY_HIDDEN_PREFIX = "workspace_hidden_"
 
     private val defaultLibraryOrder = listOf(
-        "analyze", "fingerprint", "metadata", "cover_editor",
-        "compare", "convert", "duplicate_scan", "track_identify",
-        "generate_report", "mastering", "clean_restore", "enhance_clarity",
-        "batch_queue", "presets_vault", "watermark", "chromaprint",
-        "midi_extract", "vocal_stems", "audio_editor", "sample_studio",
-        "fx_rack", "live_console", "visualizer_studio", "project_manager",
-        "soundcloud_prep", "ai_assistant", "model_manager", "help_wiki_about",
-        "quick_actions_hub"
+        "analyze", "mastering", "clean_restore", "live_console", "quick_actions_hub",
+        "compare", "convert", "metadata", "fingerprint", "audio_editor",
+        "enhance_clarity", "fx_rack", "visualizer_studio", "batch_queue",
+        "presets_vault", "cover_editor", "vocal_stems", "sample_studio",
+        "midi_extract", "watermark", "chromaprint", "duplicate_scan",
+        "track_identify", "project_manager", "soundcloud_prep", "generate_report",
+        "ai_assistant", "model_manager", "help_wiki_about"
     )
 
     private val defaultStudioOrder = listOf(
-        "analyze", "clean_restore", "mastering", "enhance_clarity",
-        "compare", "audio_editor", "vocal_stems", "fx_rack",
-        "sample_studio", "midi_extract", "live_console", "convert",
-        "batch_queue", "presets_vault", "project_manager", "ai_assistant",
-        "model_manager", "cover_editor", "visualizer_studio", "fingerprint",
-        "chromaprint", "watermark", "metadata", "track_identify",
-        "duplicate_scan", "soundcloud_prep", "generate_report", "help_wiki_about",
-        "quick_actions_hub"
+        "analyze", "clean_restore", "mastering", "live_console", "enhance_clarity",
+        "compare", "audio_editor", "vocal_stems", "fx_rack", "sample_studio",
+        "midi_extract", "convert", "quick_actions_hub", "batch_queue", "presets_vault",
+        "project_manager", "visualizer_studio", "ai_assistant", "model_manager",
+        "cover_editor", "fingerprint", "chromaprint", "watermark", "metadata",
+        "track_identify", "duplicate_scan", "soundcloud_prep", "generate_report",
+        "help_wiki_about"
     )
 
     val allActions: List<QuickActionSpec> = listOf(
@@ -99,7 +97,7 @@ object QuickActionsCenter {
         QuickActionSpec("compare", "Compare A/B", "Core", ModuleType.COMPARE, "All supported", "2+ tracks", false, false, "Loudness-matched A/B/C comparison & delta metrics"),
         QuickActionSpec("ai_assistant", "Smart Assistant", "AI", ModuleType.AI_CREATIVE, "Text / Metrics", "Offline Smart Intel / Optional LAN", false, false, "Offline Smart Intelligence & optional external AI studio"),
         QuickActionSpec("mastering", "Mastering V9", "DSP", ModuleType.MASTER, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", true, true, "Adaptive LUFS/TP mastering preserving original"),
-        QuickActionSpec("clean_restore", "Clean / Restore", "DSP", ModuleType.CLEANING, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", true, true, "DC fix, HPF, de-hum, de-clip, click repair & gate"),
+        QuickActionSpec("clean_restore", "Clean / Restore", "DSP", ModuleType.CLEANING, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", true, true, "DC fix, HPF, de-hum, de-clip, click repair, anti-prominence STFT & gate"),
         QuickActionSpec("enhance_clarity", "Enhance & Clarté", "DSP", ModuleType.ENHANCE, "WAV, FLAC, MP3, M4A, OGG", "None (creates copy)", false, true, "Warmth, presence, clarity shelf, transient punch & exciter"),
         QuickActionSpec("fx_rack", "FX Rack Temps Réel", "DSP", ModuleType.FX_RACK, "WAV, FLAC, MP3, M4A, OGG", "Offline DSP", false, false, "Chaîne EQ, compresseur, reverb, delay & modulation temps réel"),
         QuickActionSpec("convert", "Convert / Export", "Export", ModuleType.EXPORT, "WAV/FLAC/MP3/Opus/AAC", "MediaCodec for AAC", true, true, "Verified transcode with bit-depth & TPDF dither"),
@@ -162,6 +160,13 @@ object QuickActionsCenter {
             subtitle = "Édition waveform, slicing Sample Studio et transcription MIDI",
             category = "Créatif",
             steps = listOf(ModuleType.AUDIO_EDITOR, ModuleType.SAMPLE_STUDIO, ModuleType.MIDI_STUDIO)
+        ),
+        QuickWorkflowChain(
+            id = "chain_podcast_voice",
+            title = "Podcast & Voix Express",
+            subtitle = "Nettoyage bruit/clics, traitement vocal, mastering -16 LUFS et export",
+            category = "Voix",
+            steps = listOf(ModuleType.CLEANING, ModuleType.VOCAL_STUDIO, ModuleType.MASTER, ModuleType.EXPORT)
         )
     )
 
@@ -290,12 +295,13 @@ object QuickActionsCenter {
 
         val recs = mutableListOf<AiQuickActionRecommendation>()
         val codes = intelligence.anomalies.map { it.code }.toSet()
-        if ("CLIPPING_OR_TP_OVERSHOOT" in codes || "DC_OFFSET" in codes || "ELEVATED_NOISE_FLOOR" in codes) {
+        if ("CLIPPING_OR_TP_OVERSHOOT" in codes || "DC_OFFSET" in codes || "ELEVATED_NOISE_FLOOR" in codes || "SPECTRAL_PROMINENCE" in codes) {
+            val promNote = if ("SPECTRAL_PROMINENCE" in codes) " & spectral prominence peaks" else ""
             recs.add(
                 AiQuickActionRecommendation(
                     actionId = "clean_restore",
-                    title = "Clean / Restore",
-                    reason = "Numeric telemetry detected clipping/DC/noise anomalies. Create a restored non-destructive copy.",
+                    title = if ("SPECTRAL_PROMINENCE" in codes && "CLIPPING_OR_TP_OVERSHOOT" !in codes) "Clean · Anti-Prominence" else "Clean / Restore",
+                    reason = "Numeric telemetry detected clipping/DC/noise$promNote anomalies. Create a restored non-destructive copy.",
                     requiresConfirmation = true
                 )
             )
@@ -356,12 +362,21 @@ object QuickActionsCenter {
                 )
             )
         } else {
-            if (matchingAnalysis.clippingSamples > 0L || kotlin.math.abs(matchingAnalysis.dcOffsetLinear) > 0.008) {
+            val bands = matchingAnalysis.spectrumBandsDb
+            val activeBands = bands.filter { it > -65.0 }
+            val promExcess = if (bands.size == 10 && activeBands.size >= 4) {
+                ((bands.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+            } else 0.0
+            if (matchingAnalysis.clippingSamples > 0L || kotlin.math.abs(matchingAnalysis.dcOffsetLinear) > 0.008 || promExcess > 8.5) {
                 addUnique(
                     AiQuickActionRecommendation(
                         actionId = "clean_restore",
-                        title = "Cleaning De-Clip",
-                        reason = "Clipping (${matchingAnalysis.clippingSamples} éch.) ou DC offset détecté : restaurez avant mastering.",
+                        title = if (promExcess > 8.5 && matchingAnalysis.clippingSamples == 0L) "Anti-Prominence Spectrale" else "Cleaning De-Clip & Prominence",
+                        reason = if (promExcess > 8.5) {
+                            "Prominence spectrale (+${"%.1f".format(Locale.US, promExcess)} dB) détectée : atténuez les pics via Cleaning STFT avant mastering."
+                        } else {
+                            "Clipping (${matchingAnalysis.clippingSamples} éch.) ou DC offset détecté : restaurez avant mastering."
+                        },
                         requiresConfirmation = true
                     )
                 )

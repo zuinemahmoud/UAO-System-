@@ -97,6 +97,7 @@ object QualityGuardian {
                         noiseGateEnabled = false,
                         clickRepairEnabled = false,
                         deHumEnabled = false,
+                        spectralProminenceEnabled = false,
                         highPassHz = 24f
                     )
                 )

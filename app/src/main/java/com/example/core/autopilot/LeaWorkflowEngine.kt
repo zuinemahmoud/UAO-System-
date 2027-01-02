@@ -188,9 +188,20 @@ object LeaWorkflowEngine {
             )
         )
 
-        // 2. Restoration / De-Clip / Noise / De-Reverb Workflow
+        // 2. Restoration / De-Clip / Noise / De-Reverb / Spectral Prominence Workflow
         val needsClipRepair = measuredClips > 0 || measuredTp > -0.2
         val needsDcFix = measuredDcDb > -48.0
+        val bands = analysis?.spectrumBandsDb.orEmpty()
+        val activeBands = bands.filter { it > -65.0 }
+        val bandLabels = listOf("31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
+        val promIdx = if (bands.size == 10) bands.indices.maxByOrNull { bands[it] } ?: -1 else -1
+        val promExcess = if (bands.size == 10 && activeBands.size >= 4 && promIdx in 0..9) {
+            (bands[promIdx] - activeBands.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val promBandLabel = if (promIdx in 0..9) bandLabels[promIdx] else "moyenne"
+        val wantsProminence = q.contains("prominence") || q.contains("résonan") || q.contains("resonan") || q.contains("pic") || q.contains("agressif") || q.contains("spectral")
+        val needsProminenceFix = promExcess > 9.0 || wantsProminence || analysis?.issues?.any { it.contains("prominence", ignoreCase = true) } == true
+        val promStrength = if (promExcess > 9.0) (0.55f + ((promExcess - 9.0).toFloat() * 0.04f)).coerceIn(0.55f, 0.90f) else 0.65f
         val cleanHpf = if (q.contains("podcast") || q.contains("voix") || q.contains("voice")) 55f else 34f
         val cleanDeHum = q.contains("hum") || q.contains("50") || q.contains("60") || q.contains("buzz")
         val cleanDeHumHz = if (q.contains("60")) 60 else 50
@@ -201,9 +212,10 @@ object LeaWorkflowEngine {
                 id = "lea_restore_rescue",
                 title = if (needsClipRepair) "Sauvetage Clipping & Restauration" else "Nettoyage & Restauration Studio",
                 category = "Restauration",
-                summary = "HPF ${cleanHpf.roundToInt()} Hz · De-Clip ${if (needsClipRepair) "ACTIF" else "auto"} · De-Hum ${if (cleanDeHum) "${cleanDeHumHz} Hz" else "prêt"}",
+                summary = "HPF ${cleanHpf.roundToInt()} Hz · De-Clip ${if (needsClipRepair) "ACTIF" else "auto"} · Anti-Prominence ${if (needsProminenceFix) "ACTIF" else "prêt"} · De-Hum ${if (cleanDeHum) "${cleanDeHumHz} Hz" else "prêt"}",
                 rationale = when {
                     needsClipRepair -> "Écrêtage détecté ($measuredClips échantillon(s), crête ${fmt(measuredTp)} dBTP). Réparation non destructive conseillée."
+                    needsProminenceFix -> "Prominence spectrale détectée vers $promBandLabel (+${fmt(promExcess)} dB). L'atténuateur STFT lisse le pic avant mastering."
                     needsDcFix -> "Décalage DC mesuré à ${fmt(measuredDcDb)} dB. Suppression DC + HPF ${cleanHpf.roundToInt()} Hz recommandés."
                     else -> "Chaîne préventive douce : retrait DC, clics/impulsions et filtre passe-haut propre."
                 },
@@ -224,6 +236,13 @@ object LeaWorkflowEngine {
                         isWarning = needsDcFix
                     ),
                     LeaCalculationMetric(
+                        label = "Prominence spectrale",
+                        formula = if (promIdx in 0..9) "Pic $promBandLabel − moyenne" else "Analyse 10 bandes",
+                        value = if (promExcess > 0.5) "+${fmt(promExcess)} dB ($promBandLabel)" else "Équilibré",
+                        impact = if (needsProminenceFix) "Anti-Prominence STFT (${(promStrength * 100).roundToInt()}%) activé" else "Aucune résonance excessive",
+                        isWarning = needsProminenceFix && promExcess > 9.0
+                    ),
+                    LeaCalculationMetric(
                         label = "Filtre Passe-Haut (HPF)",
                         formula = "Suppression infra-graves parasites",
                         value = "${cleanHpf.roundToInt()} Hz",
@@ -232,8 +251,8 @@ object LeaWorkflowEngine {
                     ramMetric
                 ),
                 steps = listOf(
-                    LeaWorkflowStep(1, "Diagnostic défauts", ModuleType.ANALYZE, "Repère clics, DC offset, buzz et écrêtage", 3),
-                    LeaWorkflowStep(2, "Nettoyage non destructif", ModuleType.CLEANING, "DC fix + HPF ${cleanHpf.roundToInt()} Hz + réparation clics", 8),
+                    LeaWorkflowStep(1, "Diagnostic défauts", ModuleType.ANALYZE, "Repère clics, DC offset, prominence spectrale et écrêtage", 3),
+                    LeaWorkflowStep(2, "Nettoyage non destructif", ModuleType.CLEANING, "DC fix + HPF ${cleanHpf.roundToInt()} Hz + clics${if (needsProminenceFix) " + Anti-Prominence STFT" else ""}", 8),
                     LeaWorkflowStep(3, "Preset V10 De-Reverb/Rescue", ModuleType.MASTER, "Finition dynamique douce à -1.2 dBTP", 6)
                 ),
                 recommendedCleanParams = CleanParams(
@@ -246,7 +265,10 @@ object LeaWorkflowEngine {
                     clickRepairEnabled = true,
                     clickSensitivity = if (needsClipRepair) 0.72f else 0.60f,
                     noiseGateEnabled = cleanGate,
-                    noiseGateThresholdDb = -50f
+                    noiseGateThresholdDb = -50f,
+                    spectralProminenceEnabled = needsProminenceFix,
+                    spectralProminenceStrength = promStrength,
+                    spectralProminenceThresholdDb = if (promExcess > 12.0) 5.5f else 6.0f
                 ),
                 recommendedMasterParams = MasterParams(
                     presetName = "Léa · Post-Restauration Doux",
@@ -257,8 +279,65 @@ object LeaWorkflowEngine {
                     compThresholdDb = -18f,
                     outputBitDepth = 24
                 ),
-                v10PresetId = if (q.contains("reverb") || q.contains("réverb") || q.contains("echo")) "dereverb_room_fix" else "clipping_rescue",
-                confidence = if (needsClipRepair || needsDcFix) 0.95f else 0.74f
+                v10PresetId = if (q.contains("reverb") || q.contains("réverb") || q.contains("echo")) "dereverb_room_fix" else if (needsProminenceFix) "spectral_prominence_rescue" else "clipping_rescue",
+                confidence = if (needsClipRepair || needsDcFix || needsProminenceFix) 0.95f else 0.74f
+            )
+        )
+
+        // 2b. Dedicated Spectral Prominence & Resonance Cleaner Workflow
+        plans.add(
+            LeaWorkflowPlan(
+                id = "lea_spectral_prominence_clean",
+                title = "Anti-Prominence Spectrale (STFT)",
+                category = "Restauration",
+                summary = if (promExcess > 9.0) "Pic $promBandLabel (+${fmt(promExcess)} dB) · STFT ${(promStrength * 100).roundToInt()}% · Seuil 5.5 dB" else "Lissage résonances étroites STFT ${(promStrength * 100).roundToInt()}% · Préserve la phase",
+                rationale = if (promExcess > 9.0) {
+                    "La bande $promBandLabel dépasse la moyenne spectrale de +${fmt(promExcess)} dB : l'atténuateur STFT (Hann 1024 pts, OLA 50%) réduit la résonance sans ternir les autres fréquences."
+                } else {
+                    "Atténuateur STFT 1024-pt ciblant uniquement les pics spectraux étroits dépassant le seuil (+6.0 dB), prêt pour le mastering."
+                },
+                targetModule = ModuleType.CLEANING,
+                calculations = listOf(
+                    LeaCalculationMetric(
+                        label = "Excès spectral mesuré",
+                        formula = "Max(10 bandes) − moyenne active",
+                        value = if (promExcess > 0.5) "+${fmt(promExcess)} dB ($promBandLabel)" else "≤ 6.0 dB",
+                        impact = if (promExcess > 12.0) "Prominence critique détectée" else "Résonance modérée / prévention",
+                        isWarning = promExcess > 9.0
+                    ),
+                    LeaCalculationMetric(
+                        label = "Fenêtre STFT & Seuil",
+                        formula = "Hann 1024 pts · OLA 50% · phase intacte",
+                        value = "${(promStrength * 100).roundToInt()}% · seuil ${if (promExcess > 12.0) "5.5" else "6.0"} dB",
+                        impact = "Réduit uniquement les fréquences saillantes"
+                    ),
+                    ramMetric
+                ),
+                steps = listOf(
+                    LeaWorkflowStep(1, "Profil spectral 1024-pt", ModuleType.ANALYZE, "Mesure l'enveloppe et repère les résonances saillantes", 2),
+                    LeaWorkflowStep(2, "Cleaning Anti-Prominence", ModuleType.CLEANING, "Atténuation STFT douce ${(promStrength * 100).roundToInt()}% + DC + HPF 30 Hz", 6),
+                    LeaWorkflowStep(3, "Master Streaming -14 LUFS", ModuleType.MASTER, "Normalisation sans pic agressif sous -1.0 dBTP", 5)
+                ),
+                recommendedCleanParams = CleanParams(
+                    removeDcOffset = true,
+                    highPassEnabled = true,
+                    highPassHz = 30f,
+                    deClipEnabled = needsClipRepair,
+                    clickRepairEnabled = true,
+                    clickSensitivity = 0.60f,
+                    spectralProminenceEnabled = true,
+                    spectralProminenceStrength = promStrength,
+                    spectralProminenceThresholdDb = if (promExcess > 12.0) 5.5f else 6.0f
+                ),
+                recommendedMasterParams = MasterParams(
+                    presetName = "Léa · Post-Prominence Équilibré",
+                    targetLufs = -14.0f,
+                    ceilingDbtp = -1.0f,
+                    highPassHz = 30f,
+                    outputBitDepth = 24
+                ),
+                v10PresetId = "spectral_prominence_rescue",
+                confidence = if (needsProminenceFix) 0.96f else 0.71f
             )
         )
 
@@ -307,7 +386,10 @@ object LeaWorkflowEngine {
                     clickRepairEnabled = true,
                     clickSensitivity = 0.62f,
                     noiseGateEnabled = true,
-                    noiseGateThresholdDb = -52f
+                    noiseGateThresholdDb = -52f,
+                    spectralProminenceEnabled = promExcess > 9.5,
+                    spectralProminenceStrength = 0.58f,
+                    spectralProminenceThresholdDb = 6.5f
                 ),
                 recommendedMasterParams = MasterParams(
                     presetName = "Léa · Podcast -16 LUFS",

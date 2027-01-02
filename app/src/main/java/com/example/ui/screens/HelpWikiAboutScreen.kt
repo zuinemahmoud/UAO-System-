@@ -15,6 +15,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Search
@@ -80,10 +82,10 @@ internal data class WikiEntry(
 
 internal val UAO_WIKI_ENTRIES = listOf(
     WikiEntry(
-        topic = "01 · Analyse Audio (SmartAuto)",
+        topic = "01 · Analyse Audio & Visualizer Studio (18 Plateformes)",
         category = WikiCategory.DSP_AUDIO,
-        beginner = "Mesure automatiquement le volume perçu (LUFS), les crêtes, la dynamique et suggère la prochaine action IA.",
-        technical = "ITU-R BS.1770-4 K-weighted LUFS, Short-Term Max, LRA, 4× oversampled True Peak dBTP, Crest, DC, Correl., FFT-1024, SHA-256.",
+        beginner = "Cockpit unifié : compare en haut votre titre à 18 plateformes mondiales (panneau rétractable), affiche le Visualizer Studio temps réel (spectre FFT, oscilloscope, vectorscope) et toutes les mesures audio sur le même écran.",
+        technical = "ITU-R BS.1770-4 LUFS, Short-Term/Momentary Max, LRA, 4× True Peak dBTP, Crest, DC, Correl., Balance L/R, 18 MasteringPlatformTarget specs + EmbeddedVisualizerStudioPanel (1024-pt Hann FFT) & direct Master jump.",
         module = ModuleType.ANALYZE
     ),
     WikiEntry(
@@ -227,17 +229,24 @@ internal val UAO_WIKI_ENTRIES = listOf(
         module = ModuleType.PROJECT_MANAGER
     ),
     WikiEntry(
-        topic = "23 · Console LIVE Temps Réel",
+        topic = "23 · Console LIVE Temps Réel, IA Copilot & Bouton Carré",
         category = WikiCategory.DSP_AUDIO,
-        beginner = "Écoute en direct l'effet du gain, de l'EQ 3 bandes, du compresseur, de la saturation et du limiteur.",
-        technical = "Zero-allocation RBJ biquad 3-band EQ, soft-knee compressor, tanh saturation, brickwall limiter & Contextual Auto Live DSP.",
+        beginner = "Parle librement à l'IA LIVE (texte ou micro) pour diagnostiquer le direct, ajuster le DSP avec annulation 1 clic ou créer et lancer un Workflow multi-modules. Le bouton flottant carré LIVE réagit à l'IA partout dans l'app.",
+        technical = "Zero-allocation RBJ biquads + M/S width + LiveAiCopilotSession (LLM/PrivateLM + French NL fallback, [UAO_LIVE_ACTION] JSON parser, STT/TTS voice) + LiveFloatingSquareButton synced via LiveAudioPlayer.liveParams.",
         module = ModuleType.LIVE_CONSOLE
     ),
     WikiEntry(
-        topic = "24 · Visualizer Studio",
+        topic = "Accueil · Visualiseur de Spectre Audio",
         category = WikiCategory.DSP_AUDIO,
-        beginner = "Observe le spectre FFT, l'oscilloscope et la corrélation stéréo en temps réel avec diagnostic IA de phase.",
-        technical = "Live AudioTrack PCM telemetry (Peak dBFS, RMS, Stereo Correlation, FFT bars) + offline track envelope fallback.",
+        beginner = "Observe le spectre 10 octaves animé directement sur l'écran d'accueil, bascule entre Barres et Courbe et touche ou glisse le doigt sur une bande pour lire son niveau exact en dB.",
+        technical = "DashboardAudioSpectrumVisualizer + SpectrumCanvas: LIVE FFT telemetry (LiveAudioPlayer) ou FFT-1024 mesuré, ressorts Spring, peak-hold caps, marqueur de lecture & retour haptique.",
+        module = ModuleType.VISUALIZER_STUDIO
+    ),
+    WikiEntry(
+        topic = "24 · Visualizer Studio (Intégré à Analyze)",
+        category = WikiCategory.DSP_AUDIO,
+        beginner = "Observe le spectre FFT-1024, l'oscilloscope PCM, le vectorscope stéréo L/R et l'enveloppe WAV en temps réel — directement dans Analyze ou en plein écran.",
+        technical = "EmbeddedVisualizerStudioPanel shared across AnalyzeScreen & VisualizerStudioScreen: 24-band Hann-1024 FFT, reused Path oscilloscope, L/R Lissajous vectorscope & Peak/RMS/Correlation telemetry.",
         module = ModuleType.VISUALIZER_STUDIO
     ),
     WikiEntry(
@@ -255,10 +264,10 @@ internal val UAO_WIKI_ENTRIES = listOf(
         module = ModuleType.QUICK_ACTIONS
     ),
     WikiEntry(
-        topic = "Bibliothèque SAF, Dossiers & Playlists",
+        topic = "Bibliothèque SAF, Barre Rétractable & Interconnexions",
         category = WikiCategory.STUDIO_CREATION,
-        beginner = "Importe des fichiers ou dossiers sans jamais modifier vos originaux et organise vos playlists ou albums.",
-        technical = "Room v4 indexed under UAO-DATA/MUSIC/, SHA-256 verified, watched SAF trees & non-destructive playlist-to-album export."
+        beginner = "Affiche vos pistes directement dès l'ouverture avec barre d'outils rétractable, sélection multiple avec bouton Inverser, réinitialisation 1 clic (RÀZ) et actions vers tous les modules sur chaque carte.",
+        technical = "Room v6 indexed under UAO-DATA/MUSIC/, collapsible Library header bar, 1-tap filter reset, multi-select invert & per-card Analyze/Clean/Master/Live/Workflow shortcuts."
     ),
     WikiEntry(
         topic = "Autopilot V5 & Dossier DIN V7",
@@ -279,10 +288,10 @@ internal val UAO_WIKI_ENTRIES = listOf(
         technical = "Draggable edge-snapping SmartFloatingPlayerButton + SmartContextPopup + optional system overlay (SYSTEM_ALERT_WINDOW)."
     ),
     WikiEntry(
-        topic = "Lecteur Unifié 3 Modes (Cover / Liste / Détail)",
+        topic = "Lecteur Interne Intégré & 3 Modes Plein Écran",
         category = WikiCategory.UI_SETTINGS,
-        beginner = "Un seul lecteur synchronisé partout (mini-barre, plein écran, notification, bouton flottant) avec file réorganisable.",
-        technical = "Single UnifiedPlayerState StateFlow driving UaoUnifiedPlayer, UaoFullscreenPlayer & MediaSession UaoPlaybackService."
+        beginner = "Intégré directement en bas avec les boutons principaux : rétrécissable avec jauge décibels style CPU/RAM, et dépliable en 1 appui pour voir toutes les infos, actions rapides et comparaison des 18 plateformes.",
+        technical = "DockedBottomPlayer + computeMusicDecibelSnapshot driving compact dB gauge pill, expandable info/transport/quick-actions/PlatformComplianceEvaluator drawer, UaoFullscreenPlayer & MediaSession UaoPlaybackService."
     ),
     WikiEntry(
         topic = "22 Thèmes (dont 7 Monochromes) & Taille de texte",
@@ -325,7 +334,173 @@ internal val UAO_WIKI_ENTRIES = listOf(
         category = WikiCategory.AI_AUTOPILOT,
         beginner = "Registre des moteurs vérifiés, score de boucle /100, suivi réel des tâches et commandes vocales hors ligne FR/EN/AR/ES.",
         technical = "EngineCapabilityRegistry, UaoAiRuntime (OmniInfer API 26+/ARM64 + loopback OpenAI-compatible fallback), LoopIntelligenceEngine, StudioJobManager, SmartActionCenterStore, UaoVoiceAssistantManager (AudioFocus, anti-boucle TTS/STT)."
+    ),
+    WikiEntry(
+        topic = "Navigation Studio, Barre Unifiée & Jauge Traitement",
+        category = WikiCategory.UI_SETTINGS,
+        beginner = "Tous les boutons du haut et des modules sont regroupés dans une barre rétractable style RAM/CPU séparant Principaux, Outils & IA et Actions du module, avec jauge de traitement intégrée et icônes animées. Le bouton Workflow reste ancré en bas, l'icône affiche le pentagramme orange UAO et le splash propose des astuces liées au Wiki.",
+        technical = "UnifiedTopCommandBar collapsible top strip + computeTopProcessingGauge (replacing floating TopJobPopupOverlay) + LocalStudioHeaderActionsRegistry grouping StudioModuleAction items + Bottom TopTab.WORKFLOW + orange pentagram icon + MfthSplashOverlay with Minecraft-style Wiki tips."
     )
+)
+
+internal data class UaoBeginnerTutorial(
+    val id: Int,
+    val titleEn: String,
+    val titleFr: String,
+    val titleAr: String,
+    val bodyEn: String,
+    val bodyFr: String,
+    val bodyAr: String,
+    val module: ModuleType?
+)
+
+internal val UAO_BEGINNER_TUTORIALS = listOf(
+    UaoBeginnerTutorial(
+        id = 1,
+        titleEn = "1. Importing Audio Safely",
+        titleFr = "1. Importer l'audio en toute sécurité",
+        titleAr = "1. استيراد الصوت بأمان",
+        bodyEn = "Use the Storage Access Framework (SAF) to import files or folders. Your original files remain 100% untouched in UAO-DATA/MUSIC/.",
+        bodyFr = "Utilisez le sélecteur SAF pour importer des fichiers ou dossiers. Vos fichiers originaux restent 100 % intacts dans UAO-DATA/MUSIC/.",
+        bodyAr = "استخدم إطار عمل الوصول إلى التخزين (SAF) لاستيراد الملفات أو المجلدات. تبقى ملفاتك الأصلية دون مساس بنسبة 100%.",
+        module = ModuleType.PROJECT_MANAGER
+    ),
+    UaoBeginnerTutorial(
+        id = 2,
+        titleEn = "2. Library & Quick Actions",
+        titleFr = "2. Bibliothèque et Actions rapides",
+        titleAr = "2. المكتبة والإجراءات السريعة",
+        bodyEn = "Access 29 quick actions and 1-tap workflows from the floating button or Quick Actions module to process tracks instantly.",
+        bodyFr = "Accédez aux 29 actions rapides et workflows en 1 appui depuis le bouton flottant ou le module Actions rapides pour traiter instantanément vos pistes.",
+        bodyAr = "الوصول إلى 29 إجراءً سريعاً وسير عمل بضغطة زر واحدة من الزر العائم أو وحدات الإجراءات لمعالجة المقاطع فوراً.",
+        module = ModuleType.QUICK_ACTIONS
+    ),
+    UaoBeginnerTutorial(
+        id = 3,
+        titleEn = "3. Cleaning Clicks & DC Offset",
+        titleFr = "3. Nettoyage des clics et décalage DC",
+        titleAr = "3. تنظيف النقرات و DC offset",
+        bodyEn = "Remove hum, clicks, DC offset and background noise safely without altering the spectral balance of your track.",
+        bodyFr = "Supprimez le bourdonnement, les clics, le DC offset et le bruit de fond sans altérer l'équilibre spectral de votre piste.",
+        bodyAr = "إزالة الطنين والنقرات وDC offset وضوضاء الخلفية بأمان دون تغيير التوازن الطيفي لمقطعك.",
+        module = ModuleType.CLEANING
+    ),
+    UaoBeginnerTutorial(
+        id = 4,
+        titleEn = "4. Mastering to Streaming Standards (-14 LUFS)",
+        titleFr = "4. Mastering pour les normes de streaming (-14 LUFS)",
+        titleAr = "4. الماسترينغ لمعايير البث (-14 LUFS)",
+        bodyEn = "Use Master V9 Pro with 8 free styles and 10-stage clean-room DSP chain to hit streaming loudness targets (-14 LUFS / -1 dBTP).",
+        bodyFr = "Utilisez Master V9 Pro avec 8 styles gratuits et la chaîne DSP 10 étapes pour atteindre les cibles de loudness (-14 LUFS / -1 dBTP).",
+        bodyAr = "استخدم Master V9 Pro مع 8 أنماط مجانية وسلسلة DSP للوصول إلى المستويات المستهدفة (-14 LUFS / -1 dBTP).",
+        module = ModuleType.MASTER
+    ),
+    UaoBeginnerTutorial(
+        id = 5,
+        titleEn = "5. Comparison A/B/C",
+        titleFr = "5. Comparaison A/B/C",
+        titleAr = "5. المقارنة A/B/C",
+        bodyEn = "Compare up to 3 versions at identical perceived loudness (BS.1770-4) with spectral similarity percentages to judge treatment quality honestly.",
+        bodyFr = "Comparez jusqu'à 3 versions à volume perçu identique (BS.1770-4) avec pourcentages de similarité spectrale pour juger honnêtement du traitement.",
+        bodyAr = "قارن حتى 3 إصدارات بنفس مستوى الصوت المدرك (BS.1770-4) مع نسب التشابه الطيفي للحكم بصدق على جودة المعالجة.",
+        module = ModuleType.COMPARE
+    ),
+    UaoBeginnerTutorial(
+        id = 6,
+        titleEn = "6. Batch Queue & Room Persistence",
+        titleFr = "6. File de lots & persistance Room",
+        titleAr = "6. قائمة الدفعات واستمرارية Room",
+        bodyEn = "Process multiple tracks in sequence or prepare whole albums with isolated error handling and Room v6 database persistence.",
+        bodyFr = "Traitez plusieurs pistes à la suite ou préparez un album entier avec gestion d'erreur isolée et persistance Room v6.",
+        bodyAr = "معالجة عدة مقاطع توالياً أو إعداد ألبومات كاملة مع معالجة أخطاء معزولة واستمرارية قاعدة بيانات Room v6.",
+        module = ModuleType.BATCH
+    ),
+    UaoBeginnerTutorial(
+        id = 7,
+        titleEn = "7. Non-Destructive vs Destructive Write Modes",
+        titleFr = "7. Modes d'écriture non destructif vs destructif",
+        titleAr = "7. أوضاع الكتابة غير المدمرة مقابل المدمرة",
+        bodyEn = "Choose between saving processed output as a new independent file or overwriting original tracks (with Trash backup support).",
+        bodyFr = "Choisissez entre enregistrer la sortie traitée comme un nouveau fichier indépendant ou écraser l'original (avec Corbeille de sécurité).",
+        bodyAr = "الاختيار بين حفظ الناتج المعالج كملف مستقل جديد أو الكتابة فوق الملف الأصلي (مع دعم سلة المهملات).",
+        module = ModuleType.EXPORT
+    ),
+    UaoBeginnerTutorial(
+        id = 8,
+        titleEn = "8. Watermarking & Keystore Protection",
+        titleFr = "8. Watermarking & Protection Keystore",
+        titleAr = "8. العلامة المائية وحماية Keystore",
+        bodyEn = "Embed multi-layer signatures (RIFF INFO, audible tail, BPSK spread-spectrum) secured by Android Keystore and AES-256-GCM.",
+        bodyFr = "Intégrez des signatures multi-couches (RIFF INFO, queue audible, BPSK spread-spectrum) sécurisées par Keystore et AES-256-GCM.",
+        bodyAr = "دمج تواقيع متعددة الطبقات مؤمنة بواسطة Android Keystore وAES-256-GCM.",
+        module = ModuleType.WATERMARK
+    ),
+    UaoBeginnerTutorial(
+        id = 9,
+        titleEn = "9. Smart AI Intelligence Recommendations",
+        titleFr = "9. Recommandations d'IA intelligente",
+        titleAr = "9. توصيات الذكاء الاصطناعي الذكي",
+        bodyEn = "Leverage contextual AI guidance, offline GGUF/LiteRT models and Léa workflows to receive actionable studio advice.",
+        bodyFr = "Profitez des conseils IA contextuels, des modèles locaux GGUF/LiteRT et des workflows Léa pour recevoir des suggestions studio actionnables.",
+        bodyAr = "الاستفادة من توجيهات الذكاء الاصطناعي السياقية، والنماذج المحلية GGUF/LiteRT وسير عمل Léa لتلقي إرشادات الاستوديو.",
+        module = ModuleType.AI_CREATIVE
+    ),
+    UaoBeginnerTutorial(
+        id = 10,
+        titleEn = "10. Exporting & Sharing Outputs",
+        titleFr = "10. Export & partage des sorties",
+        titleAr = "10. التصدير ومشاركة المخرجات",
+        bodyEn = "Export bit-perfect WAV 16/24-bit or AAC M4A files, generate DIN audit reports (JSON/TXT/PDF) and share via FileProvider.",
+        bodyFr = "Exportez en WAV 16/24-bit bit-perfect ou AAC M4A, générez des rapports d'audit DIN (JSON/TXT/PDF) et partagez via FileProvider.",
+        bodyAr = "تصدير ملفات WAV بدقة بت مثالية أو AAC M4A، وإنشاء تقارير تدقيق DIN والمشاركة عبر FileProvider.",
+        module = ModuleType.EXPORT
+    ),
+    UaoBeginnerTutorial(
+        id = 11,
+        titleEn = "11. Unified Analyze + Visualizer & 18 Global Platforms",
+        titleFr = "11. Analyze + Visualizer & 18 Plateformes Mondiales",
+        titleAr = "11. التحليل الموحّد + المرئيات و18 منصة عالمية",
+        bodyEn = "Expand the World Platforms panel at the top of Analyze to compare Spotify, Apple Music, Beatport, EBU R128, ATSC A/85 & Netflix, while watching real-time FFT-1024, Oscilloscope & Vectorscope right inside Analyze.",
+        bodyFr = "Dépliez le panneau Plateformes Mondiales en haut d'Analyze pour comparer Spotify, Apple Music, Beatport, EBU R128 ou Netflix, tout en observant FFT-1024, Oscilloscope et Vectorscope en direct.",
+        bodyAr = "وسّع لوحة المنصات العالمية أعلى شاشة التحليل لمقارنة Spotify وApple Music وBeatport وEBU R128 مع متابعة طيف FFT والأوسيلوسكوب مباشرة.",
+        module = ModuleType.ANALYZE
+    ),
+    UaoBeginnerTutorial(
+        id = 12,
+        titleEn = "12. LIVE Square Floating Button & Direct Workflows",
+        titleFr = "12. Mode LIVE, Bouton Carré IA & Workflows Directs",
+        titleAr = "12. الوضع المباشر والزر المربع الذكي وسير العمل",
+        bodyEn = "Activate the square LIVE floating button to view live AI reactions, sculpt HPF/EQ/Width/LUFS in real time, and launch or save custom Live workflows without leaving playback.",
+        bodyFr = "Activez le bouton flottant carré LIVE pour voir les réactions IA en direct, sculpter HPF/EQ/Largeur/LUFS en temps réel et créer des workflows directs sans quitter l'écoute.",
+        bodyAr = "فعّل الزر العائم المربع للوضع المباشر لمتابعة تفاعلات الذكاء الاصطناعي وضبط الترددات والعرض وإنشاء مسارات عمل مباشرة.",
+        module = ModuleType.LIVE_CONSOLE
+    )
+)
+
+internal data class UaoSplashTip(
+    val id: Int,
+    val quote: String,
+    val subHint: String,
+    val wikiQuery: String
+)
+
+internal val UAO_SPLASH_TIPS = listOf(
+    UaoSplashTip(1, "−14 LUFS ou rien !", "Cible streaming universelle & −1.0 dBTP", "01 · Analyse"),
+    UaoSplashTip(2, "L'original est sacré.", "Copie neuve dans UAO-DATA, zéro perte", "02 · Cleaning"),
+    UaoSplashTip(3, "18 plateformes en 1 clic !", "Spotify, Apple Music, Beatport, Netflix…", "Plateformes"),
+    UaoSplashTip(4, "Volume égal, oreille lucide !", "Compare A/B/C calibré BS.1770-4", "Compare"),
+    UaoSplashTip(5, "Chasse au bourdonnement 50 Hz !", "De-Hum, De-Click & De-Clip sans artefacts", "Cleaning"),
+    UaoSplashTip(6, "Le lecteur bas cache un studio !", "Jauge dB en direct + actions rapides", "Lecteur Interne"),
+    UaoSplashTip(7, "Un carré LIVE plein de réflexes IA.", "Sculpte EQ/Width/LUFS & crée un workflow", "Console LIVE"),
+    UaoSplashTip(8, "FFT-1024 + Vectorscope en direct !", "Visualizer fusionné directement dans Analyze", "Visualizer"),
+    UaoSplashTip(9, "8 styles Master V9 gratuits !", "Chaîne studio 10 étapes & limiteur 4×", "Master V9"),
+    UaoSplashTip(10, "Tes modèles IA restent chez toi.", "GGUF & LiteRT locaux sans cloud imposé", "Catalogue Modèles"),
+    UaoSplashTip(11, "4 Go de RAM ? Toujours fluide.", "Mode Éco & moniteur CPU/BUF/RAM", "Confort Audio"),
+    UaoSplashTip(12, "Sépare Voix & Batterie hors ligne !", "4-stem HPSS & 9 chaînes Vocal Studio", "Vocal Studio"),
+    UaoSplashTip(13, "22 thèmes, dont 7 monochromes !", "Couleurs, icônes animées & texte 85–130 %", "22 Thèmes"),
+    UaoSplashTip(14, "Protège tes démos hors ligne.", "Watermark BPSK & Fingerprint acoustique", "Watermark"),
+    UaoSplashTip(15, "Transforme tes boucles en MIDI !", "Basic Pitch hors ligne & SoftSynth WAV", "MIDI Studio"),
+    UaoSplashTip(16, "Zéro télémétrie, 100 % souverain.", "Coffre Keystore AES-256-GCM & dossiers privés", "Sécurité")
 )
 
 internal fun findMatchingWikiEntries(question: String, maxResults: Int = 4): List<WikiEntry> {
@@ -372,12 +547,15 @@ internal fun buildWikiAssistantPrompt(question: String, matches: List<WikiEntry>
 fun HelpWikiAboutScreen(
     onOpenModule: ((ModuleType) -> Unit)? = null,
     onBack: () -> Unit,
-    initialTab: Int = 0
+    initialTab: Int = 0,
+    initialQuery: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) } // 0 = Wiki, 1 = À propos de moi
-    var query by remember { mutableStateOf("") }
+    var tab by remember(initialTab, initialQuery) {
+        mutableIntStateOf(if (initialQuery.isNotBlank()) 0 else initialTab.coerceIn(0, 2))
+    } // 0 = Wiki, 1 = Guide, 2 = À propos
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
     var selectedCategory by remember { mutableStateOf(WikiCategory.ALL) }
     var technicalMode by remember { mutableStateOf(false) }
 
@@ -458,7 +636,7 @@ fun HelpWikiAboutScreen(
                     FilterChip(
                         selected = tab == 0,
                         onClick = { tab = 0 },
-                        label = { Text("Wiki UAO (${filtered.size})") },
+                        label = { Text("Wiki (${filtered.size})") },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -468,11 +646,21 @@ fun HelpWikiAboutScreen(
                     FilterChip(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        label = { Text("À propos de moi") },
+                        label = { Text("Guide (${UAO_BEGINNER_TUTORIALS.size})") },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .semantics { stateDescription = if (tab == 1) "Sélectionné" else "Non sélectionné" }
+                            .testTag("tutorials_tab_button")
+                    )
+                    FilterChip(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        label = { Text("À propos") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (tab == 2) "Sélectionné" else "Non sélectionné" }
                             .testTag("about_tab_button")
                     )
                 }
@@ -777,6 +965,179 @@ fun HelpWikiAboutScreen(
                     }
                 }
             }
+        } else if (tab == 1) {
+            var guideLang by remember { mutableStateOf("FR") }
+            var completedTutIds by remember { mutableStateOf(emptySet<Int>()) }
+            val progressFrac = completedTutIds.size.toFloat() / UAO_BEGINNER_TUTORIALS.size.coerceAtLeast(1)
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tutorials_intro_card")
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "GUIDE INTERACTIF (${completedTutIds.size}/${UAO_BEGINNER_TUTORIALS.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                Text(
+                                    "${(progressFrac * 100).toInt()} %",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NominalGreen
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { progressFrac },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                                color = NominalGreen,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            Text(
+                                "Maîtrisez pas à pas UAO System (FR / EN / AR) : cochez chaque étape terminée et ouvrez directement le module correspondant.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("FR" to "Français", "EN" to "English", "AR" to "العربية").forEach { (code, label) ->
+                                    FilterChip(
+                                        selected = guideLang == code,
+                                        onClick = { guideLang = code },
+                                        shape = RoundedCornerShape(10.dp),
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("guide_lang_${code.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                items(UAO_BEGINNER_TUTORIALS, key = { it.id }) { tut ->
+                    val isDone = tut.id in completedTutIds
+                    val activeTitle = when (guideLang) {
+                        "EN" -> tut.titleEn
+                        "AR" -> tut.titleAr
+                        else -> tut.titleFr
+                    }
+                    val activeBody = when (guideLang) {
+                        "EN" -> tut.bodyEn
+                        "AR" -> tut.bodyAr
+                        else -> tut.bodyFr
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (isDone) 1.4.dp else 1.dp,
+                                color = if (isDone) NominalGreen.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .testTag("tutorial_item_${tut.id}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDone) NominalGreen.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = activeTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDone) NominalGreen else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics { heading() }
+                                )
+                                if (isDone) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Étape terminée",
+                                        tint = NominalGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = activeBody,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        completedTutIds = if (isDone) completedTutIds - tut.id else completedTutIds + tut.id
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("tutorial_toggle_done_${tut.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDone) Icons.Default.CheckCircle else Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(if (isDone) "Validé" else "Marquer lu", style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (tut.module != null && onOpenModule != null) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            completedTutIds = completedTutIds + tut.id
+                                            onOpenModule(tut.module)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("tutorial_open_${tut.module.id}")
+                                    ) {
+                                        Text("Ouvrir ${tut.module.shortTitle}", style = MaterialTheme.typography.labelSmall)
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Ouvrir module",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             var repoError by remember { mutableStateOf<String?>(null) }
             LazyColumn(
@@ -974,6 +1335,10 @@ fun HelpWikiAboutScreen(
                             Text("• Accessibilité & Personnalisation : cibles tactiles >= 48 dp, sémantique TalkBack, taille de texte réglable (85–130 %), 22 thèmes (Cobalt Mix, Terracotta Clay, Monochrome Carbon) et 9 presets vocaux.", style = MaterialTheme.typography.bodySmall)
                             Text("• Profil portable multi-apps MFTH : export/import JSON validé de vos réglages, profils et presets sans jamais exposer vos clés API.", style = MaterialTheme.typography.bodySmall)
                             Text("• Identité & diagnostic : écran de bienvenue, assistant de démarrage 30 s, mode Éco Énergie, journal interne d'erreurs exportable, section « À propos de moi » et Wiki IA interactif.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 8 — Visualiseur de spectre principal & durcissement : spectre 10 octaves animé sur l'écran d'accueil et en mode Simple (barres/courbe, crêtes peak-hold, inspection tactile/glissée en dB avec retour haptique, curseur de lecture), zéro assertion non-nulle non sécurisée, FileProvider/Auto-Backup durcis et zéro avertissement de compilation.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 9 — Services système, Actions rapides, IA & Presets : progression m:ss/m:ss en direct sur le widget et la tuile Paramètres Rapides, chaîne rapide « Podcast & Voix Express », 2 prompts système IA spécialisés (Analyse Spectrale & EQ, Cohérence Album), 3 nouveaux presets curatés (Jazz, R&B/Soul, MP3 192k), correction du débit bitrateKbps/dither lors de l'application d'un preset Export et zéro avertissement de dépréciation dans les services de notification.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 10 — PrivateLM auto-connecté, Export SAF, Santé des pistes & Splash interactif : passerelle officielle PrivateLM avec auto-détection loopback (network_security_config + ACCESS_NETWORK_STATE), export direct vers n'importe quel dossier choisi (Bibliothèque, Export & Batch via SAF OpenDocumentTree), bandeaux minimalistes santé & compatibilité plateformes sur chaque piste, splash MFTH Studio conservé jusqu'au tap utilisateur et cartes IA structurées.", style = MaterialTheme.typography.bodySmall)
+                            Text("• Session 11 — Cockpit Analyze + Visualizer Studio, 18 Plateformes Mondiales, Navigation & Splash MFTH Vert : panneau Plateformes Mondiales rétractable/extensible en haut d'Analyze avec sélection multiple et spécifications complètes (Streaming, Club/DJ, TV/Ciné, Podcast), intégration directe du Visualizer Studio dans Analyze, barre d'outils Bibliothèque rétractable, bouton carré LIVE avec réactions IA & workflows directs, Workflow ancré en bas, icône Pentagramme orange UAO et splash MFTH Studio & Mahmoud Zuine animé en vert.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

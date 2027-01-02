@@ -35,6 +35,19 @@ data class SpectralDeNoiseStats(
     val snrEstimateGainDb: Double
 )
 
+data class SpectralProminenceStats(
+    val peakFrequencyHz: Int,
+    val maxExcessDb: Double,
+    val avgAttenuationDb: Double,
+    val framesProcessed: Int,
+    val resonances: List<SpectralResonance> = emptyList(),
+    val fftSizeUsed: Int = 2048,
+    val overlapRatio: Double = 0.75,
+    val activeFramesAnalyzed: Int = 0,
+    val outputFrames: Long = 0L,
+    val honestNote: String = ""
+)
+
 data class DeClickStats(
     val clicksRepaired: Int,
     val cracklesRepaired: Int,
@@ -193,26 +206,31 @@ object AudioRestorationEngine {
         val thr = clipThreshold.coerceIn(0.85, 0.9999)
         val blend = strength.coerceIn(0.1, 1.0)
 
-        // First quick pass: measure global max & collect small sample for THD diagnostic + count clipped runs
+        // First quick pass: measure global max, locate first clipped run for accurate THD telemetry,
+        // and simulate Hermite crests to compute ONLY the headroom actually required!
         var peakBefore = 0.0
         var totalRuns = 0
         var totalLongRuns = 0
-        val diagBefore = DoubleArray(minOf(2048, totalFrames.toInt().coerceAtLeast(64)))
-        var diagFill = 0
+        var firstClipFrame = -1L
         val runOpen = BooleanArray(ch)
         val runLen = IntArray(ch)
+        var maxEstReconstructedPeak = 0.0
 
-        WavCodec.streamFrames(inputWav, chunkFrames = 4096) { _, buf, frames, _ ->
+        val scanOverlap = MAX_RECONSTRUCT_RUN + 8
+        val scanCore = 4096
+        val scanWork = Array(ch) { DoubleArray(scanCore + scanOverlap * 2) }
+        val scanCarry = Array(ch) { DoubleArray(scanOverlap) }
+        var scanCarryCount = 0
+
+        WavCodec.streamFrames(inputWav, chunkFrames = scanCore) { _, buf, frames, offset ->
             if (isCancelled()) throw InterruptedException("De-Clip cancelled")
             for (f in 0 until frames) {
-                if (diagFill < diagBefore.size) {
-                    diagBefore[diagFill++] = buf[f * ch]
-                }
                 for (c in 0 until ch) {
                     val s = buf[f * ch + c]
                     val a = abs(s)
                     if (a > peakBefore) peakBefore = a
                     if (a >= thr) {
+                        if (firstClipFrame < 0L) firstClipFrame = offset + f
                         if (!runOpen[c]) {
                             runOpen[c] = true
                             runLen[c] = 1
@@ -227,6 +245,19 @@ object AudioRestorationEngine {
                     }
                 }
             }
+            val len = scanCarryCount + frames
+            for (c in 0 until ch) {
+                for (i in 0 until scanCarryCount) scanWork[c][i] = scanCarry[c][i]
+                for (i in 0 until frames) scanWork[c][scanCarryCount + i] = buf[i * ch + c]
+                reconstructChannelDeClip(scanWork[c], len, thr, blend)
+                for (i in 0 until (len - scanOverlap).coerceAtLeast(0)) {
+                    val a = abs(scanWork[c][i])
+                    if (a > maxEstReconstructedPeak) maxEstReconstructedPeak = a
+                }
+            }
+            val keep = minOf(scanOverlap, len)
+            for (c in 0 until ch) System.arraycopy(scanWork[c], len - keep, scanCarry[c], 0, keep)
+            scanCarryCount = keep
             true
         }
         for (c in 0 until ch) {
@@ -234,21 +265,49 @@ object AudioRestorationEngine {
                 totalRuns++
                 if (runLen[c] > MAX_RECONSTRUCT_RUN) totalLongRuns++
             }
+            for (i in 0 until scanCarryCount) {
+                val a = abs(scanCarry[c][i])
+                if (a > maxEstReconstructedPeak) maxEstReconstructedPeak = a
+            }
         }
 
-        // Estimate dominant fundamental frequency in diagBefore (for honest THD telemetry)
-        val fundHz = estimateDominantFreq(diagBefore, sr)
-        val thdBefore = if (fundHz > 20.0 && diagBefore.size >= 1024) {
-            FftProcessor.computeThdPercent(diagBefore.copyOf(1024), sr, fundHz)
+        // Capture a 2048-frame diagnostic window centered around the first clipped run (instead of always frame 0!)
+        val diagSize = minOf(2048, totalFrames.toInt().coerceAtLeast(64))
+        val diagStart = if (firstClipFrame >= 0L) {
+            (firstClipFrame - diagSize / 2).coerceIn(0L, (totalFrames - diagSize).coerceAtLeast(0L))
+        } else 0L
+        val diagBefore = DoubleArray(diagSize)
+        var diagFill = 0
+        WavCodec.streamFrames(inputWav, chunkFrames = 4096) { _, buf, frames, offset ->
+            if (diagFill >= diagSize) return@streamFrames false
+            for (f in 0 until frames) {
+                val gf = offset + f
+                if (gf >= diagStart && diagFill < diagSize) {
+                    diagBefore[diagFill++] = buf[f * ch]
+                }
+            }
+            true
+        }
+
+        // Estimate dominant fundamental frequency in diagBefore (for honest THD telemetry centered on firstClipFrame)
+        val thdWinLen = minOf(1024, diagBefore.size)
+        val thdOffset = ((diagBefore.size - thdWinLen) / 2).coerceAtLeast(0)
+        val diagBeforeCenter = diagBefore.copyOfRange(thdOffset, thdOffset + thdWinLen)
+        val fundHz = estimateDominantFreq(diagBeforeCenter, sr)
+        val thdBefore = if (fundHz > 20.0 && diagBeforeCenter.size >= 1024) {
+            FftProcessor.computeThdPercent(diagBeforeCenter, sr, fundHz)
         } else 0.0
 
-        // Headroom scaling so reconstructed curved peaks never re-clip against ±0.999 full scale
-        val maxEstCrest = thr * 1.62
-        val headroomScale = if (totalRuns > 0) (0.88 / maxEstCrest).coerceIn(0.50, 0.78) else 1.0
+        // Adaptive headroom scaling: ONLY attenuates when reconstructed crests genuinely exceed 0.999 full scale!
+        // When heavy clipping IS reconstructed above full scale, pull peak safely below -1.0 dBFS (0.88 = -1.11 dBFS).
+        val headroomScale = if (totalRuns > 0 && maxEstReconstructedPeak > 0.999) {
+            (0.88 / maxEstReconstructedPeak).coerceIn(0.55, 0.90)
+        } else 1.0
         var reconstructedSamples = 0
         var peakAfter = 0.0
-        val diagAfter = DoubleArray(diagBefore.size)
+        val diagAfter = DoubleArray(diagSize)
         var diagAfterFill = 0
+        var emittedTotal = 0L
 
         // Streaming overlapped window: process chunks with carry-over tail so clipped runs across chunk edges reconstruct cleanly
         val overlap = MAX_RECONSTRUCT_RUN + 8
@@ -283,11 +342,13 @@ object AudioRestorationEngine {
                             val av = abs(v)
                             if (av > peakAfter) peakAfter = av
                         }
-                        if (diagAfterFill < diagAfter.size) {
+                        val gf = emittedTotal + f
+                        if (gf >= diagStart && diagAfterFill < diagAfter.size) {
                             diagAfter[diagAfterFill++] = outInterleaved[f * ch]
                         }
                     }
                     writer.writeInterleaved(outInterleaved, emitFrames)
+                    emittedTotal += emitFrames
                 }
 
                 if (!isLastChunk) {
@@ -305,8 +366,9 @@ object AudioRestorationEngine {
             }
         }
 
-        val thdAfter = if (fundHz > 20.0 && diagAfter.size >= 1024) {
-            FftProcessor.computeThdPercent(diagAfter.copyOf(1024), sr, fundHz)
+        val diagAfterCenter = diagAfter.copyOfRange(thdOffset, thdOffset + thdWinLen)
+        val thdAfter = if (fundHz > 20.0 && diagAfterCenter.size >= 1024) {
+            FftProcessor.computeThdPercent(diagAfterCenter, sr, fundHz)
         } else 0.0
 
         val note = when {
@@ -380,12 +442,8 @@ object AudioRestorationEngine {
                             repaired++
                         }
                     } else {
-                        // Long sustained plateau: smooth quadratic dome cap without promising full recovery
-                        for (k in start..end) {
-                            val t = (k - start).toDouble() / runLen.toDouble()
-                            val arch = sin(PI * t) * 0.06 * sign * strength
-                            samples[k] += arch
-                        }
+                        // Long sustained plateau (> MAX_RECONSTRUCT_RUN): honestly leave flat content un-invented.
+                        // Never fabricate synthetic sine domes; caller reports unreconstructableLongRuns cleanly.
                     }
                 }
             } else {
@@ -396,7 +454,7 @@ object AudioRestorationEngine {
     }
 
     // -------------------------------------------------------------------------
-    // B. TRUE SPECTRAL DE-NOISE (STFT 1024-pt Hann 50% OLA + Noise Profile)
+    // B. TRUE SPECTRAL DE-NOISE (STFT 2048-pt sqrt-Hann 75% WOLA, stereo-linked)
     // -------------------------------------------------------------------------
 
     fun spectralDeNoiseWav(
@@ -415,124 +473,139 @@ object AudioRestorationEngine {
         val sr = header.sampleRate
         val ch = header.channels.coerceIn(1, 2)
         val totalFrames = header.totalFrames.coerceAtLeast(1L)
-        val half = STFT_SIZE / 2
+        val fftSize = if (sr > 48000) 4096 else 2048
+        val hop = fftSize / 4 // 75% overlap WOLA
+        val half = fftSize / 2
         val bins = half + 1
-        val window = periodicHann(STFT_SIZE)
+        val periodicHann = DoubleArray(fftSize) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / fftSize)) }
+        val sqrtHann = DoubleArray(fftSize) { i -> sqrt(periodicHann[i].coerceAtLeast(0.0)) }
+        val winSum = periodicHann.sum().coerceAtLeast(1.0)
+        val calScale = 2.0 / winSum // exact dBFS amplitude calibration
+        val olaNorm = 1.0 / 2.0     // 75% overlap sqrt-Hann^2 sums to 2.0
 
         val alpha = (overSubtraction * strength.coerceIn(0.1, 1.0)).coerceIn(0.4, 3.2)
         val beta = spectralFloor.coerceIn(0.02, 0.45)
 
         // Pass 1: Estimate stationary noise spectrum per frequency bin from quietest frames (or user selection)
-        val noiseProfile = estimateNoiseProfile(inputWav, sr, ch, window, noiseStartMs, noiseEndMs, isCancelled)
+        val noiseProfile = estimateNoiseProfileWola(inputWav, sr, ch, fftSize, sqrtHann, noiseStartMs, noiseEndMs, isCancelled)
         val avgNoiseMag = noiseProfile.average().coerceAtLeast(1e-8)
-        val estNoiseDb = FftProcessor.linearToDb(avgNoiseMag * (2.0 / STFT_SIZE))
+        val estNoiseDb = FftProcessor.linearToDb(avgNoiseMag * calScale)
 
-        // Pass 2: Streaming 50% overlap-add STFT spectral attenuation with frequency smoothing (reduces musical noise)
-        val real = DoubleArray(STFT_SIZE)
-        val imag = DoubleArray(STFT_SIZE)
+        // Pass 2: Stereo-linked 75% sqrt-Hann WOLA with exact frame count preservation
+        val real = Array(ch) { DoubleArray(fftSize) }
+        val imag = Array(ch) { DoubleArray(fftSize) }
+        val magLink = DoubleArray(bins)
         val gain = DoubleArray(bins)
         val smoothGain = DoubleArray(bins)
-        val prevGain = Array(ch) { DoubleArray(bins) { 1.0 } }
+        val prevGain = DoubleArray(bins) { 1.0 }
 
-        val inRing = Array(ch) { DoubleArray(STFT_SIZE) }
-        val olaOut = Array(ch) { DoubleArray(STFT_SIZE) }
-        val inBuffer = Array(ch) { DoubleArray(STFT_HOP) }
+        val inRing = Array(ch) { DoubleArray(fftSize) }
+        val olaOut = Array(ch) { DoubleArray(fftSize) }
+        val inHop = Array(ch) { DoubleArray(hop) }
+        val outChunk = DoubleArray(hop * ch)
+        val latencyFrames = (fftSize - hop).toLong()
         var hopFill = 0
+        var hopIndex = 0L
+        var emittedFrames = 0L
         var framesProcessed = 0
         var totalGainSum = 0.0
         var totalGainCount = 0L
 
-        val outChunk = DoubleArray(STFT_HOP * ch)
-
         WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+            val processHop = {
+                for (c in 0 until ch) {
+                    System.arraycopy(inRing[c], hop, inRing[c], 0, fftSize - hop)
+                    System.arraycopy(inHop[c], 0, inRing[c], fftSize - hop, hop)
+                    for (i in 0 until fftSize) {
+                        real[c][i] = inRing[c][i] * sqrtHann[i]
+                        imag[c][i] = 0.0
+                    }
+                    FftProcessor.fft(real[c], imag[c])
+                }
+                // Stereo-linked bin magnitude (max |L|, |R|) preserves stereo image & catches out-of-phase noise
+                for (k in 0 until bins) {
+                    var m = 0.0
+                    for (c in 0 until ch) {
+                        val mc = hypot(real[c][k], imag[c][k])
+                        if (mc > m) m = mc
+                    }
+                    magLink[k] = m
+                    val nMag = noiseProfile[k]
+                    gain[k] = if (m > 1e-12) ((m - alpha * nMag) / m).coerceIn(beta, 1.0) else beta
+                }
+                // 3-bin frequency smoothing + asymmetric attack/release temporal smoothing (anti musical-noise)
+                for (k in 0 until bins) {
+                    val gL = gain[(k - 1).coerceAtLeast(0)]
+                    val gC = gain[k]
+                    val gR = gain[(k + 1).coerceAtMost(bins - 1)]
+                    val fSmooth = 0.2 * gL + 0.6 * gC + 0.2 * gR
+                    val coeff = if (fSmooth > prevGain[k]) 0.35 else 0.72 // faster open on transients
+                    val tSmooth = coeff * prevGain[k] + (1.0 - coeff) * fSmooth
+                    prevGain[k] = tSmooth
+                    smoothGain[k] = tSmooth
+                    totalGainSum += tSmooth
+                    totalGainCount++
+                }
+                for (c in 0 until ch) {
+                    for (k in 0 until bins) {
+                        val g = smoothGain[k]
+                        real[c][k] *= g
+                        imag[c][k] *= g
+                        if (k in 1 until half) {
+                            val mirror = fftSize - k
+                            real[c][mirror] *= g
+                            imag[c][mirror] *= g
+                        }
+                    }
+                    FftProcessor.ifft(real[c], imag[c])
+                    for (i in 0 until fftSize) {
+                        olaOut[c][i] += real[c][i] * sqrtHann[i] * olaNorm
+                    }
+                    for (i in 0 until hop) {
+                        outChunk[i * ch + c] = olaOut[c][i].coerceIn(-1.0, 1.0)
+                    }
+                    System.arraycopy(olaOut[c], hop, olaOut[c], 0, fftSize - hop)
+                    for (i in (fftSize - hop) until fftSize) olaOut[c][i] = 0.0
+                }
+                val hopStart = hopIndex * hop
+                var emitCount = 0
+                for (i in 0 until hop) {
+                    val gp = hopStart + i
+                    if (gp >= latencyFrames && emittedFrames < totalFrames) {
+                        if (emitCount != i) {
+                            for (c in 0 until ch) outChunk[emitCount * ch + c] = outChunk[i * ch + c]
+                        }
+                        emitCount++
+                        emittedFrames++
+                    }
+                }
+                if (emitCount > 0) writer.writeInterleaved(outChunk, emitCount)
+                hopIndex++
+                framesProcessed++
+            }
+
             WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, offset ->
                 if (isCancelled()) throw InterruptedException("Spectral De-Noise cancelled")
                 for (f in 0 until frames) {
-                    for (c in 0 until ch) inBuffer[c][hopFill] = buf[f * ch + c]
+                    for (c in 0 until ch) inHop[c][hopFill] = buf[f * ch + c]
                     hopFill++
-                    if (hopFill == STFT_HOP) {
-                        for (c in 0 until ch) {
-                            // Shift input ring left by STFT_HOP and append new hop
-                            System.arraycopy(inRing[c], STFT_HOP, inRing[c], 0, STFT_HOP)
-                            System.arraycopy(inBuffer[c], 0, inRing[c], STFT_HOP, STFT_HOP)
-
-                            for (i in 0 until STFT_SIZE) {
-                                real[i] = inRing[c][i] * window[i]
-                                imag[i] = 0.0
-                            }
-                            FftProcessor.fft(real, imag)
-
-                            // Compute per-bin Wiener / spectral subtraction gain
-                            for (k in 0 until bins) {
-                                val mag = hypot(real[k], imag[k])
-                                val nMag = noiseProfile[k]
-                                val rawG = if (mag > 1e-12) {
-                                    ((mag - alpha * nMag) / mag).coerceIn(beta, 1.0)
-                                } else beta
-                                gain[k] = rawG
-                            }
-
-                            // 3-bin frequency smoothing + temporal attack/release smoothing (anti musical-noise)
-                            for (k in 0 until bins) {
-                                val gL = gain[(k - 1).coerceAtLeast(0)]
-                                val gC = gain[k]
-                                val gR = gain[(k + 1).coerceAtMost(bins - 1)]
-                                val freqSmoothed = 0.2 * gL + 0.6 * gC + 0.2 * gR
-                                val tSmoothed = 0.55 * prevGain[c][k] + 0.45 * freqSmoothed
-                                prevGain[c][k] = tSmoothed
-                                smoothGain[k] = tSmoothed
-                                totalGainSum += tSmoothed
-                                totalGainCount++
-                            }
-
-                            // Apply real gain symmetrically preserving exact original phase!
-                            for (k in 0 until bins) {
-                                val g = smoothGain[k]
-                                real[k] *= g
-                                imag[k] *= g
-                                if (k in 1 until half) {
-                                    val mirror = STFT_SIZE - k
-                                    real[mirror] *= g
-                                    imag[mirror] *= g
-                                }
-                            }
-                            FftProcessor.ifft(real, imag)
-
-                            // 50% OLA with periodic Hann (sum of overlapping Hann^2/Hann = 1.0 with analysis Hann only!)
-                            for (i in 0 until STFT_HOP) {
-                                outChunk[i * ch + c] = (olaOut[c][i] + real[i]).coerceIn(-1.0, 1.0)
-                            }
-                            System.arraycopy(olaOut[c], STFT_HOP, olaOut[c], 0, STFT_HOP)
-                            for (i in 0 until STFT_HOP) {
-                                olaOut[c][i] = real[STFT_HOP + i]
-                            }
-                        }
-                        if (framesProcessed > 0) {
-                            // Skip first half-window warm-up latency so duration stays aligned
-                            writer.writeInterleaved(outChunk, STFT_HOP)
-                        }
-                        framesProcessed++
+                    if (hopFill == hop) {
+                        processHop()
                         hopFill = 0
                     }
                 }
                 onProgress(((offset + frames).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
                 true
             }
-            // Flush final partial/tail overlap so duration matches input
-            if (hopFill > 0) {
+            // Exact zero-padded tail flush (zero truncation, zero unwindowed jump)
+            var guard = 0
+            while (emittedFrames < totalFrames && guard < 16) {
                 for (c in 0 until ch) {
-                    for (i in 0 until hopFill) {
-                        outChunk[i * ch + c] = (olaOut[c][i] + inBuffer[c][i] * 0.5).coerceIn(-1.0, 1.0)
-                    }
+                    for (i in hopFill until hop) inHop[c][i] = 0.0
                 }
-                writer.writeInterleaved(outChunk, hopFill)
-            } else if (framesProcessed > 0) {
-                for (c in 0 until ch) {
-                    for (i in 0 until STFT_HOP) {
-                        outChunk[i * ch + c] = olaOut[c][i].coerceIn(-1.0, 1.0)
-                    }
-                }
-                writer.writeInterleaved(outChunk, STFT_HOP)
+                processHop()
+                hopFill = 0
+                guard++
             }
         }
 
@@ -548,74 +621,116 @@ object AudioRestorationEngine {
         )
     }
 
-    private fun estimateNoiseProfile(
+    private fun estimateNoiseProfileWola(
         wavFile: File,
         sr: Int,
         ch: Int,
+        fftSize: Int,
         window: DoubleArray,
         noiseStartMs: Long?,
         noiseEndMs: Long?,
         isCancelled: () -> Boolean
     ): DoubleArray {
-        val bins = STFT_SIZE / 2 + 1
-        val real = DoubleArray(STFT_SIZE)
-        val imag = DoubleArray(STFT_SIZE)
+        val bins = fftSize / 2 + 1
+        val real = DoubleArray(fftSize)
+        val imag = DoubleArray(fftSize)
         val frameMags = ArrayList<Pair<Double, DoubleArray>>(64)
         val startFrame = noiseStartMs?.let { (it * sr) / 1000L } ?: 0L
         val endFrame = noiseEndMs?.let { (it * sr) / 1000L } ?: Long.MAX_VALUE
-        val stride = 4096L
+        val stride = (fftSize * 2).toLong()
         var nextCapture = startFrame
-        val ring = DoubleArray(STFT_SIZE)
-        var fill = 0
+        val ring = Array(ch) { DoubleArray(fftSize) }
+        var ringFill = 0
 
         WavCodec.streamFrames(wavFile, chunkFrames = 2048) { _, buf, frames, offset ->
-            if (isCancelled()) throw InterruptedException("Noise profile cancelled")
-            if (offset > endFrame && frameMags.isNotEmpty()) return@streamFrames false
+            if (isCancelled()) throw InterruptedException("Noise profile scan cancelled")
             for (f in 0 until frames) {
-                val g = offset + f
-                if (g < startFrame || g > endFrame) continue
-                if (fill > 0 || g >= nextCapture) {
-                    var mono = 0.0
-                    for (c in 0 until ch) mono += buf[f * ch + c]
-                    ring[fill++] = mono / ch.toDouble()
-                    if (fill == STFT_SIZE) {
+                val gf = offset + f
+                if (gf < startFrame || gf > endFrame) continue
+                if (ringFill > 0 || gf >= nextCapture) {
+                    for (c in 0 until ch) ring[c][ringFill] = buf[f * ch + c]
+                    ringFill++
+                    if (ringFill == fftSize) {
+                        val mag = DoubleArray(bins)
                         var energy = 0.0
-                        for (i in 0 until STFT_SIZE) {
-                            val v = ring[i] * window[i]
-                            real[i] = v
-                            imag[i] = 0.0
-                            energy += v * v
+                        for (c in 0 until ch) {
+                            for (i in 0 until fftSize) {
+                                real[i] = ring[c][i] * window[i]
+                                imag[i] = 0.0
+                            }
+                            FftProcessor.fft(real, imag)
+                            for (k in 0 until bins) {
+                                val mc = hypot(real[k], imag[k])
+                                if (mc > mag[k]) mag[k] = mc
+                            }
                         }
-                        FftProcessor.fft(real, imag)
-                        val m = DoubleArray(bins)
-                        for (k in 0 until bins) m[k] = hypot(real[k], imag[k])
-                        if (frameMags.size < 64) {
-                            frameMags.add(energy to m)
-                        }
-                        fill = 0
-                        nextCapture = g + stride
+                        for (k in 0 until bins) energy += mag[k] * mag[k]
+                        frameMags.add(energy to mag)
+                        ringFill = 0
+                        nextCapture = gf + stride
+                        if (frameMags.size >= 96) return@streamFrames false
                     }
                 }
             }
             true
         }
-
-        if (frameMags.isEmpty()) return DoubleArray(bins) { 1e-6 }
-        // Take the quietest 25% frames (or all frames if explicit noise region was provided)
+        val profile = DoubleArray(bins)
+        if (frameMags.isEmpty()) return profile
         val selected = if (noiseStartMs != null && noiseEndMs != null) {
             frameMags
         } else {
-            val sorted = frameMags.sortedBy { it.first }
-            sorted.take(maxOf(1, sorted.size / 4))
+            frameMags.sortedBy { it.first }.take((frameMags.size / 4).coerceAtLeast(1))
         }
-        val profile = DoubleArray(bins)
-        selected.forEach { (_, m) ->
-            for (k in 0 until bins) profile[k] += m[k]
+        for (k in 0 until bins) {
+            val vals = DoubleArray(selected.size) { selected[it].second[k] }.sortedArray()
+            profile[k] = vals[vals.size / 2] // robust median noise spectrum
         }
-        val inv = 1.0 / selected.size.toDouble()
-        for (k in 0 until bins) profile[k] = (profile[k] * inv).coerceAtLeast(1e-7)
         return profile
     }
+
+    // -------------------------------------------------------------------------
+    // B2. SPECTRAL PROMINENCE & RESONANCE CLEANER (Mission 3 LOT 2 — 75% WOLA)
+    // -------------------------------------------------------------------------
+
+    fun cleanSpectralProminenceWav(
+        inputWav: File,
+        outputWav: File,
+        strength: Double = 0.65,
+        thresholdDb: Double = 6.0,
+        maxDepthDb: Double = 14.0,
+        sharpness: Double = 0.65,
+        minFreqHz: Double = 35.0,
+        maxFreqHz: Double = 18500.0,
+        attackMs: Double = 12.0,
+        releaseMs: Double = 110.0,
+        dryWet: Double = 1.0,
+        smoothOctaves: Double = 0.5,
+        resonanceOverrides: Map<String, Pair<Boolean, Double?>> = emptyMap(),
+        soloResonanceId: String? = null,
+        detectOnly: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
+    ): SpectralProminenceStats = SpectralProminenceEngine.processWav(
+        inputWav = inputWav,
+        outputWav = outputWav,
+        config = SpectralProminenceConfig(
+            strength = strength,
+            thresholdDb = thresholdDb,
+            maxDepthDb = maxDepthDb,
+            sharpness = sharpness,
+            minFreqHz = minFreqHz,
+            maxFreqHz = maxFreqHz,
+            attackMs = attackMs,
+            releaseMs = releaseMs,
+            dryWet = dryWet,
+            smoothOctaves = smoothOctaves,
+            resonanceOverrides = resonanceOverrides,
+            soloResonanceId = soloResonanceId,
+            detectOnly = detectOnly
+        ),
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    )
 
     // -------------------------------------------------------------------------
     // C. TRANSIENT-SAFE DE-CLICK & DE-CRACKLE (Cross-chunk buffer!)
@@ -627,7 +742,8 @@ object AudioRestorationEngine {
         clickSensitivity: Double = 0.65,
         crackleSensitivity: Double = 0.35,
         protectTransients: Boolean = true,
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {}
     ): DeClickStats {
         require(inputWav.canonicalPath != outputWav.canonicalPath) { "Refusing in-place overwrite" }
         val header = WavCodec.readHeader(inputWav)
@@ -638,8 +754,9 @@ object AudioRestorationEngine {
         val clickThr = (1.05 - clickSensitivity.coerceIn(0.05, 0.98) * 0.78).coerceIn(0.18, 0.95)
         val crackleThr = (0.55 - crackleSensitivity.coerceIn(0.0, 0.98) * 0.40).coerceIn(0.10, 0.55)
 
-        val overlap = 16
+        val overlap = 24
         val core = 4096
+        val maxClickWidth = 8
         val work = Array(ch) { DoubleArray(core + overlap * 2) }
         val carry = Array(ch) { DoubleArray(overlap) }
         var carryCount = 0
@@ -656,40 +773,125 @@ object AudioRestorationEngine {
                 for (c in 0 until ch) {
                     for (i in 0 until carryCount) work[c][i] = carry[c][i]
                     for (i in 0 until frames) work[c][carryCount + i] = buf[i * ch + c]
+                }
 
-                    val w = work[c]
-                    for (i in 4 until (len - 4)) {
-                        val s = w[i]
-                        val p1 = w[i - 1]; val n1 = w[i + 1]
-                        val dPrev = abs(s - p1)
-                        val dNext = abs(n1 - s)
-                        val neighborDiff = abs(n1 - p1)
+                // Multi-sample (1..8) + single-sample click repair with stereo-linked transient protection
+                var i = 4
+                val limit = (len - maxClickWidth - 3).coerceAtLeast(4)
+                while (i < limit) {
+                    var anyJump = false
+                    var jumpChannelPeak = 0.0
+                    for (c in 0 until ch) {
+                        val d = abs(work[c][i] - work[c][i - 1])
+                        if (d > clickThr) {
+                            anyJump = true
+                            if (d > jumpChannelPeak) jumpChannelPeak = d
+                        }
+                    }
+                    if (anyJump) {
+                        // Search 1..maxClickWidth samples ahead for return to pre-click trajectory
+                        var matchedEnd = -1
+                        for (width in 1..maxClickWidth) {
+                            val j = i + width
+                            if (j + 1 >= len) break
+                            var allReturned = true
+                            var anyChannelClick = false
+                            for (c in 0 until ch) {
+                                val w = work[c]
+                                val dIn = abs(w[i] - w[i - 1])
+                                if (dIn > clickThr) {
+                                    anyChannelClick = true
+                                    val dOut = abs(w[j] - w[j - 1])
+                                    val span = abs(w[j] - w[i - 1])
+                                    // For 1-sample spike, match tight Catmull-Rom criterion; for 2..8, verify clean return & drop back down
+                                    val ok = if (width == 1) {
+                                        dOut > clickThr && span < min(dIn, dOut) * 0.60
+                                    } else {
+                                        dOut > clickThr * 0.70 && span < min(dIn, dOut) * 0.65
+                                    }
+                                    if (!ok) allReturned = false
+                                }
+                            }
+                            if (anyChannelClick && allReturned) {
+                                matchedEnd = j - 1
+                                break
+                            }
+                        }
 
-                        // Compute local RMS before & after to distinguish sharp sustained drum attack vs isolated 1-sample spike
-                        val beforeRms = sqrt((w[i - 4] * w[i - 4] + w[i - 3] * w[i - 3] + w[i - 2] * w[i - 2] + p1 * p1) * 0.25)
-                        val afterRms = sqrt((n1 * n1 + w[i + 2] * w[i + 2] + w[i + 3] * w[i + 3] + w[i + 4] * w[i + 4]) * 0.25)
-                        val sustainedJump = protectTransients && (afterRms > beforeRms * 2.2 + 0.08)
-
-                        // Isolated single-sample spike returns right back to neighbor trajectory!
-                        val returnsToLine = neighborDiff < min(dPrev, dNext) * 0.60
-                        if (dPrev > clickThr && dNext > clickThr && returnsToLine) {
+                        if (matchedEnd >= i) {
+                            // Stereo-linked transient check strictly BEFORE i and AFTER matchedEnd
+                            // (so the click's own plateau samples never fool the transient protector!)
+                            var maxBeforeRms = 0.0
+                            var maxAfterRms = 0.0
+                            for (c in 0 until ch) {
+                                val w = work[c]
+                                val bRms = sqrt((w[i - 4] * w[i - 4] + w[i - 3] * w[i - 3] + w[i - 2] * w[i - 2] + w[i - 1] * w[i - 1]) * 0.25)
+                                val aStart = (matchedEnd + 1).coerceAtMost(len - 1)
+                                val aEnd = (matchedEnd + 4).coerceAtMost(len - 1)
+                                var aSq = 0.0
+                                var aCnt = 0
+                                for (a in aStart..aEnd) { aSq += w[a] * w[a]; aCnt++ }
+                                val aRms = if (aCnt > 0) sqrt(aSq / aCnt) else 0.0
+                                if (bRms > maxBeforeRms) maxBeforeRms = bRms
+                                if (aRms > maxAfterRms) maxAfterRms = aRms
+                            }
+                            val sustainedJump = protectTransients && (maxAfterRms > maxBeforeRms * 2.2 + 0.08)
                             if (sustainedJump) {
                                 protectedCount++
                             } else {
-                                // Smooth cubic neighbor estimate (Catmull-Rom midpoint)
-                                val est = (-w[i - 2] + 9.0 * p1 + 9.0 * n1 - w[i + 2]) / 16.0
-                                w[i] = est.coerceIn(-1.0, 1.0)
+                                val width = matchedEnd - i + 1
+                                for (c in 0 until ch) {
+                                    val w = work[c]
+                                    if (abs(w[i] - w[i - 1]) > clickThr) {
+                                        val leftIdx = i - 1
+                                        val rightIdx = matchedEnd + 1
+                                        if (width == 1) {
+                                            val est = (-w[i - 2] + 9.0 * w[leftIdx] + 9.0 * w[rightIdx] - w[i + 2]) / 16.0
+                                            w[i] = est.coerceIn(-1.0, 1.0)
+                                        } else {
+                                            val y0 = w[leftIdx]
+                                            val y1 = w[rightIdx]
+                                            val m0 = (w[leftIdx] - w[leftIdx - 1]).coerceIn(-0.35, 0.35)
+                                            val m1 = (w[rightIdx + 1] - w[rightIdx]).coerceIn(-0.35, 0.35)
+                                            val span = (rightIdx - leftIdx).toDouble()
+                                            for (k in i..matchedEnd) {
+                                                val t = (k - leftIdx).toDouble() / span
+                                                val t2 = t * t
+                                                val t3 = t2 * t
+                                                val est = (2.0 * t3 - 3.0 * t2 + 1.0) * y0 +
+                                                    (t3 - 2.0 * t2 + t) * (m0 * span) +
+                                                    (-2.0 * t3 + 3.0 * t2) * y1 +
+                                                    (t3 - t2) * (m1 * span)
+                                                w[k] = est.coerceIn(-1.0, 1.0)
+                                            }
+                                        }
+                                    }
+                                }
                                 clicks++
                             }
-                        } else if (crackleSensitivity > 0.05 && dPrev > crackleThr && dNext > crackleThr && neighborDiff < crackleThr * 0.50) {
-                            if (sustainedJump) {
-                                protectedCount++
-                            } else {
-                                w[i] = 0.5 * (p1 + n1)
-                                crackles++
+                            i = matchedEnd + 1
+                            continue
+                        }
+                    }
+
+                    // Secondary crackle pass for subtle 1-sample ticks
+                    if (crackleSensitivity > 0.05) {
+                        for (c in 0 until ch) {
+                            val w = work[c]
+                            val s = w[i]; val p1 = w[i - 1]; val n1 = w[i + 1]
+                            val dPrev = abs(s - p1); val dNext = abs(n1 - s); val neighborDiff = abs(n1 - p1)
+                            if (dPrev > crackleThr && dNext > crackleThr && neighborDiff < crackleThr * 0.50) {
+                                val bRms = sqrt((w[i - 4] * w[i - 4] + w[i - 3] * w[i - 3] + w[i - 2] * w[i - 2] + p1 * p1) * 0.25)
+                                val aRms = sqrt((n1 * n1 + w[i + 2] * w[i + 2] + w[i + 3] * w[i + 3] + w[i + 4] * w[i + 4]) * 0.25)
+                                if (protectTransients && aRms > bRms * 2.2 + 0.08) protectedCount++
+                                else {
+                                    w[i] = 0.5 * (p1 + n1)
+                                    crackles++
+                                }
                             }
                         }
                     }
+                    i++
                 }
 
                 val isLast = (offset + frames) >= totalFrames
@@ -707,6 +909,7 @@ object AudioRestorationEngine {
                 } else {
                     carryCount = 0
                 }
+                onProgress(((offset + frames).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f))
                 true
             }
         }
@@ -749,6 +952,7 @@ object AudioRestorationEngine {
         val rel = exp(-1.0 / (0.045 * sr))
         var hfEnv = 0.0
 
+        val hiScratch = DoubleArray(ch)
         WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
             WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, _ ->
                 if (isCancelled()) throw InterruptedException("De-Hum/De-Hiss cancelled")
@@ -759,14 +963,21 @@ object AudioRestorationEngine {
                         if (deHumEnabled) {
                             for (h in 0 until numH) s = notches[c][h].process(s)
                         }
+                        buf[f * ch + c] = s
                         if (deHissEnabled) {
                             val hi = hfSplit[c].process(s)
+                            hiScratch[c] = hi
                             hfPeak = max(hfPeak, abs(hi))
-                            hfEnv = if (hfPeak > hfEnv) hfPeak else rel * hfEnv + (1.0 - rel) * hfPeak
-                            // Attenuate quiet steady hiss (< -28 dBFS) without dulling loud cymbals/air
-                            val hissFactor = if (hfEnv < 0.04) hissCutMax else (hissCutMax * (0.04 / hfEnv)).coerceIn(0.0, hissCutMax)
-                            s -= hi * hissFactor
                         }
+                    }
+                    // Stereo-linked envelope updated ONCE per frame so L & R receive identical gain (zero crosstalk/shift)
+                    val hissFactor = if (deHissEnabled) {
+                        hfEnv = if (hfPeak > hfEnv) hfPeak else rel * hfEnv + (1.0 - rel) * hfPeak
+                        if (hfEnv < 0.04) hissCutMax else (hissCutMax * (0.04 / hfEnv)).coerceIn(0.0, hissCutMax)
+                    } else 0.0
+                    for (c in 0 until ch) {
+                        var s = buf[f * ch + c]
+                        if (deHissEnabled) s -= hiScratch[c] * hissFactor
                         buf[f * ch + c] = s.coerceIn(-1.0, 1.0)
                     }
                 }
@@ -826,6 +1037,12 @@ object AudioRestorationEngine {
             val atk = exp(-1.0 / (0.004 * sr))
             val rel = exp(-1.0 / (0.065 * sr))
 
+            var inPlosiveEvent = false
+            var inBreathEvent = false
+            val subScratch = DoubleArray(ch)
+            val sibScratch = DoubleArray(ch)
+            val breathScratch = DoubleArray(ch)
+
             WavCodec.StreamingWavWriter(outputWav, sr, ch, h.bitsPerSample.coerceIn(16, 24)).use { writer ->
                 WavCodec.streamFrames(current, chunkFrames = 2048) { _, buf, frames, _ ->
                     if (isCancelled()) throw InterruptedException("Vocal Restore cancelled")
@@ -834,45 +1051,66 @@ object AudioRestorationEngine {
                         var sibPeak = 0.0
                         var bodyPeak = 0.0
                         var breathPeak = 0.0
+
+                        // Pass A: analyze all channels & compute stereo-linked peaks per frame
                         for (c in 0 until ch) {
                             var s = buf[f * ch + c]
-                            // Dynamic De-Plosive: only cuts sudden low < 95 Hz bursts ("p"/"b")
                             if (params.dePlosiveEnabled) {
                                 val sub = subLp[c].process(s)
+                                subScratch[c] = sub
                                 subPeak = max(subPeak, abs(sub))
-                                subEnv = if (subPeak > subEnv) atk * subEnv + (1.0 - atk) * subPeak else rel * subEnv + (1.0 - rel) * subPeak
-                                if (subEnv > 0.22) {
-                                    val cut = ((subEnv - 0.22) * 2.2).coerceIn(0.0, 0.72)
-                                    s -= sub * cut
-                                    if (f % 64 == 0) plosives++
-                                }
                             }
                             s = warmth[c].process(s)
                             s = clarity[c].process(s)
+                            buf[f * ch + c] = s
                             bodyPeak = max(bodyPeak, abs(s))
-
-                            // Advanced band-split dynamic De-Ess
                             if (params.deEssEnabled && params.deEssAmount > 0.02) {
                                 val sib = sibBp[c].process(s)
+                                sibScratch[c] = sib
                                 sibPeak = max(sibPeak, abs(sib))
-                                sibEnv = if (sibPeak > sibEnv) sibPeak else rel * sibEnv + (1.0 - rel) * sibPeak
-                                if (sibEnv > 0.055) {
-                                    val duck = ((sibEnv - 0.055) * 4.2 * params.deEssAmount).coerceIn(0.0, 0.75)
-                                    s -= sib * duck
-                                }
                             }
-
-                            // Natural De-Breath: gently dips unvoiced mid-high breath noise between phrases, never hard-muting!
                             if (params.deBreathEnabled) {
                                 val br = breathBp[c].process(s)
+                                breathScratch[c] = br
                                 breathPeak = max(breathPeak, abs(br))
-                                breathEnv = if (breathPeak > breathEnv) breathPeak else rel * breathEnv + (1.0 - rel) * breathPeak
-                                bodyEnv = if (bodyPeak > bodyEnv) bodyPeak else rel * bodyEnv + (1.0 - rel) * bodyPeak
-                                if (bodyEnv in 0.004..0.075 && breathEnv > bodyEnv * 0.55) {
-                                    s *= (0.5 + 0.5 * breathMinGain)
-                                    if (f % 128 == 0) breaths++
-                                }
                             }
+                        }
+
+                        // Pass B: update stereo-linked envelopes ONCE per frame + true event counters (hysteresis)
+                        val plosiveCut = if (params.dePlosiveEnabled) {
+                            subEnv = if (subPeak > subEnv) atk * subEnv + (1.0 - atk) * subPeak else rel * subEnv + (1.0 - rel) * subPeak
+                            if (subEnv > 0.22) {
+                                if (!inPlosiveEvent) { plosives++; inPlosiveEvent = true }
+                                ((subEnv - 0.22) * 2.2).coerceIn(0.0, 0.72)
+                            } else {
+                                if (subEnv < 0.16) inPlosiveEvent = false
+                                0.0
+                            }
+                        } else 0.0
+
+                        val essDuck = if (params.deEssEnabled && params.deEssAmount > 0.02) {
+                            sibEnv = if (sibPeak > sibEnv) sibPeak else rel * sibEnv + (1.0 - rel) * sibPeak
+                            if (sibEnv > 0.055) ((sibEnv - 0.055) * 4.2 * params.deEssAmount).coerceIn(0.0, 0.75) else 0.0
+                        } else 0.0
+
+                        val breathGain = if (params.deBreathEnabled) {
+                            breathEnv = if (breathPeak > breathEnv) breathPeak else rel * breathEnv + (1.0 - rel) * breathPeak
+                            bodyEnv = if (bodyPeak > bodyEnv) bodyPeak else rel * bodyEnv + (1.0 - rel) * bodyPeak
+                            if (bodyEnv in 0.004..0.075 && breathEnv > bodyEnv * 0.55) {
+                                if (!inBreathEvent) { breaths++; inBreathEvent = true }
+                                (0.5 + 0.5 * breathMinGain)
+                            } else {
+                                if (breathEnv < bodyEnv * 0.42 || bodyEnv > 0.09) inBreathEvent = false
+                                1.0
+                            }
+                        } else 1.0
+
+                        // Pass C: apply identical linked correction to all channels
+                        for (c in 0 until ch) {
+                            var s = buf[f * ch + c]
+                            if (plosiveCut > 0.0) s -= subScratch[c] * plosiveCut
+                            if (essDuck > 0.0) s -= sibScratch[c] * essDuck
+                            if (breathGain < 1.0) s *= breathGain
                             buf[f * ch + c] = s.coerceIn(-1.0, 1.0)
                         }
                     }
@@ -1071,30 +1309,29 @@ object AudioRestorationEngine {
                 )
             )
         }
-        // Metallic narrow ringing check from 10-band octave spectrum
-        if (analysis.spectrumBandsDb.size == 10) {
-            val active = analysis.spectrumBandsDb.filter { it > -65.0 }
-            if (active.size >= 4) {
-                val avg = active.average()
-                val peakIdx = analysis.spectrumBandsDb.indices.maxByOrNull { analysis.spectrumBandsDb[it] } ?: -1
-                if (peakIdx in 4..8 && analysis.spectrumBandsDb[peakIdx] - avg > 14.0) {
-                    val centerHz = FftProcessor.OCTAVE_CENTERS_HZ[peakIdx].toInt()
-                    findings.add(
-                        ArtifactFinding(
-                            id = "art_ring",
-                            type = ArtifactType.METALLIC_RINGING,
-                            startMs = 0L,
-                            endMs = analysis.durationMs,
-                            freqLowHz = (centerHz * 0.7).toInt(),
-                            freqHighHz = (centerHz * 1.4).toInt(),
-                            severity = "LOW",
-                            confidencePercent = 66,
-                            artisticRiskNote = "Strong pure-tone synths or whistles can trigger this warning — review before notching.",
-                            proposedAction = "Consider gentle Resonance Notch around $centerHz Hz",
-                            canAutoRepair = false
-                        )
+        // Real STFT spectral prominence check (Mission 3 LOT 2/4 — replaces coarse 10-band octave check!)
+        runCatching {
+            val promAnalysis = SpectralProminenceEngine.analyzeWav(
+                wavFile,
+                config = SpectralProminenceConfig(thresholdDb = 6.0)
+            )
+            promAnalysis.resonances.take(4).forEachIndexed { idx, res ->
+                val halfW = (res.widthHz * 0.5).coerceAtLeast(30.0)
+                findings.add(
+                    ArtifactFinding(
+                        id = "art_ring_${idx}_${res.frequencyHz.toInt()}",
+                        type = ArtifactType.METALLIC_RINGING,
+                        startMs = 0L,
+                        endMs = analysis.durationMs,
+                        freqLowHz = (res.frequencyHz - halfW).toInt().coerceAtLeast(20),
+                        freqHighHz = (res.frequencyHz + halfW).toInt().coerceAtMost(sr / 2),
+                        severity = if (res.prominenceDb > 12.0) "HIGH" else "MEDIUM",
+                        confidencePercent = (res.confidence * 100.0).toInt().coerceIn(40, 99),
+                        artisticRiskNote = "Persistance ${res.persistenceMs} ms — vérifier à l'écoute A/B iso-niveau si la note est voulue.",
+                        proposedAction = "Anti-Prominence Spectrale (STFT) @ ${res.frequencyHz.toInt()} Hz (+${"%.1f".format(res.prominenceDb)} dB)",
+                        canAutoRepair = res.confidence >= 0.55
                     )
-                }
+                )
             }
         }
         return findings
@@ -1126,7 +1363,12 @@ object AudioRestorationEngine {
         val step = (winFrames / cols.toLong()).coerceAtLeast(1L)
         val data = FloatArray(cols * rows)
 
-        val ring = DoubleArray(STFT_SIZE)
+        val minHz = 20.0
+        val maxHz = (sr * 0.5).coerceAtLeast(minHz + 10.0)
+        val logRatio = maxHz / minHz
+        val binHz = sr.toDouble() / STFT_SIZE.toDouble()
+
+        val ring = Array(ch) { DoubleArray(STFT_SIZE) }
         var ringFill = 0
         var colIdx = 0
         var nextCapture = startFrame
@@ -1137,14 +1379,21 @@ object AudioRestorationEngine {
                 val gf = offset + f
                 if (gf < startFrame) continue
                 if (ringFill > 0 || gf >= nextCapture) {
-                    var m = 0.0
-                    for (c in 0 until ch) m += buf[f * ch + c]
-                    ring[ringFill++] = m / ch.toDouble()
+                    for (c in 0 until ch) ring[c][ringFill] = buf[f * ch + c]
+                    ringFill++
                     if (ringFill == STFT_SIZE) {
-                        val mag = FftProcessor.calibratedMagnitudeSpectrum(ring)
+                        // Stereo peak-max preserves out-of-phase resonances on the spectrogram
+                        val mag = FftProcessor.calibratedMagnitudeSpectrum(ring[0])
+                        if (ch > 1) {
+                            val magR = FftProcessor.calibratedMagnitudeSpectrum(ring[1])
+                            for (k in mag.indices) if (magR[k] > mag[k]) mag[k] = magR[k]
+                        }
+                        // Logarithmic frequency rows (20 Hz .. Nyquist) matching human pitch perception
                         for (r in 0 until rows) {
-                            val k0 = ((r.toDouble() / rows) * mag.size).toInt().coerceIn(0, mag.lastIndex)
-                            val k1 = (((r + 1).toDouble() / rows) * mag.size).toInt().coerceIn(k0, mag.lastIndex)
+                            val f0 = minHz * Math.pow(logRatio, r.toDouble() / rows)
+                            val f1 = minHz * Math.pow(logRatio, (r + 1).toDouble() / rows)
+                            val k0 = (f0 / binHz).toInt().coerceIn(0, mag.lastIndex)
+                            val k1 = (f1 / binHz).toInt().coerceIn(k0, mag.lastIndex)
                             var p = 0.0
                             for (k in k0..k1) p = max(p, mag[k])
                             val db = FftProcessor.linearToDb(p, -84.0)
@@ -1163,8 +1412,8 @@ object AudioRestorationEngine {
             startMs = sMs,
             endMs = eMs,
             sampleRate = sr,
-            minFreqHz = 20.0,
-            maxFreqHz = sr * 0.5,
+            minFreqHz = minHz,
+            maxFreqHz = maxHz,
             cols = cols,
             rows = rows,
             magnitudes = data
@@ -1191,7 +1440,6 @@ object AudioRestorationEngine {
         }
 
         val half = STFT_SIZE / 2
-        val bins = half + 1
         val binHz = sr.toDouble() / STFT_SIZE.toDouble()
         val window = periodicHann(STFT_SIZE)
         val real = DoubleArray(STFT_SIZE)
@@ -1201,87 +1449,104 @@ object AudioRestorationEngine {
         val inHop = Array(ch) { DoubleArray(STFT_HOP) }
         val outChunk = DoubleArray(STFT_HOP * ch)
 
+        val totalFrames = header.totalFrames.coerceAtLeast(1L)
         var hopFill = 0
         var hopIndex = 0L
+        var emittedFrames = 0L
+        val latencyFrames = STFT_HOP.toLong()
         var modifiedBinsTotal = 0
 
+        // Clean exact-length 50% periodic-Hann OLA loop (zero truncation, zero unwindowed tail!)
         WavCodec.StreamingWavWriter(outputWav, sr, ch, header.bitsPerSample.coerceIn(16, 24)).use { writer ->
+            val flushAndWrite = {
+                val centerMs = (hopIndex * STFT_HOP * 1000L) / sr
+                val activeRegions = regions.filter { centerMs in it.startMs..it.endMs }
+                for (c in 0 until ch) {
+                    System.arraycopy(inRing[c], STFT_HOP, inRing[c], 0, STFT_HOP)
+                    System.arraycopy(inHop[c], 0, inRing[c], STFT_HOP, STFT_HOP)
+                    for (i in 0 until STFT_SIZE) {
+                        real[i] = inRing[c][i] * window[i]
+                        imag[i] = 0.0
+                    }
+                    FftProcessor.fft(real, imag)
+                    if (activeRegions.isNotEmpty()) {
+                        for (reg in activeRegions) {
+                            val kLow = (reg.freqLowHz / binHz).toInt().coerceIn(1, half - 1)
+                            val kHigh = (reg.freqHighHz / binHz).toInt().coerceIn(kLow, half - 1)
+                            val dur = (reg.endMs - reg.startMs).coerceAtLeast(1L).toDouble()
+                            val pos = ((centerMs - reg.startMs).toDouble() / dur).coerceIn(0.0, 1.0)
+                            val tFade = when {
+                                pos < 0.15 -> pos / 0.15
+                                pos > 0.85 -> (1.0 - pos) / 0.15
+                                else -> 1.0
+                            }
+                            val targetGain = FftProcessor.dbToLinear(-reg.attenuationDb.coerceIn(0.0, 48.0))
+                            val g = 1.0 - (1.0 - targetGain) * tFade
+                            val refLow = hypot(real[(kLow - 1).coerceAtLeast(0)], imag[(kLow - 1).coerceAtLeast(0)])
+                            val refHigh = hypot(real[(kHigh + 1).coerceAtMost(half)], imag[(kHigh + 1).coerceAtMost(half)])
+                            val neighborMag = 0.5 * (refLow + refHigh)
+                            for (k in kLow..kHigh) {
+                                val mirror = STFT_SIZE - k
+                                when (reg.action) {
+                                    SpectralRepairAction.ATTENUATE -> {
+                                        real[k] *= g; imag[k] *= g
+                                        real[mirror] *= g; imag[mirror] *= g
+                                    }
+                                    SpectralRepairAction.REPLACE_NEIGHBORS -> {
+                                        val mag = hypot(real[k], imag[k])
+                                        if (mag > 1e-10) {
+                                            val targetM = mag * (1.0 - tFade) + neighborMag * tFade
+                                            val scale = (targetM / mag).coerceIn(0.02, 2.0)
+                                            real[k] *= scale; imag[k] *= scale
+                                            real[mirror] *= scale; imag[mirror] *= scale
+                                        }
+                                    }
+                                }
+                                modifiedBinsTotal++
+                            }
+                        }
+                    }
+                    FftProcessor.ifft(real, imag)
+                    for (i in 0 until STFT_HOP) {
+                        outChunk[i * ch + c] = (olaOut[c][i] + real[i]).coerceIn(-1.0, 1.0)
+                    }
+                    for (i in 0 until STFT_HOP) olaOut[c][i] = real[STFT_HOP + i]
+                }
+                val hopStart = hopIndex * STFT_HOP
+                var emitCount = 0
+                for (i in 0 until STFT_HOP) {
+                    val gp = hopStart + i
+                    if (gp >= latencyFrames && emittedFrames < totalFrames) {
+                        if (emitCount != i) {
+                            for (c in 0 until ch) outChunk[emitCount * ch + c] = outChunk[i * ch + c]
+                        }
+                        emitCount++
+                        emittedFrames++
+                    }
+                }
+                if (emitCount > 0) writer.writeInterleaved(outChunk, emitCount)
+                hopIndex++
+            }
             WavCodec.streamFrames(inputWav, chunkFrames = 2048) { _, buf, frames, _ ->
                 if (isCancelled()) throw InterruptedException("Spectral Repair cancelled")
                 for (f in 0 until frames) {
                     for (c in 0 until ch) inHop[c][hopFill] = buf[f * ch + c]
                     hopFill++
                     if (hopFill == STFT_HOP) {
-                        val centerMs = ((hopIndex * STFT_HOP + half) * 1000L) / sr
-                        val activeRegions = regions.filter { centerMs in it.startMs..it.endMs }
-                        for (c in 0 until ch) {
-                            System.arraycopy(inRing[c], STFT_HOP, inRing[c], 0, STFT_HOP)
-                            System.arraycopy(inHop[c], 0, inRing[c], STFT_HOP, STFT_HOP)
-                            for (i in 0 until STFT_SIZE) {
-                                real[i] = inRing[c][i] * window[i]
-                                imag[i] = 0.0
-                            }
-                            FftProcessor.fft(real, imag)
-
-                            if (activeRegions.isNotEmpty()) {
-                                for (reg in activeRegions) {
-                                    val kLow = (reg.freqLowHz / binHz).toInt().coerceIn(1, half - 1)
-                                    val kHigh = (reg.freqHighHz / binHz).toInt().coerceIn(kLow, half - 1)
-                                    val dur = (reg.endMs - reg.startMs).coerceAtLeast(1L).toDouble()
-                                    val pos = ((centerMs - reg.startMs).toDouble() / dur).coerceIn(0.0, 1.0)
-                                    // Smooth edge crossfade (first/last 15% of time region)
-                                    val tFade = when {
-                                        pos < 0.15 -> pos / 0.15
-                                        pos > 0.85 -> (1.0 - pos) / 0.15
-                                        else -> 1.0
-                                    }
-                                    val targetGain = FftProcessor.dbToLinear(-reg.attenuationDb.coerceIn(0.0, 48.0))
-                                    val g = 1.0 - (1.0 - targetGain) * tFade
-                                    val refLow = hypot(real[(kLow - 1).coerceAtLeast(0)], imag[(kLow - 1).coerceAtLeast(0)])
-                                    val refHigh = hypot(real[(kHigh + 1).coerceAtMost(half)], imag[(kHigh + 1).coerceAtMost(half)])
-                                    val neighborMag = 0.5 * (refLow + refHigh)
-
-                                    for (k in kLow..kHigh) {
-                                        val mirror = STFT_SIZE - k
-                                        when (reg.action) {
-                                            SpectralRepairAction.ATTENUATE -> {
-                                                real[k] *= g; imag[k] *= g
-                                                real[mirror] *= g; imag[mirror] *= g
-                                            }
-                                            SpectralRepairAction.REPLACE_NEIGHBORS -> {
-                                                val mag = hypot(real[k], imag[k])
-                                                if (mag > 1e-10) {
-                                                    val targetM = mag * (1.0 - tFade) + neighborMag * tFade
-                                                    val scale = (targetM / mag).coerceIn(0.02, 2.0)
-                                                    real[k] *= scale; imag[k] *= scale
-                                                    real[mirror] *= scale; imag[mirror] *= scale
-                                                }
-                                            }
-                                        }
-                                        modifiedBinsTotal++
-                                    }
-                                }
-                            }
-
-                            FftProcessor.ifft(real, imag)
-                            for (i in 0 until STFT_HOP) {
-                                outChunk[i * ch + c] = (olaOut[c][i] + real[i]).coerceIn(-1.0, 1.0)
-                            }
-                            System.arraycopy(olaOut[c], STFT_HOP, olaOut[c], 0, STFT_HOP)
-                            for (i in 0 until STFT_HOP) olaOut[c][i] = real[STFT_HOP + i]
-                        }
-                        if (hopIndex > 0L) writer.writeInterleaved(outChunk, STFT_HOP)
-                        hopIndex++
+                        flushAndWrite()
                         hopFill = 0
                     }
                 }
                 true
             }
-            if (hopFill > 0) {
+            var guard = 0
+            while (emittedFrames < totalFrames && guard < 6) {
                 for (c in 0 until ch) {
-                    for (i in 0 until hopFill) outChunk[i * ch + c] = (olaOut[c][i] + inHop[c][i] * 0.5).coerceIn(-1.0, 1.0)
+                    for (i in hopFill until STFT_HOP) inHop[c][i] = 0.0
                 }
-                writer.writeInterleaved(outChunk, hopFill)
+                flushAndWrite()
+                hopFill = 0
+                guard++
             }
         }
         return modifiedBinsTotal

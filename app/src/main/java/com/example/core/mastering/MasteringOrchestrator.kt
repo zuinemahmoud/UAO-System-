@@ -94,11 +94,18 @@ object MasteringOrchestrator {
         preferMfthReference: Boolean = false
     ): MasteringExecutionPlan {
         val m = forensic.metrics
+        val activeBands = m.spectrumBandsDb.filter { it > -65.0 }
+        val promExcess = if (m.spectrumBandsDb.size == 10 && activeBands.size >= 4) {
+            ((m.spectrumBandsDb.maxOrNull() ?: -96.0) - activeBands.average()).coerceAtLeast(0.0)
+        } else 0.0
+        val hasProminence = promExcess > 9.5
+
         val needsClean = m.clippingSamples > 0L ||
             abs(m.dcOffsetLinear) > 0.005 ||
             m.hum50HzRatio > 3.2 ||
             m.hum60HzRatio > 3.2 ||
-            m.clickTransientsDetected > 6
+            m.clickTransientsDetected > 6 ||
+            hasProminence
 
         val cleanParams = if (needsClean) {
             CleanParams(
@@ -109,7 +116,10 @@ object MasteringOrchestrator {
                 deClipEnabled = m.clippingSamples > 0L,
                 clickRepairEnabled = m.clickTransientsDetected > 6,
                 noiseGateEnabled = false,
-                trimEdges = false
+                trimEdges = false,
+                spectralProminenceEnabled = hasProminence,
+                spectralProminenceStrength = if (promExcess > 13.0) 0.78f else 0.62f,
+                spectralProminenceThresholdDb = 6.0f
             )
         } else null
 
@@ -165,7 +175,7 @@ object MasteringOrchestrator {
         } else null
 
         val skipped = mutableListOf<String>()
-        if (!needsClean) skipped.add("CLEAN skipped (no clipping, DC bias, or mains hum detected)")
+        if (!needsClean) skipped.add("CLEAN skipped (no clipping, DC bias, mains hum, or spectral prominence detected)")
         if (!applyEnhance) skipped.add("ENHANCE skipped (preserving natural tonal balance & dynamics)")
         if (!needsMaster) skipped.add("MASTER skipped (loudness/true-peak already aligned — converting cleanly to single 24-bit/48kHz FLAC)")
 

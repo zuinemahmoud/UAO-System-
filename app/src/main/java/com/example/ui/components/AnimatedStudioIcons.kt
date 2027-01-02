@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -548,4 +551,110 @@ fun AnimatedDiagnosticIcon(
             .scale(scale)
     )
 }
+
+/**
+ * Animated microphone pulse icon for voice assistant triggers (stronger wave when listening).
+ */
+@Composable
+fun AnimatedMicWaveIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 20.dp,
+    listening: Boolean = false,
+    contentDescription: String? = null
+) {
+    val animate = animationsAllowed()
+    val scale = if (animate) {
+        val transition = rememberInfiniteTransition(label = "mic_wave")
+        val s by transition.animateFloat(
+            initialValue = if (listening) 0.88f else 0.96f,
+            targetValue = if (listening) 1.18f else 1.05f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (listening) 580 else 1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "mic_scale"
+        )
+        s
+    } else 1f
+    Icon(
+        imageVector = Icons.Default.Mic,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .scale(scale)
+    )
+}
+
+/**
+ * Subtle rotating settings / expert gear icon for studio top bars and settings shortcuts.
+ */
+@Composable
+fun AnimatedStudioGearIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 20.dp,
+    active: Boolean = true,
+    contentDescription: String? = null
+) {
+    val animate = active && animationsAllowed()
+    val angle = if (animate) {
+        val transition = rememberInfiniteTransition(label = "studio_gear")
+        val a by transition.animateFloat(
+            initialValue = -12f,
+            targetValue = 12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "studio_gear_angle"
+        )
+        a
+    } else 0f
+    Icon(
+        imageVector = Icons.Default.Settings,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .rotate(angle)
+    )
+}
+
+/**
+ * Subtle animated output file beacon for Output / Renders shortcuts.
+ */
+@Composable
+fun AnimatedOutputBeaconIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 20.dp,
+    active: Boolean = false,
+    contentDescription: String? = null
+) {
+    val animate = active && animationsAllowed()
+    val scale = if (animate) {
+        val transition = rememberInfiniteTransition(label = "output_beacon")
+        val s by transition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "output_beacon_scale"
+        )
+        s
+    } else 1f
+    Icon(
+        imageVector = Icons.Default.AudioFile,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .scale(scale)
+    )
+}
+
 
